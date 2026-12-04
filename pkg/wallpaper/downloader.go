@@ -21,7 +21,7 @@ import (
 // 1. Ensure Master (Raw) exists.
 // 2. Ensure Derivative (Processed) exists (generating from Master if needed).
 func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultImg provider.Image, finalErr error) {
-	img := job.Image
+	img := cloneImage(job.Image)
 	downloadProvider := job.Provider
 
 	// Prevent orphaned files from leaking by ensuring partial processing artifacts are scrubbed.
@@ -39,8 +39,8 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	}
 
 	// 0. Early Filtering (Optimization)
-	if err := wp.checkImageCompatibility(img); err != nil {
-		return provider.Image{}, err
+	if err := wp.checkImageCompatibility(&img); err != nil {
+		return img, err
 	}
 
 	// 1. Lazy Enrichment (Soft Fail)
@@ -90,8 +90,8 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 			continue
 		}
 
-		// Perform actual check
-		if err := wp.imgProcessor.CheckCompatibility(img.Width, img.Height, res.Width, res.Height); err != nil && !errors.Is(err, ErrRequiresVirtualFraming) {
+		// Perform actual check (accounting for per-provider MuseumFraming eligibility)
+		if err := wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, res.Width, res.Height); err != nil {
 			log.Debugf("Image %s is incompatible with %s: %v. Tagging.", img.ID, resKey, err)
 			if img.ProcessingFlags == nil {
 				img.ProcessingFlags = make(map[string]bool)
@@ -109,20 +109,22 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	}
 
 	// 3. Ensure Derivative (Processed Image)
-	mode := wp.cfg.GetSmartFitMode()
-	isFlex := mode == SmartFitAggressive
-	isQuality := mode == SmartFitNormal
-
 	if img.ProcessingFlags == nil {
 		img.ProcessingFlags = make(map[string]bool)
 	}
 
-	// Update flags with current session settings
-	img.ProcessingFlags["SmartFit"] = wp.cfg.GetSmartFit()
-	img.ProcessingFlags["FitFlexibility"] = isFlex
-	img.ProcessingFlags["FitQuality"] = isQuality
-	img.ProcessingFlags["FaceCrop"] = wp.cfg.GetFaceCropEnabled()
-	img.ProcessingFlags["FaceBoost"] = wp.cfg.GetFaceBoostEnabled()
+	// Refresh processing-mode flags from Config while preserving per-resolution metadata tags.
+	for k := range img.ProcessingFlags {
+		if !isProcessingMetadataFlag(k) {
+			delete(img.ProcessingFlags, k)
+		}
+	}
+	for k, v := range wp.cfg.BuildProcessingFlags() {
+		if isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
+		img.ProcessingFlags[k] = v
+	}
 
 	derivativePaths, err := wp.ensureDerivative(ctx, img, masterPath)
 	if err != nil {
@@ -151,7 +153,21 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	return img, nil
 }
 
-func (wp *Plugin) checkImageCompatibility(img provider.Image) error {
+func (wp *Plugin) isCompatibleWithMonitor(providerID string, imgWidth, imgHeight, targetWidth, targetHeight int) error {
+	err := wp.imgProcessor.CheckCompatibility(imgWidth, imgHeight, targetWidth, targetHeight)
+	if errors.Is(err, ErrRequiresVirtualFraming) {
+		// VirtualFramer.CheckCompatibility has no providerID parameter and returns
+		// ErrRequiresVirtualFraming whenever ANY museum has MuseumFraming enabled.
+		// Verify this specific image's provider is actually eligible for framing.
+		if wp.cfg != nil && !wp.cfg.VirtualFramingFallback && (providerID == "" || !wp.cfg.GetMuseumFraming(providerID)) {
+			return fmt.Errorf("incompatible aspect ratio (virtual framing disabled for provider %s)", providerID)
+		}
+		return nil
+	}
+	return err
+}
+
+func (wp *Plugin) checkImageCompatibility(img *provider.Image) error {
 	if img.Width <= 0 || img.Height <= 0 {
 		return nil // Cannot check without dimensions
 	}
@@ -182,7 +198,11 @@ func (wp *Plugin) checkImageCompatibility(img provider.Image) error {
 			continue
 		}
 
-		if err := wp.imgProcessor.CheckCompatibility(img.Width, img.Height, res.Width, res.Height); err != nil && !errors.Is(err, ErrRequiresVirtualFraming) {
+		if err := wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, res.Width, res.Height); err != nil {
+			if img.ProcessingFlags == nil {
+				img.ProcessingFlags = make(map[string]bool)
+			}
+			img.ProcessingFlags[tagKey] = true
 			incompatibleCount++
 		}
 	}
@@ -263,10 +283,23 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 		return "", fmt.Errorf("security check failed for master path: %w", err)
 	}
 
-	// Check existence
+	// Check existence (including alternate extensions for cached local masters)
 	if _, err := os.Stat(masterPath); !os.IsNotExist(err) {
-		// Exists.
 		return masterPath, nil
+	}
+	for _, altExt := range []string{".jpg", ".jpeg", ".png"} {
+		if altExt == ext {
+			continue
+		}
+		if altPath, err := wp.fm.GetMasterPath(img.ID, altExt); err == nil {
+			if _, statErr := os.Stat(altPath); !os.IsNotExist(statErr) {
+				return altPath, nil
+			}
+		}
+	}
+
+	if imgProvider == nil && img.Path == "" {
+		return "", fmt.Errorf("master file missing for local reprocess of %s", img.ID)
 	}
 
 	// Download Remote URL
@@ -462,9 +495,13 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 			continue
 		}
 
-		// Compatibility check
-		if err := wp.imgProcessor.CheckCompatibility(srcImg.Bounds().Dx(), srcImg.Bounds().Dy(), res.Width, res.Height); err != nil && !errors.Is(err, ErrRequiresVirtualFraming) {
+		// Compatibility check (accounting for per-provider MuseumFraming eligibility)
+		if err := wp.isCompatibleWithMonitor(img.Provider, srcImg.Bounds().Dx(), srcImg.Bounds().Dy(), res.Width, res.Height); err != nil {
 			log.Debugf("Skipping derivative for %s: incompatible: %v", resDir, err)
+			if img.ProcessingFlags == nil {
+				img.ProcessingFlags = make(map[string]bool)
+			}
+			img.ProcessingFlags["incompatible:"+resDir] = true
 			continue
 		}
 

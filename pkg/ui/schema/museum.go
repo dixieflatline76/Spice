@@ -85,7 +85,7 @@ func CreateMuseumSettingsPanel(cfg MuseumSettingsConfig, openURL func(string)) *
 			Help:         i18n.T("Present all artwork from this collection inside a virtual museum frame with a dynamic background, regardless of its original dimensions."),
 			InitialValue: cfg.MuseumFramingGetFunc(),
 			ApplyFunc:    cfg.MuseumFramingSetFunc,
-			NeedsRefresh: false,
+			NeedsRefresh: true,
 		})
 	}
 

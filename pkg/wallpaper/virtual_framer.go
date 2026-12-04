@@ -136,6 +136,11 @@ func (v *VirtualFramer) FitImage(ctx context.Context, img image.Image, targetWid
 	}
 
 	if !shouldFrame {
+		if opts.FrameOverride != provider.FrameOverrideForceOff {
+			if err := v.next.CheckCompatibility(img.Bounds().Dx(), img.Bounds().Dy(), targetWidth, targetHeight); err != nil {
+				return nil, fmt.Errorf("incompatible: %w", err)
+			}
+		}
 		log.Debugf("VirtualFramer: Bypassing framing, passing to SmartFit. (Reason: %s)", frameReason)
 		return v.next.FitImage(ctx, img, targetWidth, targetHeight, opts)
 	}

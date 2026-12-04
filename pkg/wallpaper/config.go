@@ -1527,6 +1527,38 @@ func (c *Config) SetMuseumFraming(providerID string, enabled bool) {
 	c.save()
 }
 
+// BuildProcessingFlags constructs the canonical processing-mode flag map shared by
+// ProcessImageJob (downloader.go) and syncStoreWithConfig (wallpaper.go).
+func (c *Config) BuildProcessingFlags() map[string]bool {
+	mode := c.GetSmartFitMode()
+	frameSize := c.VirtualFrameSize
+	if frameSize <= 0 {
+		frameSize = 0.85
+	}
+
+	flags := map[string]bool{
+		"SmartFit":                               c.GetSmartFit(),
+		"FitFlexibility":                         mode == SmartFitAggressive,
+		"FitQuality":                             mode == SmartFitNormal,
+		"FaceCrop":                               c.GetFaceCropEnabled(),
+		"FaceBoost":                              c.GetFaceBoostEnabled(),
+		"FrameFallback":                          c.VirtualFramingFallback,
+		"WallNeutral":                            c.VirtualWallColor == WallNeutral,
+		"Matting":                                c.VirtualPaperMatting,
+		fmt.Sprintf("FrameSize_%.2f", frameSize): true,
+	}
+
+	c.mu.RLock()
+	for provID, enabled := range c.MuseumFraming {
+		if enabled {
+			flags["MuseumFraming:"+provID] = true
+		}
+	}
+	c.mu.RUnlock()
+
+	return flags
+}
+
 func (c *Config) cloneMuseumFraming() map[string]bool {
 	if c.MuseumFraming == nil {
 		return nil

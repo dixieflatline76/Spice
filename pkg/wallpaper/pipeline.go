@@ -143,7 +143,9 @@ func (p *Pipeline) stateManagerLoop() {
 			if res.Error != nil {
 				p.logPipelineError(res.Error)
 				if res.Image.ID != "" {
-					p.store.Add(res.Image)
+					if !p.store.Add(res.Image) {
+						p.store.replace(res.Image)
+					}
 				}
 				continue
 			}

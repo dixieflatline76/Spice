@@ -199,7 +199,7 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 						ApplyFunc: func(val bool) {
 							b.plugin.cfg.VirtualFramingFallback = val
 						},
-						NeedsRefresh: false,
+						NeedsRefresh: true,
 					},
 					schema.SelectItem{
 						Name:         "virtualWallColor",
@@ -220,6 +220,7 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 						ApplyFunc: func(val bool) {
 							b.plugin.cfg.VirtualPaperMatting = val
 						},
+						NeedsRefresh: true,
 					},
 					schema.SliderItem{
 						Name:         "virtualFrameSize",
@@ -233,6 +234,7 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 						ApplyFunc: func(val float64) {
 							b.plugin.cfg.VirtualFrameSize = val / 100.0
 						},
+						NeedsRefresh: true,
 					},
 				},
 			},

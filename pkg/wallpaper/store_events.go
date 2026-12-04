@@ -16,11 +16,20 @@ func (s *ImageStore) notifyUpdateLocked() {
 	}
 }
 
-// WaitForImages blocks until the store has at least one image or the context is cancelled.
+// WaitForImages blocks until the store has at least one usable derivative (or raw image) or the context is cancelled.
 func (s *ImageStore) WaitForImages(ctx context.Context) error {
 	for {
 		s.mu.RLock()
-		if len(s.images) > 0 {
+		ready := len(s.resolutionBuckets) > 0
+		if !ready {
+			for _, img := range s.images {
+				if img.FilePath != "" {
+					ready = true
+					break
+				}
+			}
+		}
+		if ready {
 			s.mu.RUnlock()
 			return nil
 		}

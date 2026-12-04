@@ -99,12 +99,47 @@ func (s *ImageStore) SetFileManager(fm *FileManager, cacheFile string) {
 	s.cachePath = cacheFile
 }
 
+func cloneImage(img provider.Image) provider.Image {
+	out := img
+	if img.ProcessingFlags != nil {
+		flags := make(map[string]bool, len(img.ProcessingFlags))
+		for k, v := range img.ProcessingFlags {
+			flags[k] = v
+		}
+		out.ProcessingFlags = flags
+	}
+	if img.DerivativePaths != nil {
+		paths := make(map[string]string, len(img.DerivativePaths))
+		for k, v := range img.DerivativePaths {
+			paths[k] = v
+		}
+		out.DerivativePaths = paths
+	}
+	if img.Tuning != nil {
+		tuning := make(map[string]provider.TuningOptions, len(img.Tuning))
+		for k, v := range img.Tuning {
+			tuning[k] = v
+		}
+		out.Tuning = tuning
+	}
+	return out
+}
+
+func cloneImages(src []provider.Image) []provider.Image {
+	dst := make([]provider.Image, len(src))
+	for i, img := range src {
+		dst[i] = cloneImage(img)
+	}
+	return dst
+}
+
 // replace performs a full struct replacement for an existing image.
 // This is unexported because full replacement is dangerous — callers who only
 // need to change one field should use SetFavorited, SetTuningOptions, or ClearDerivatives.
 // The only legitimate caller is stateManagerLoop (pipeline), which always has
 // a fully-populated Image from ProcessImageJob.
 func (s *ImageStore) replace(img provider.Image) bool {
+	img = cloneImage(img)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -134,6 +169,9 @@ func (s *ImageStore) replace(img provider.Image) bool {
 			s.images[i] = img
 			s.addToBucketsLocked(img.ID, img.DerivativePaths)
 			s.scheduleSaveLocked()
+			if len(img.DerivativePaths) > 0 || len(existing.DerivativePaths) > 0 {
+				s.notifyUpdateLocked()
+			}
 			return true
 		}
 	}
@@ -258,8 +296,7 @@ func (s *ImageStore) removeFromBucketsLocked(id string, derivativePaths map[stri
 func (s *ImageStore) scheduleSaveLocked() {
 	if !s.asyncSave {
 		// Sync mode: snapshot while locked and save immediately.
-		snapshot := make([]provider.Image, len(s.images))
-		copy(snapshot, s.images)
+		snapshot := cloneImages(s.images)
 		s.saveCacheInternal(snapshot)
 		return
 	}
@@ -277,6 +314,7 @@ func (s *ImageStore) scheduleSaveLocked() {
 
 // Add adds a new image to the store. Returns true if added, false if it was already present or blocked.
 func (s *ImageStore) Add(img provider.Image) bool {
+	img = cloneImage(img)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -368,7 +406,7 @@ func (s *ImageStore) Get(index int) (provider.Image, bool) {
 	defer s.mu.RUnlock()
 
 	if index >= 0 && index < len(s.images) {
-		return s.images[index], true
+		return cloneImage(s.images[index]), true
 	}
 	return provider.Image{}, false
 }
@@ -380,7 +418,7 @@ func (s *ImageStore) GetByID(id string) (provider.Image, bool) {
 
 	for _, img := range s.images {
 		if img.ID == id {
-			return img, true
+			return cloneImage(img), true
 		}
 	}
 	return provider.Image{}, false
@@ -579,9 +617,7 @@ func (s *ImageStore) RemoveByQueryID(queryID string) {
 func (s *ImageStore) List() []provider.Image {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	res := make([]provider.Image, len(s.images))
-	copy(res, s.images)
-	return res
+	return cloneImages(s.images)
 }
 
 func (s *ImageStore) LoadAvoidSet(avoidSet map[string]bool) {
@@ -645,32 +681,7 @@ func (s *ImageStore) LoadCache() error {
 
 func (s *ImageStore) SaveCache() {
 	s.mu.RLock()
-	snapshot := make([]provider.Image, len(s.images))
-	for i, img := range s.images {
-		// Deep copy the struct to avoid shared map references during JSON encoding
-		snapshot[i] = img
-		if img.ProcessingFlags != nil {
-			flags := make(map[string]bool)
-			for k, v := range img.ProcessingFlags {
-				flags[k] = v
-			}
-			snapshot[i].ProcessingFlags = flags
-		}
-		if img.DerivativePaths != nil {
-			paths := make(map[string]string)
-			for k, v := range img.DerivativePaths {
-				paths[k] = v
-			}
-			snapshot[i].DerivativePaths = paths
-		}
-		if img.Tuning != nil {
-			tuning := make(map[string]provider.TuningOptions)
-			for k, v := range img.Tuning {
-				tuning[k] = v
-			}
-			snapshot[i].Tuning = tuning
-		}
-	}
+	snapshot := cloneImages(s.images)
 	s.mu.RUnlock()
 
 	s.saveCacheInternal(snapshot)
@@ -747,8 +758,7 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 	}
 
 	s.mu.RLock()
-	candidates := make([]provider.Image, len(s.images))
-	copy(candidates, s.images)
+	candidates := cloneImages(s.images)
 	s.mu.RUnlock()
 
 	badIDs := make(map[string]ImageSyncAction)
@@ -776,9 +786,13 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 
 		if action == ImageActionInvalidate {
 			// Invalidate: Keep Master, Reset Flags/Paths
+			img.FilePath = ""
 			img.DerivativePaths = make(map[string]string)
 			img.ProcessingFlags = make(map[string]bool)
 			for k, v := range targetFlags {
+				if isOtherProviderMuseumFlag(k, img.Provider) {
+					continue
+				}
 				img.ProcessingFlags[k] = v
 			}
 			finalImages = append(finalImages, img)
@@ -893,21 +907,32 @@ func (s *ImageStore) masterFileExists(id string) bool {
 	return false
 }
 
+func isProcessingMetadataFlag(key string) bool {
+	return strings.HasPrefix(key, "incompatible:") || strings.HasPrefix(key, "VirtualFramed:")
+}
+
+func isOtherProviderMuseumFlag(key, imgProvider string) bool {
+	return strings.HasPrefix(key, "MuseumFraming:") && key != "MuseumFraming:"+imgProvider
+}
+
 func (s *ImageStore) flagsMatch(img provider.Image, target map[string]bool) bool {
-	// Compare only the processing-mode keys from `target`.
-	// img.ProcessingFlags may also contain "incompatible:<WxH>" metadata tags
-	// that are NOT part of the processing mode, so a strict length comparison
-	// would always fail for images that have any incompatibility tags.
+	// Compare only the processing-mode keys from `target` that apply to this image.
+	// img.ProcessingFlags may also contain per-resolution metadata tags
+	// ("incompatible:<WxH>", "VirtualFramed:<WxH>"), and `target` may contain
+	// "MuseumFraming:<providerID>" flags for other museum providers.
 	for k, v := range target {
+		if isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
 		if img.ProcessingFlags[k] != v {
 			return false
 		}
 	}
 	// Reverse check: ensure the image doesn't have processing-mode keys
-	// that aren't in target (guards against future flag additions).
+	// that aren't in target (e.g. a previous FrameSize_X.XX or disabled MuseumFraming:<ID>).
 	for k, v := range img.ProcessingFlags {
-		if strings.HasPrefix(k, "incompatible:") {
-			continue // skip metadata tags
+		if isProcessingMetadataFlag(k) || isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
 		}
 		if target[k] != v {
 			return false

@@ -1470,20 +1470,7 @@ func (wp *Plugin) ResetFavorites() {
 // syncStoreWithConfig reconciles the image store with the current configuration.
 // It handles query activation, cache sizing, and derivative invalidation for processing modes.
 func (wp *Plugin) syncStoreWithConfig() {
-	mode := wp.cfg.GetSmartFitMode()
-	targetFlags := map[string]bool{
-		"SmartFit":       wp.cfg.GetSmartFit(),
-		"FitFlexibility": mode == SmartFitAggressive,
-		"FitQuality":     mode == SmartFitNormal,
-		"FaceCrop":       wp.cfg.GetFaceCropEnabled(),
-		"FaceBoost":      wp.cfg.GetFaceBoostEnabled(),
-		"FrameFallback":  wp.cfg.VirtualFramingFallback,
-		"WallNeutral":    wp.cfg.VirtualWallColor == WallNeutral,
-		"Matting":        wp.cfg.VirtualPaperMatting,
-		fmt.Sprintf("FrameSize_%.2f", wp.cfg.VirtualFrameSize): true,
-	}
-
-	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), targetFlags, wp.cfg.GetActiveQueryIDs())
+	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), wp.cfg.BuildProcessingFlags(), wp.cfg.GetActiveQueryIDs())
 }
 
 func (wp *Plugin) GetProviderTitle(providerID string) string {
