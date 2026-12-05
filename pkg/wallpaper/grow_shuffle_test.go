@@ -188,3 +188,110 @@ func TestGrowShuffle_ProviderInterleaving(t *testing.T) {
 	assert.True(t, hasCMA, "Unplayed portion should contain CMA images")
 	assert.True(t, hasAIC, "Unplayed portion should contain remaining AIC images")
 }
+
+func extractSubsequence(slice []string, keep map[string]bool) []string {
+	var out []string
+	for _, s := range slice {
+		if keep[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func TestGrowShuffle_PreservesRelativeOrderOfExistingUnplayedItems(t *testing.T) {
+	expectedUnplayed := []string{"u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7"}
+	keepSet := make(map[string]bool, len(expectedUnplayed))
+	for _, id := range expectedUnplayed {
+		keepSet[id] = true
+	}
+
+	// Run 25 trials so an accidental full-reshuffle cannot pass by 1/(8!) luck
+	for trial := 0; trial < 25; trial++ {
+		mc := NewMonitorController(0, Monitor{ID: 0}, nil, nil, nil, nil, nil)
+		mc.State.ShuffleIDs = []string{"p0", "p1", "u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7"}
+		mc.State.RandomPos = 2
+
+		bucketIDs := append([]string{}, mc.State.ShuffleIDs...)
+		bucketIDs = append(bucketIDs, "LocalFolder_favorite_images_p1")
+
+		mc.growShuffle(bucketIDs)
+
+		assert.Equal(t, []string{"p0", "p1"}, mc.State.ShuffleIDs[:2])
+		gotSubseq := extractSubsequence(mc.State.ShuffleIDs[2:], keepSet)
+		if !assert.Equal(t, expectedUnplayed, gotSubseq, "growShuffle must preserve exact relative order of existing unplayed items on trial %d", trial) {
+			return
+		}
+	}
+
+	// Also verify reconcileShuffle's swap branch (simultaneous eviction + new arrival at cache cap)
+	expectedSwap := []string{"u0", "u2", "u3", "u4", "u5", "u6", "u7"}
+	swapKeep := make(map[string]bool, len(expectedSwap))
+	for _, id := range expectedSwap {
+		swapKeep[id] = true
+	}
+	for trial := 0; trial < 25; trial++ {
+		mc := NewMonitorController(0, Monitor{ID: 0}, nil, nil, nil, nil, nil)
+		mc.State.ShuffleIDs = []string{"p0", "p1", "u0", "u1", "u2", "u3", "u4", "u5", "u6", "u7"}
+		mc.State.RandomPos = 2
+
+		// "u1" was evicted while "fav_new" arrived
+		swapBucket := []string{"p0", "p1", "u0", "u2", "u3", "u4", "u5", "u6", "u7", "fav_new"}
+		mc.reconcileShuffle(swapBucket)
+
+		assert.Equal(t, 2, mc.State.RandomPos)
+		gotSubseq := extractSubsequence(mc.State.ShuffleIDs[2:], swapKeep)
+		if !assert.Equal(t, expectedSwap, gotSubseq, "reconcileShuffle swap branch must preserve relative order of surviving unplayed items on trial %d", trial) {
+			return
+		}
+	}
+}
+
+func TestNext_CyclePrefetchFiresOncePerCycleEvenWhenPinnedAbove80Percent(t *testing.T) {
+	mockStore := new(MockImageStore)
+	mockOS := new(MockOS)
+	mockIP := new(MockImageProcessor)
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	mc := NewMonitorController(0, Monitor{ID: 0}, mockStore, nil, mockOS, cfg, mockIP)
+
+	fetchCount := 0
+	mc.OnFetchRequest = func() { fetchCount++ }
+
+	mockStore.On("GetUpdateChannel").Return((<-chan struct{})(nil)).Maybe()
+	mockStore.On("MarkSeen", mock.Anything).Return().Maybe()
+	mockOS.On("Stat", mock.Anything).Return(nil, nil).Maybe()
+	mockOS.On("SetWallpaper", mock.Anything, 0).Return(nil).Maybe()
+
+	deck := make([]string, 20)
+	for i := range deck {
+		id := fmt.Sprintf("art_%d", i)
+		deck[i] = id
+		mockStore.On("GetByID", id).Return(provider.Image{ID: id, FilePath: id + ".jpg"}, true).Maybe()
+	}
+	mockStore.On("GetByID", "art_new").Return(provider.Image{ID: "art_new", FilePath: "art_new.jpg"}, true).Maybe()
+
+	mc.State.ShuffleIDs = append([]string{}, deck...)
+	mc.State.RandomPos = 17 // 17/20 = 85% (> 80% threshold)
+
+	// Step through 17 -> 18 -> 19 -> 20 (even with a 1-image growth keeping RandomPos > 80%)
+	mockStore.On("GetIDsForResolution", "0x0").Return(deck).Once()
+	mc.next(false) // Pos was 17 (85%): triggers the single 80% cycle pre-fetch
+	assert.Equal(t, 1, fetchCount, "First tick past 80% must trigger background pre-fetch")
+
+	grownDeck := append(append([]string{}, deck...), "art_new") // 21 items; Pos=18 -> 18/21 = 85.7% (> 80%)
+	mockStore.On("GetIDsForResolution", "0x0").Return(grownDeck).Times(3)
+	mc.next(false)
+	mc.next(false)
+	mc.next(false)
+
+	assert.Equal(t, 1, fetchCount,
+		"Remaining ticks in the >80%% tail must NOT spam duplicate fetches on every 10-minute wallpaper tick")
+
+	// Exhausting and wrapping the deck resets CyclePrefetchTriggered for the next cycle
+	mc.rebuildShuffle(grownDeck)
+	mc.State.RandomPos = 18 // >80% of the new cycle
+	mockStore.On("GetIDsForResolution", "0x0").Return(grownDeck).Once()
+	mc.next(false)
+	assert.Equal(t, 2, fetchCount, "New shuffle cycle must re-arm the 80% pre-fetch trigger")
+}

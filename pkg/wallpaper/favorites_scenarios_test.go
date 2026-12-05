@@ -412,3 +412,47 @@ func TestFavRaceCondition_AsyncAddVsImmediateFetch(t *testing.T) {
 	assert.Equal(t, "https://www.metmuseum.org/art/collection/search/436528", got.ViewURL,
 		"ViewURL should be set from the normal fetch")
 }
+
+func TestFavScenario_UnfavoritePrefixedClearsSourceEntryFlag(t *testing.T) {
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+
+	// Both source entry and Favorites-provider copy exist in store
+	store.Add(provider.Image{
+		ID:            "ArtInstituteChicago_64729",
+		Provider:      "ArtInstituteChicago",
+		IsFavorited:   true,
+		SourceQueryID: "qAIC",
+	})
+	prefixedFav := provider.Image{
+		ID:            "LocalFolder_favorite_images_ArtInstituteChicago_64729",
+		Provider:      "Favorites",
+		IsFavorited:   true,
+		SourceQueryID: FavoritesQueryID,
+	}
+	store.Add(prefixedFav)
+
+	mockFav := &mockFavoriter{}
+	mockMgr := &mockManager{}
+	mockFav.On("RemoveFavorite", prefixedFav).Return(nil)
+	mockMgr.On("NotifyUser", mock.Anything, mock.Anything).Return()
+
+	wp := &Plugin{
+		store:              store,
+		favoriter:          mockFav,
+		manager:            mockMgr,
+		cfg:                GetConfig(NewMockPreferences()),
+		providers:          make(map[string]provider.ImageProvider),
+		Monitors:           make(map[int]*MonitorController),
+		fetchingInProgress: util.NewSafeBool(),
+	}
+
+	wp.ToggleFavorite(prefixedFav)
+
+	_, exists := store.GetByID(prefixedFav.ID)
+	assert.False(t, exists, "Prefixed Favorites copy must be removed from store")
+
+	srcAfter, ok := store.GetByID("ArtInstituteChicago_64729")
+	require.True(t, ok)
+	assert.False(t, srcAfter.IsFavorited, "Unfavoriting prefixed Favorites copy must also clear IsFavorited on paired source entry")
+}

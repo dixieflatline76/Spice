@@ -1575,6 +1575,57 @@ func TestFavoritesUpsert_NonFavoritesQueryStillRejected(t *testing.T) {
 	assert.Equal(t, "original artist", got.Attribution, "Original attribution should be unchanged")
 }
 
+func TestFavoritesUpsert_UpdatesDerivativesAndFlagsFromPipelineHeal(t *testing.T) {
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+
+	// Invalidated Favorites entry in store (empty DerivativePaths after settings change)
+	invalidated := provider.Image{
+		ID:              "LocalFolder_favorite_images_ArtInstituteChicago_64729",
+		Provider:        "Favorites",
+		Path:            "http://127.0.0.1:49452/local/favorites/favorite_images/assets/ArtInstituteChicago_64729.jpg",
+		Attribution:     "Georges Seurat",
+		SourceQueryID:   FavoritesQueryID,
+		IsFavorited:     true,
+		DerivativePaths: map[string]string{},
+		ProcessingFlags: map[string]bool{"SmartFit": true},
+	}
+	store.Add(invalidated)
+	assert.Empty(t, store.GetIDsForResolution("3440x1440"))
+
+	// Pipeline finishes healing the Favorites entry and calls store.Add(res.Image)
+	healed := provider.Image{
+		ID:            "LocalFolder_favorite_images_ArtInstituteChicago_64729",
+		Provider:      "Favorites",
+		Path:          invalidated.Path,
+		SourceQueryID: FavoritesQueryID,
+		IsFavorited:   true,
+		FilePath:      "/fitted/3440x1440/fav.jpg",
+		DerivativePaths: map[string]string{
+			"3440x1440": "/fitted/3440x1440/fav.jpg",
+			"primary":   "/fitted/3440x1440/fav.jpg",
+		},
+		ProcessingFlags: map[string]bool{
+			"SmartFit":              true,
+			"incompatible:1600x2560": true,
+		},
+		Width:  3440,
+		Height: 1440,
+	}
+	assert.True(t, store.Add(healed))
+
+	got, ok := store.GetByID(invalidated.ID)
+	assert.True(t, ok)
+	assert.Equal(t, "/fitted/3440x1440/fav.jpg", got.DerivativePaths["3440x1440"],
+		"Favorites upsert must persist regenerated DerivativePaths instead of leaving the entry unhealed forever")
+	assert.True(t, got.ProcessingFlags["incompatible:1600x2560"],
+		"Favorites upsert must persist incompatible:<WxH> tags so healMissingStoreDerivatives stops re-queuing it")
+	assert.Equal(t, 3440, got.Width)
+	assert.Equal(t, 1440, got.Height)
+	assert.Equal(t, "Georges Seurat", got.Attribution, "Empty incoming attribution must still preserve existing attribution")
+	assert.Contains(t, store.GetIDsForResolution("3440x1440"), invalidated.ID)
+}
+
 // =============================================================================
 // Incremental Bucket Operation Tests (Issue 4)
 //

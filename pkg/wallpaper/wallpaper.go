@@ -124,6 +124,7 @@ type Plugin struct {
 	// Timer Interrupt
 	resetTimerCh chan struct{}
 	tickerCancel context.CancelFunc
+	inFlightJobs sync.Map // map[string]chan struct{} — serializes concurrent ProcessImageJob work per image ID
 }
 
 var (
@@ -212,6 +213,14 @@ func getPlugin() *Plugin {
 
 // claimImage atomically records imageID as the image on monitorID. Unless
 // force is set, it refuses (returns false, records nothing) when another
+// canonicalWallpaperID strips the Favorites collection prefix so that a source
+// artwork ("ArtInstituteChicago_64729") and its saved Favorites copy
+// ("LocalFolder_favorite_images_ArtInstituteChicago_64729") are recognized as
+// the same underlying image for multi-monitor deduplication and back-to-back rotation.
+func canonicalWallpaperID(id string) string {
+	return strings.TrimPrefix(id, LocalFolderProviderID+"_"+FavoritesCollection+"_")
+}
+
 // monitor is already showing imageID. An empty imageID clears monitorID's
 // record. Used by MonitorController.next to keep monitors that share a
 // resolution bucket from showing the same wallpaper.
@@ -226,8 +235,9 @@ func (wp *Plugin) claimImage(monitorID int, imageID string, force bool) bool {
 		wp.shownImages = make(map[int]string)
 	}
 	if !force {
+		canonTarget := canonicalWallpaperID(imageID)
 		for id, shown := range wp.shownImages {
-			if id != monitorID && shown == imageID {
+			if id != monitorID && canonicalWallpaperID(shown) == canonTarget {
 				return false
 			}
 		}
@@ -950,6 +960,9 @@ func (wp *Plugin) ToggleFavorite(img provider.Image) {
 		if img.Provider == "Favorites" {
 			log.Printf("ToggleFavorite: Deep deleting unfavorited local favorite %s", img.ID)
 			wp.store.Remove(img.ID)
+			if baseID := canonicalWallpaperID(img.ID); baseID != img.ID {
+				wp.store.SetFavorited(baseID, false)
+			}
 
 			// Auto-Advance: If this image is currently active on any monitor, pulse forward.
 			// DEADLOCK FIX: dispatched via `go` from toggleFavorite(), so mc.mu.RLock()
@@ -1555,6 +1568,30 @@ func (wp *Plugin) CancelQueryContext(queryID string) {
 			delete(wp.queryContexts, queryID)
 		}
 	}
+}
+
+// GetFetchContext returns the active cancellable context for the current fetch epoch,
+// allocating a fresh context only if none exists yet or the previous epoch was cancelled.
+// This allows targeted fetches (e.g. Favorites) and secondary starvation fetches to join
+// the active epoch without aborting in-flight downloads or derivative heals, while still
+// aborting immediately when CancelFetchContext is called (Apply, Clear Cache, Deactivate).
+func (wp *Plugin) GetFetchContext() context.Context {
+	wp.globalFetchMu.Lock()
+	defer wp.globalFetchMu.Unlock()
+
+	if wp.globalFetchCtx != nil && wp.globalFetchCtx.Err() == nil {
+		return wp.globalFetchCtx
+	}
+
+	parent := wp.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	wp.globalFetchCtx = ctx
+	wp.globalFetchCancel = cancel
+	return ctx
 }
 
 // StartFetchContext allocates a new cancellable context for the overarching FetchNewImages cycle.

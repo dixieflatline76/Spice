@@ -53,8 +53,8 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 			activeSources := make(map[string]bool)
 			var sourcesMutex sync.Mutex
 
-			// Initialize the global fetch context to allow remote aborts
-			fetchCtx := wp.StartFetchContext()
+			// Join the active fetch epoch (or start a fresh one if idle/cancelled) without aborting in-flight work
+			fetchCtx := wp.GetFetchContext()
 
 			var queuedMu sync.Mutex
 			queuedIDs := make(map[string]bool)
@@ -138,18 +138,20 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 
 			// Notify user once the batch has been queued; monitors reconcile new arrivals
 			// incrementally via reconcileShuffle/growShuffle without resetting RandomPos.
-			if totalQueued.Value() > 0 && (wp.interrupt == nil || !wp.interrupt.Value()) {
+			if totalQueued.Value() > 0 {
 				log.Debugf("[Fetch] Queued %d new images for download.", totalQueued.Value())
 
-				sources := []string{}
-				for s := range activeSources {
-					sources = append(sources, s)
-				}
-				sourceStr := strings.Join(sources, ", ")
-				if sourceStr != "" {
-					wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images from {{.Sources}}...", map[string]any{"Count": totalQueued.Value(), "Sources": sourceStr}))
-				} else {
-					wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images...", map[string]any{"Count": totalQueued.Value()}))
+				if !isFavRequest && (wp.interrupt == nil || !wp.interrupt.Value()) {
+					sources := []string{}
+					for s := range activeSources {
+						sources = append(sources, s)
+					}
+					sourceStr := strings.Join(sources, ", ")
+					if sourceStr != "" {
+						wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images from {{.Sources}}...", map[string]any{"Count": totalQueued.Value(), "Sources": sourceStr}))
+					} else {
+						wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images...", map[string]any{"Count": totalQueued.Value()}))
+					}
 				}
 			} else {
 				log.Println("Fetch returned 0 new images from all active queries.")
@@ -368,13 +370,12 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 
 // allMonitorDerivativesExist checks if the image has a processed file for every unique monitor resolution.
 func (wp *Plugin) allMonitorDerivativesExist(img provider.Image) bool {
-	if len(img.DerivativePaths) == 0 {
-		return false
-	}
-
 	resolutions := wp.getResolutionsForDerivatives()
 	if len(resolutions) == 0 {
-		return true // No monitors to satisfy
+		return len(img.DerivativePaths) > 0
+	}
+	if len(img.DerivativePaths) == 0 && len(img.ProcessingFlags) == 0 {
+		return false
 	}
 
 	for _, res := range resolutions {

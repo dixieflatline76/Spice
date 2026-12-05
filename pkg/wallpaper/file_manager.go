@@ -117,6 +117,28 @@ func (fm *FileManager) DerivativeExists(id string, ext string, derivativeDir str
 
 // DeepDeleteBatch removes all physical files (Master and Derivatives) associated with a list of IDs.
 // It is significantly more efficient than calling DeepDelete in a loop for multiple IDs.
+// stripSpiceTmpSuffix normalizes both "<id>.<ext>.spice_tmp" and
+// os.CreateTemp "<id>.<ext>.<rand>.spice_tmp" filenames back to "<id>.<ext>".
+func stripSpiceTmpSuffix(name string) string {
+	if !strings.HasSuffix(name, ".spice_tmp") {
+		return name
+	}
+	trimmed := strings.TrimSuffix(name, ".spice_tmp")
+	if dot := strings.LastIndexByte(trimmed, '.'); dot > 0 {
+		allDigits := dot+1 < len(trimmed)
+		for i := dot + 1; i < len(trimmed); i++ {
+			if trimmed[i] < '0' || trimmed[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return trimmed[:dot]
+		}
+	}
+	return trimmed
+}
+
 func (fm *FileManager) DeepDeleteBatch(ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -159,7 +181,7 @@ func (fm *FileManager) DeepDeleteBatch(ids []string) error {
 		}
 		if !info.IsDir() {
 			name := info.Name()
-			trimmed := strings.TrimSuffix(name, ".spice_tmp")
+			trimmed := stripSpiceTmpSuffix(name)
 			ext := filepath.Ext(trimmed)
 			fileID := strings.TrimSuffix(trimmed, ext)
 			if idMap[fileID] {
@@ -247,7 +269,7 @@ func (fm *FileManager) CleanupOrphans(knownIDs map[string]bool) {
 		}
 		if !info.IsDir() {
 			name := info.Name()
-			trimmed := strings.TrimSuffix(name, ".spice_tmp")
+			trimmed := stripSpiceTmpSuffix(name)
 			ext := filepath.Ext(trimmed)
 			lowerExt := strings.ToLower(ext)
 
@@ -305,7 +327,7 @@ func (fm *FileManager) DeleteDerivativesBatch(ids []string) error {
 		}
 		if !info.IsDir() {
 			name := info.Name()
-			trimmed := strings.TrimSuffix(name, ".spice_tmp")
+			trimmed := stripSpiceTmpSuffix(name)
 			ext := filepath.Ext(trimmed)
 			fileID := strings.TrimSuffix(trimmed, ext)
 			if idSet[fileID] {

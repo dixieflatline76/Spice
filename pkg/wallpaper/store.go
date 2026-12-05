@@ -361,7 +361,31 @@ func (s *ImageStore) Add(img provider.Image) bool {
 						s.pathSet[img.FilePath] = i
 					}
 
+					// Non-empty-wins for pipeline-generated fields so healed Favorites entries
+					// persist regenerated DerivativePaths/ProcessingFlags while raw provider
+					// upserts (which omit these fields) still preserve existing store metadata.
+					if img.Width > 0 && img.Height > 0 {
+						s.images[i].Width = img.Width
+						s.images[i].Height = img.Height
+					}
+					if len(img.ProcessingFlags) > 0 {
+						s.images[i].ProcessingFlags = img.ProcessingFlags
+					}
+					if len(img.Tuning) > 0 {
+						s.images[i].Tuning = img.Tuning
+					}
+					derivativesUpdated := false
+					if len(img.DerivativePaths) > 0 {
+						s.removeFromBucketsLocked(img.ID, existing.DerivativePaths)
+						s.images[i].DerivativePaths = img.DerivativePaths
+						s.addToBucketsLocked(img.ID, img.DerivativePaths)
+						derivativesUpdated = true
+					}
+
 					s.scheduleSaveLocked()
+					if derivativesUpdated {
+						s.notifyUpdateLocked()
+					}
 					return true
 				}
 			}
