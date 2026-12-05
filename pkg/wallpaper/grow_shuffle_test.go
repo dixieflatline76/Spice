@@ -295,3 +295,148 @@ func TestNext_CyclePrefetchFiresOncePerCycleEvenWhenPinnedAbove80Percent(t *test
 	mc.next(false)
 	assert.Equal(t, 2, fetchCount, "New shuffle cycle must re-arm the 80% pre-fetch trigger")
 }
+
+func TestNext_PrefetchDoesNotReArmMidCycleAfterGrowShuffle(t *testing.T) {
+	mockStore := new(MockImageStore)
+	mockOS := new(MockOS)
+	mockIP := new(MockImageProcessor)
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	mc := NewMonitorController(0, Monitor{ID: 0}, mockStore, nil, mockOS, cfg, mockIP)
+
+	fetchCount := 0
+	mc.OnFetchRequest = func() { fetchCount++ }
+
+	mockStore.On("GetUpdateChannel").Return((<-chan struct{})(nil)).Maybe()
+	mockStore.On("MarkSeen", mock.Anything).Return().Maybe()
+	mockOS.On("Stat", mock.Anything).Return(nil, nil).Maybe()
+	mockOS.On("SetWallpaper", mock.Anything, 0).Return(nil).Maybe()
+
+	initial := make([]string, 25)
+	for i := range initial {
+		id := fmt.Sprintf("init_%d", i)
+		initial[i] = id
+		mockStore.On("GetByID", id).Return(provider.Image{ID: id, FilePath: id + ".jpg"}, true).Maybe()
+	}
+	grown := append([]string{}, initial...)
+	for i := 0; i < 25; i++ {
+		id := fmt.Sprintf("batch2_%d", i)
+		grown = append(grown, id)
+		mockStore.On("GetByID", id).Return(provider.Image{ID: id, FilePath: id + ".jpg"}, true).Maybe()
+	}
+
+	mc.State.ShuffleIDs = append([]string{}, initial...)
+	mc.State.RandomPos = 21 // 21/25 = 84%, 4 unplayed left -> triggers Cycle 1 prefetch
+
+	mockStore.On("GetIDsForResolution", "0x0").Return(initial).Once()
+	mc.next(false)
+	assert.Equal(t, 1, fetchCount, "Crossing 80% in Cycle 1 triggers 1 prefetch")
+
+	// Now 25 new images arrive via growShuffle -> deck grows to 50 (Pos=22 -> 44% < 80%!).
+	// Advancing through the rest of Cycle 1 (even past 40/50 = 80%!) must NOT re-arm mid-cycle!
+	mockStore.On("GetIDsForResolution", "0x0").Return(grown).Times(27)
+	for step := 0; step < 27; step++ {
+		mc.next(false)
+	}
+	assert.Equal(t, 1, fetchCount,
+		"growShuffle dropping RandomPos/len below 80% must NOT re-arm CyclePrefetchTriggered mid-cycle (Zeno's paradox)")
+	assert.Equal(t, 49, mc.State.RandomPos)
+
+	// Playing the 50th and final item wraps RandomPos to 0 and re-arms CyclePrefetchTriggered for Cycle 2.
+	mockStore.On("GetIDsForResolution", "0x0").Return(grown).Once()
+	mc.next(false)
+	assert.Equal(t, 0, mc.State.RandomPos)
+	assert.False(t, mc.State.CyclePrefetchTriggered, "Completing full pass must re-arm prefetch for Cycle 2")
+	assert.Equal(t, 1, fetchCount)
+
+	// Backtracking across the seam (0 -> 49) via prev() must NOT re-fire Cycle 1's prefetch on Next.
+	mc.prev()
+	assert.Equal(t, 49, mc.State.RandomPos)
+	assert.True(t, mc.State.CyclePrefetchTriggered)
+	mockStore.On("GetIDsForResolution", "0x0").Return(grown).Once()
+	mc.next(false)
+	assert.Equal(t, 0, mc.State.RandomPos)
+	assert.Equal(t, 1, fetchCount, "Prev -> Next at cycle seam must not double-trigger prefetch")
+
+	// Reaching 40/50 (80%, 10 unplayed <= 20) in Cycle 2 triggers Cycle 2's single prefetch.
+	mc.State.RandomPos = 40
+	mockStore.On("GetIDsForResolution", "0x0").Return(grown).Once()
+	mc.next(false)
+	assert.Equal(t, 2, fetchCount, "Cycle 2 must trigger its single 80% prefetch once")
+}
+
+func TestNext_ReconcilesBucketBeforeEvaluatingPrefetch(t *testing.T) {
+	mockStore := new(MockImageStore)
+	mockOS := new(MockOS)
+	mockIP := new(MockImageProcessor)
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	mc := NewMonitorController(0, Monitor{ID: 0}, mockStore, nil, mockOS, cfg, mockIP)
+
+	fetchCount := 0
+	mc.OnFetchRequest = func() { fetchCount++ }
+
+	mockStore.On("GetUpdateChannel").Return((<-chan struct{})(nil)).Maybe()
+	mockStore.On("MarkSeen", mock.Anything).Return().Maybe()
+	mockOS.On("Stat", mock.Anything).Return(nil, nil).Maybe()
+	mockOS.On("SetWallpaper", mock.Anything, 0).Return(nil).Maybe()
+
+	smallDeck := make([]string, 10)
+	alreadyGrownBucket := make([]string, 30)
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("img_%d", i)
+		if i < 10 {
+			smallDeck[i] = id
+		}
+		alreadyGrownBucket[i] = id
+		mockStore.On("GetByID", id).Return(provider.Image{ID: id, FilePath: id + ".jpg"}, true).Maybe()
+	}
+
+	// ShuffleIDs looks like 9/10 (90%), BUT bucketIDs already has 30 images ready!
+	mc.State.ShuffleIDs = smallDeck
+	mc.State.RandomPos = 9
+	mc.pendingUpdate = true
+
+	mockStore.On("GetIDsForResolution", "0x0").Return(alreadyGrownBucket).Once()
+	mc.next(false)
+
+	assert.Equal(t, 0, fetchCount,
+		"mc.next must reconcile ShuffleIDs with bucketIDs BEFORE checking 80% prefetch (9/30 = 30% needs no fetch)")
+}
+
+func TestNext_LargeDeckWaitsUntilUnplayedRunwayIsLow(t *testing.T) {
+	mockStore := new(MockImageStore)
+	mockOS := new(MockOS)
+	mockIP := new(MockImageProcessor)
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	mc := NewMonitorController(0, Monitor{ID: 0}, mockStore, nil, mockOS, cfg, mockIP)
+
+	fetchCount := 0
+	mc.OnFetchRequest = func() { fetchCount++ }
+
+	mockStore.On("GetUpdateChannel").Return((<-chan struct{})(nil)).Maybe()
+	mockStore.On("MarkSeen", mock.Anything).Return().Maybe()
+	mockOS.On("Stat", mock.Anything).Return(nil, nil).Maybe()
+	mockOS.On("SetWallpaper", mock.Anything, 0).Return(nil).Maybe()
+
+	largeDeck := make([]string, 200)
+	for i := range largeDeck {
+		id := fmt.Sprintf("big_%d", i)
+		largeDeck[i] = id
+		mockStore.On("GetByID", id).Return(provider.Image{ID: id, FilePath: id + ".jpg"}, true).Maybe()
+	}
+
+	mc.State.ShuffleIDs = largeDeck
+	mc.State.RandomPos = 165 // 82.5%, BUT 35 unplayed images still remain (> MaxUnplayedBeforePrefetch = 20)
+
+	mockStore.On("GetIDsForResolution", "0x0").Return(largeDeck).Once()
+	mc.next(false)
+	assert.Equal(t, 0, fetchCount, "35 unseen wallpapers remaining should not prematurely trigger prefetch")
+
+	// Once unplayed runway reaches <= 20 (Pos = 180 -> 20 remaining), prefetch triggers once
+	mc.State.RandomPos = 180
+	mockStore.On("GetIDsForResolution", "0x0").Return(largeDeck).Once()
+	mc.next(false)
+	assert.Equal(t, 1, fetchCount, "Prefetch must fire once unplayed runway reaches <= 20")
+}

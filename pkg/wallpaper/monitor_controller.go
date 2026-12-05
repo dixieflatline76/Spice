@@ -48,6 +48,7 @@ const (
 // StoreInterface defines the subset of ImageStore methods needed by the controller.
 type StoreInterface interface {
 	Count() int
+	UsableCount() int
 	Get(index int) (provider.Image, bool)
 	GetByID(id string) (provider.Image, bool)
 	Exists(id string) bool
@@ -276,31 +277,10 @@ func (mc *MonitorController) next(manual bool) {
 
 	// 1. Get/Refresh Bucket
 	bucketIDs := mc.Store.GetIDsForResolution(resKey)
-
-	// 2. Starvation/Cold Start Check
-	// If bucket is zero OR below threshold, trigger fetch.
-	// RequestFetch() handles debouncing and already-in-progress fetches.
-	shouldFetch := false
-	if len(bucketIDs) < BucketStarvationThreshold {
-		shouldFetch = true
-	} else if len(mc.State.ShuffleIDs) > 0 {
-		// Cycle Progress: Edge-trigger once when crossing 80% of our current shuffled list.
-		inPrefetchZone := float64(mc.State.RandomPos) > float64(len(mc.State.ShuffleIDs))*PrcntSeenTillDownload
-		if !inPrefetchZone {
-			mc.State.CyclePrefetchTriggered = false
-		} else if !mc.State.CyclePrefetchTriggered {
-			mc.State.CyclePrefetchTriggered = true
-			shouldFetch = true
-		}
-	}
-
-	if shouldFetch {
+	if len(bucketIDs) == 0 {
 		if mc.OnFetchRequest != nil {
 			mc.OnFetchRequest()
 		}
-	}
-
-	if len(bucketIDs) == 0 {
 		log.Printf("[Monitor %d] No images found for resolution %s. Waiting for fetch...", mc.ID, resKey)
 		mc.State.WaitingForImages = true
 		mc.State.ManualRecovery = manual
@@ -309,7 +289,7 @@ func (mc *MonitorController) next(manual bool) {
 	mc.State.WaitingForImages = false
 	mc.State.ManualRecovery = false
 
-	// 3. Reconcile Shuffle with Bucket
+	// 2. Reconcile Shuffle with Bucket BEFORE evaluating prefetch runway.
 	// Incremental strategy: when the pool grows or swaps entries at cache cap,
 	// scatter new images into the unplayed portion of the deck while preserving
 	// played items. Full rebuilds only happen on deck exhaustion or pure shrinkage.
@@ -317,6 +297,26 @@ func (mc *MonitorController) next(manual bool) {
 		mc.reconcileShuffle(bucketIDs)
 	}
 	mc.pendingUpdate = false // Always consume the pending update
+
+	// 3. Starvation & Cycle Runway Prefetch Check
+	// Trigger fetch if bucket is starving (< 5), OR once per cycle when both:
+	//   - >= 80% of the current shuffled deck has been played, AND
+	//   - <= MaxUnplayedBeforePrefetch (20) unplayed images remain.
+	// Never reset CyclePrefetchTriggered mid-cycle when growShuffle expands the deck.
+	shouldFetch := false
+	if len(bucketIDs) < BucketStarvationThreshold {
+		shouldFetch = true
+	} else if total := len(mc.State.ShuffleIDs); total > 0 && !mc.State.CyclePrefetchTriggered {
+		unplayed := total - mc.State.RandomPos
+		if float64(mc.State.RandomPos) >= float64(total)*PrcntSeenTillDownload && unplayed <= MaxUnplayedBeforePrefetch {
+			mc.State.CyclePrefetchTriggered = true
+			shouldFetch = true
+		}
+	}
+
+	if shouldFetch && mc.OnFetchRequest != nil {
+		mc.OnFetchRequest()
+	}
 
 	// 4. Pick Next (with Skip/Retry Logic for Blocked/Missing images)
 	// Images currently shown on another monitor are skipped so that monitors
@@ -339,6 +339,9 @@ func (mc *MonitorController) next(manual bool) {
 
 		nextID := mc.State.ShuffleIDs[mc.State.RandomPos]
 		mc.State.RandomPos = (mc.State.RandomPos + 1) % len(mc.State.ShuffleIDs)
+		if mc.State.RandomPos == 0 {
+			mc.State.CyclePrefetchTriggered = false
+		}
 
 		// Layer 2 Defense: Check AvoidSet (Block List)
 		if mc.cfg != nil && mc.cfg.InAvoidSet(nextID) {
@@ -609,6 +612,7 @@ func (mc *MonitorController) prev() {
 		mc.State.RandomPos--
 		if mc.State.RandomPos < 0 {
 			mc.State.RandomPos = len(mc.State.ShuffleIDs) - 1
+			mc.State.CyclePrefetchTriggered = true
 		}
 	}
 

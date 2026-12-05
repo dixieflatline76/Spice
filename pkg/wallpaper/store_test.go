@@ -2196,3 +2196,280 @@ func TestStore_DetermineSyncAction(t *testing.T) {
 		assert.Equal(t, ImageActionKeep, action, "New unprocessed images with matching flags should not be deleted as zombies")
 	})
 }
+
+func TestStoreSync_IncompatibleTombstonesDoNotConsumeCacheSizeLimit(t *testing.T) {
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	cacheFile := filepath.Join(tmpDir, "cache.json")
+	store := NewImageStore()
+	defer store.Close()
+	store.SetAsyncSave(false)
+	store.SetFileManager(fm, cacheFile)
+
+	// 90 valid wallpapers added FIRST (oldest in FIFO order), followed by 120 zero-file incompatible:* tombstones.
+	// Previously, Sync(100) evicted all 90 valid wallpapers to make room for 0-byte tombstones!
+	for i := 0; i < 90; i++ {
+		id := fmt.Sprintf("valid_%d", i)
+		master, err := fm.GetMasterPath(id, ".jpg")
+		assert.NoError(t, err)
+		assert.NoError(t, os.MkdirAll(filepath.Dir(master), 0755))
+		assert.NoError(t, os.WriteFile(master, []byte("img"), 0644))
+		store.Add(provider.Image{
+			ID:              id,
+			FilePath:        filepath.Join(tmpDir, id+"_d.jpg"),
+			DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, id+"_d.jpg")},
+		})
+	}
+	for i := 0; i < 120; i++ {
+		id := fmt.Sprintf("tomb_%d", i)
+		store.Add(provider.Image{
+			ID:              id,
+			ProcessingFlags: map[string]bool{"incompatible:1600x2560": true},
+		})
+	}
+
+	store.Sync(100, nil, nil)
+
+	// Zero valid wallpapers may be evicted by 0-byte tombstones
+	assert.Equal(t, 90, store.UsableCount(), "All 90 usable wallpapers must remain intact")
+	assert.Equal(t, 210, store.Count(), "All 90 usable wallpapers and 120 tombstones (<500 cap) should remain")
+	for i := 0; i < 90; i++ {
+		id := fmt.Sprintf("valid_%d", i)
+		_, ok := store.GetByID(id)
+		if !assert.True(t, ok, "Valid wallpaper %s must not be evicted by incompatible tombstones", id) {
+			return
+		}
+	}
+
+	// Add 15 more valid wallpapers (total 105 usable > limit 100), marking valid_0 as Favorited (protected)
+	store.SetFavorited("valid_0", true)
+	for i := 90; i < 105; i++ {
+		id := fmt.Sprintf("valid_%d", i)
+		master, err := fm.GetMasterPath(id, ".jpg")
+		assert.NoError(t, err)
+		assert.NoError(t, os.WriteFile(master, []byte("img"), 0644))
+		store.Add(provider.Image{
+			ID:              id,
+			FilePath:        filepath.Join(tmpDir, id+"_d.jpg"),
+			DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, id+"_d.jpg")},
+		})
+	}
+
+	store.Sync(100, nil, nil)
+	store.WaitTimeout(2 * time.Second)
+
+	assert.Equal(t, 100, store.UsableCount(), "Usable wallpapers should be FIFO-groomed to CacheSize=100")
+	_, favOK := store.GetByID("valid_0")
+	assert.True(t, favOK, "Protected favorited wallpaper valid_0 must survive limit pruning")
+	for i := 1; i <= 5; i++ {
+		_, ok := store.GetByID(fmt.Sprintf("valid_%d", i))
+		assert.False(t, ok, "Oldest non-protected usable wallpaper valid_%d should be FIFO-pruned", i)
+	}
+	_, ok6 := store.GetByID("valid_6")
+	assert.True(t, ok6, "valid_6 onwards should remain within CacheSize=100")
+	assert.Equal(t, 220, store.Count(), "100 usable + 120 tombstones should remain")
+}
+
+func TestStoreSync_TombstoneCapPrunesOldestTombstones(t *testing.T) {
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	cacheFile := filepath.Join(tmpDir, "cache.json")
+	store := NewImageStore()
+	defer store.Close()
+	store.SetAsyncSave(false)
+	store.SetFileManager(fm, cacheFile)
+
+	for i := 0; i < 550; i++ {
+		store.Add(provider.Image{
+			ID:              fmt.Sprintf("tomb_%d", i),
+			ProcessingFlags: map[string]bool{"incompatible:1600x2560": true},
+		})
+	}
+	for i := 0; i < 10; i++ {
+		id := fmt.Sprintf("valid_%d", i)
+		master, err := fm.GetMasterPath(id, ".jpg")
+		assert.NoError(t, err)
+		assert.NoError(t, os.MkdirAll(filepath.Dir(master), 0755))
+		assert.NoError(t, os.WriteFile(master, []byte("img"), 0644))
+		store.Add(provider.Image{
+			ID:              id,
+			FilePath:        filepath.Join(tmpDir, id+"_d.jpg"),
+			DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, id+"_d.jpg")},
+		})
+	}
+
+	store.Sync(100, nil, nil)
+
+	assert.Equal(t, 10, store.UsableCount())
+	for i := 0; i < 50; i++ {
+		_, ok := store.GetByID(fmt.Sprintf("tomb_%d", i))
+		if !assert.False(t, ok, "Oldest excess tombstone tomb_%d must be pruned past 500 cap", i) {
+			return
+		}
+	}
+	_, ok50 := store.GetByID("tomb_50")
+	assert.True(t, ok50, "tomb_50 (500th newest tombstone) must be retained")
+	_, ok549 := store.GetByID("tomb_549")
+	assert.True(t, ok549, "Newest tombstone tomb_549 must be retained")
+	for i := 0; i < 10; i++ {
+		_, ok := store.GetByID(fmt.Sprintf("valid_%d", i))
+		assert.True(t, ok, "Valid wallpaper valid_%d must survive tombstone pruning", i)
+	}
+	assert.Equal(t, 510, store.Count())
+}
+
+func TestMarkSeen_IndexesAllMonitorDerivativePaths(t *testing.T) {
+	tmpDir := t.TempDir()
+	cacheFile := filepath.Join(tmpDir, "cache.json")
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+	store.SetFileManager(NewFileManager(tmpDir), cacheFile)
+
+	// 1. Add with primary FilePath (Monitor 0) + secondary DerivativePaths (Monitor 1)
+	store.Add(provider.Image{
+		ID:       "art1",
+		FilePath: "/fitted/3440x1440/art1.jpg",
+		DerivativePaths: map[string]string{
+			"3440x1440": "/fitted/3440x1440/art1.jpg",
+			"1600x2560": "/fitted/1600x2560/art1.jpg",
+		},
+	})
+	store.MarkSeen("/fitted/1600x2560/art1.jpg")
+	art1, _ := store.GetByID("art1")
+	assert.True(t, art1.Seen, "MarkSeen must recognize secondary monitor DerivativePaths on Add")
+	assert.Equal(t, 1, store.SeenCount())
+
+	// 2. replace() updating DerivativePaths (removing old path, indexing new secondary path)
+	store.Add(provider.Image{
+		ID:              "art2",
+		DerivativePaths: map[string]string{"1600x2560": "/fitted/old/art2.jpg"},
+	})
+	store.replace(provider.Image{
+		ID:       "art2",
+		FilePath: "/fitted/3440x1440/art2.jpg",
+		DerivativePaths: map[string]string{
+			"3440x1440": "/fitted/3440x1440/art2.jpg",
+			"1600x2560": "/fitted/1600x2560/art2.jpg",
+		},
+	})
+	store.MarkSeen("/fitted/old/art2.jpg")
+	art2Before, _ := store.GetByID("art2")
+	assert.False(t, art2Before.Seen, "Replaced derivative path must be unindexed")
+	store.MarkSeen("/fitted/1600x2560/art2.jpg")
+	art2After, _ := store.GetByID("art2")
+	assert.True(t, art2After.Seen, "MarkSeen must recognize secondary monitor DerivativePaths after replace()")
+	assert.Equal(t, 2, store.SeenCount())
+
+	// 3. Favorites upsert via Add() updating DerivativePaths
+	store.Add(provider.Image{ID: "fav3"})
+	store.Add(provider.Image{
+		ID:            "fav3",
+		Provider:      "Favorites",
+		SourceQueryID: FavoritesQueryID,
+		FilePath:      "/fitted/3440x1440/fav3.jpg",
+		DerivativePaths: map[string]string{
+			"3440x1440": "/fitted/3440x1440/fav3.jpg",
+			"1600x2560": "/fitted/1600x2560/fav3.jpg",
+		},
+	})
+	store.MarkSeen("/fitted/1600x2560/fav3.jpg")
+	fav3, _ := store.GetByID("fav3")
+	assert.True(t, fav3.Seen, "MarkSeen must recognize secondary monitor DerivativePaths after Favorites upsert")
+	assert.Equal(t, 3, store.SeenCount())
+
+	// 4. SetDerivativePath() (initial + overwrite old path + unknown ID)
+	store.Add(provider.Image{ID: "art4", FilePath: "/fitted/3440x1440/art4.jpg"})
+	assert.False(t, store.SetDerivativePath("nonexistent", "1600x2560", "/nope.jpg"))
+	store.SetDerivativePath("art4", "1600x2560", "/fitted/1600x2560/art4_old.jpg")
+	store.SetDerivativePath("art4", "1600x2560", "/fitted/1600x2560/art4.jpg")
+	store.MarkSeen("/fitted/1600x2560/art4_old.jpg")
+	art4Old, _ := store.GetByID("art4")
+	assert.False(t, art4Old.Seen, "Overwritten SetDerivativePath entry must be unindexed")
+	store.MarkSeen("/fitted/1600x2560/art4.jpg")
+	art4, _ := store.GetByID("art4")
+	assert.True(t, art4.Seen, "MarkSeen must recognize DerivativePaths added via SetDerivativePath")
+	assert.Equal(t, 4, store.SeenCount())
+
+	// 5. ClearDerivatives() unindexes cleared derivative paths
+	store.Add(provider.Image{
+		ID:              "art5",
+		DerivativePaths: map[string]string{"1600x2560": "/fitted/1600x2560/art5.jpg"},
+	})
+	store.ClearDerivatives("art5")
+	store.MarkSeen("/fitted/1600x2560/art5.jpg")
+	art5, _ := store.GetByID("art5")
+	assert.False(t, art5.Seen, "Cleared derivative paths must be unindexed")
+
+	// 6. Remove() shifts indices cleanly for remaining secondary monitor DerivativePaths
+	store.Add(provider.Image{
+		ID:       "art6",
+		FilePath: "/fitted/3440x1440/art6.jpg",
+		DerivativePaths: map[string]string{
+			"3440x1440": "/fitted/3440x1440/art6.jpg",
+			"1600x2560": "/fitted/1600x2560/art6.jpg",
+		},
+	})
+	store.Add(provider.Image{
+		ID:       "art7",
+		FilePath: "/fitted/3440x1440/art7.jpg",
+		DerivativePaths: map[string]string{
+			"3440x1440": "/fitted/3440x1440/art7.jpg",
+			"1600x2560": "/fitted/1600x2560/art7.jpg",
+		},
+	})
+	store.Remove("art1") // Removes index 0 (was Seen -> SeenCount drops 4 -> 3) and shifts art2..art7!
+	store.MarkSeen("/fitted/1600x2560/art6.jpg")
+	art6, _ := store.GetByID("art6")
+	assert.True(t, art6.Seen, "MarkSeen must resolve shifted index for secondary DerivativePaths after Remove()")
+
+	// 7. LoadCache() re-indexes all DerivativePaths from persisted JSON
+	store2 := NewImageStore()
+	store2.SetAsyncSave(false)
+	store2.SetFileManager(NewFileManager(tmpDir), cacheFile)
+	assert.NoError(t, store2.LoadCache())
+	store2.MarkSeen("/fitted/1600x2560/art7.jpg")
+	art7, _ := store2.GetByID("art7")
+	assert.True(t, art7.Seen, "LoadCache must index secondary monitor DerivativePaths")
+
+	// 8. Fallback linear scan when pathSet entry is absent (both DerivativePaths and FilePath) + empty guard
+	store2.MarkSeen("")
+	store2.mu.Lock()
+	store2.pathSet = make(map[string]int)
+	store2.images[len(store2.images)-1].Seen = false
+	store2.images[0].Seen = false
+	store2.seenCount -= 2
+	primaryPath0 := store2.images[0].FilePath
+	id0 := store2.images[0].ID
+	store2.mu.Unlock()
+	store2.MarkSeen(primaryPath0)
+	img0Fallback, _ := store2.GetByID(id0)
+	assert.True(t, img0Fallback.Seen, "MarkSeen fallback scan must match FilePath")
+	store2.MarkSeen("/fitted/1600x2560/art7.jpg")
+	art7Fallback, _ := store2.GetByID("art7")
+	assert.True(t, art7Fallback.Seen, "MarkSeen fallback scan must also match DerivativePaths")
+
+	// 9. LoadCache edge branches (empty path, missing file, directory open error, corrupt JSON, legacy ID migration)
+	emptyStore := NewImageStore()
+	assert.NoError(t, emptyStore.LoadCache())
+	emptyStore.SetFileManager(NewFileManager(tmpDir), filepath.Join(tmpDir, "does_not_exist.json"))
+	assert.NoError(t, emptyStore.LoadCache())
+	emptyStore.SetFileManager(NewFileManager(tmpDir), tmpDir) // directory open / decode error
+	assert.Error(t, emptyStore.LoadCache())
+	badJSON := filepath.Join(tmpDir, "corrupt.json")
+	assert.NoError(t, os.WriteFile(badJSON, []byte("{bad"), 0644))
+	emptyStore.SetFileManager(NewFileManager(tmpDir), badJSON)
+	assert.Error(t, emptyStore.LoadCache())
+	legacyJSON := filepath.Join(tmpDir, "legacy.json")
+	assert.NoError(t, os.WriteFile(legacyJSON, []byte(`[{"ID":"999","Provider":"Wallhaven","DerivativePaths":{"1600x2560":"/fitted/999.jpg"}}]`), 0644))
+	migStore := NewImageStore()
+	migStore.SetAsyncSave(false)
+	migStore.SetFileManager(NewFileManager(tmpDir), legacyJSON)
+	assert.NoError(t, migStore.LoadCache())
+	migStore.MarkSeen("/fitted/Wallhaven_999.jpg")
+	migImg, migOK := migStore.GetByID("Wallhaven_999")
+	assert.True(t, migOK)
+	assert.True(t, migImg.Seen)
+	migStore.Close()
+	store.Close()
+	store2.Close()
+}

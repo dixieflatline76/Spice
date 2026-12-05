@@ -575,6 +575,16 @@ func TestDownloaderFetchAndFavoriteEdgeBranches(t *testing.T) {
 	fm := NewFileManager(downloadsDir)
 	require.NoError(t, fm.EnsureDirs())
 
+	// EnsureDirs sweeps orphaned .spice_tmp files at root and 3-level macOS derivative subdirs
+	macTmpDir := filepath.Join(downloadsDir, FittedRootDir, QualityDir, StandardDir, "3420x2214")
+	require.NoError(t, os.MkdirAll(macTmpDir, 0755))
+	orphanRootTmp := filepath.Join(downloadsDir, "interrupted.jpg.12345.spice_tmp")
+	orphanMacHardlink := filepath.Join(macTmpDir, "MetMuseum_1.jpg.spice_tmp")
+	require.NoError(t, os.WriteFile(orphanRootTmp, []byte("tmp"), 0644))
+	require.NoError(t, os.WriteFile(orphanMacHardlink, []byte("tmp"), 0644))
+	require.NoError(t, fm.EnsureDirs())
+	assertNoSpiceTmpFiles(t, downloadsDir)
+
 	// 2. downloadMasterFile happy path + HeaderProvider + 404 + bad URL + rename failure
 	var gotHeader string
 	statusCode := http.StatusOK
@@ -811,6 +821,16 @@ func TestProcessImageJob_ConcurrentSameIDDoesNotCollideOrDeepDelete(t *testing.T
 	fm := NewFileManager(downloadsDir)
 	require.NoError(t, fm.EnsureDirs())
 
+	// EnsureDirs sweeps orphaned .spice_tmp files at root and 3-level macOS derivative subdirs
+	macTmpDir := filepath.Join(downloadsDir, FittedRootDir, QualityDir, StandardDir, "3420x2214")
+	require.NoError(t, os.MkdirAll(macTmpDir, 0755))
+	orphanRootTmp := filepath.Join(downloadsDir, "interrupted.jpg.12345.spice_tmp")
+	orphanMacHardlink := filepath.Join(macTmpDir, "MetMuseum_1.jpg.spice_tmp")
+	require.NoError(t, os.WriteFile(orphanRootTmp, []byte("tmp"), 0644))
+	require.NoError(t, os.WriteFile(orphanMacHardlink, []byte("tmp"), 0644))
+	require.NoError(t, fm.EnsureDirs())
+	assertNoSpiceTmpFiles(t, downloadsDir)
+
 	imgID := "StatensMuseumForKunst_KMSr157"
 	masterPath := filepath.Join(downloadsDir, imgID+".jpg")
 	require.NoError(t, os.WriteFile(masterPath, makeTestJPEGBytes(t, 2400, 1800), 0644))
@@ -886,6 +906,16 @@ func TestProcessImageJob_SaveIOErrorDoesNotDeepDeleteExistingMaster(t *testing.T
 	downloadsDir := filepath.Join(t.TempDir(), "wallpaper_downloads")
 	fm := NewFileManager(downloadsDir)
 	require.NoError(t, fm.EnsureDirs())
+
+	// EnsureDirs sweeps orphaned .spice_tmp files at root and 3-level macOS derivative subdirs
+	macTmpDir := filepath.Join(downloadsDir, FittedRootDir, QualityDir, StandardDir, "3420x2214")
+	require.NoError(t, os.MkdirAll(macTmpDir, 0755))
+	orphanRootTmp := filepath.Join(downloadsDir, "interrupted.jpg.12345.spice_tmp")
+	orphanMacHardlink := filepath.Join(macTmpDir, "MetMuseum_1.jpg.spice_tmp")
+	require.NoError(t, os.WriteFile(orphanRootTmp, []byte("tmp"), 0644))
+	require.NoError(t, os.WriteFile(orphanMacHardlink, []byte("tmp"), 0644))
+	require.NoError(t, fm.EnsureDirs())
+	assertNoSpiceTmpFiles(t, downloadsDir)
 
 	imgID := "SMK_SaveErrPreserve"
 	masterPath := filepath.Join(downloadsDir, imgID+".jpg")
@@ -1003,6 +1033,260 @@ func TestAllMonitorDerivativesExist_SkipsAllIncompatibleZeroDerivativeShell(t *t
 	assert.Equal(t, []string{invalidatedID}, submitted,
 		"Already-verified zero-monitor-compatible shells must be skipped on page wrap, while invalidated shells still heal")
 	assert.Equal(t, 1, totalQueued.Value())
+}
+
+func TestFetchNotification_SilentOnBackgroundTopUpWhenPoolNonEmpty(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	store := NewImageStore()
+	mockMgr := &MockPluginManager{}
+	var toastMu sync.Mutex
+	var toasts []string
+	mockMgr.On("NotifyUser", "Wallpaper Fetch", mock.Anything).Run(func(args mock.Arguments) {
+		toastMu.Lock()
+		toasts = append(toasts, args.String(1))
+		toastMu.Unlock()
+	}).Maybe()
+
+	mockOS := &MockOS{}
+	mockOS.On("GetMonitors").Return([]Monitor{}, nil).Maybe()
+
+	var submitted atomic.Int32
+	mockPipe := &MockPipeline{}
+	mockPipe.On("Submit", mock.Anything, mock.Anything).Run(func(_ mock.Arguments) {
+		submitted.Add(1)
+	}).Return(true)
+
+	seq := atomic.Int32{}
+	prov := &callbackImageProvider{
+		id:       "TestMuseum",
+		provType: provider.TypeMuseum,
+		fetchFn: func(_ context.Context, _ string, _ int) ([]provider.Image, error) {
+			n := seq.Add(1)
+			return []provider.Image{{ID: filepath.Base(os.TempDir()) + string(rune('a'+n)), Path: "https://museum.example/x.jpg"}}, nil
+		},
+	}
+
+	wp := &Plugin{
+		cfg: &Config{
+			Preferences: NewMockPreferences(),
+			AvoidSet:    make(map[string]bool),
+			Queries:     []ImageQuery{{ID: "q1", Provider: "TestMuseum", Active: true, URL: "u"}},
+		},
+		providers:          map[string]provider.ImageProvider{"TestMuseum": prov},
+		queryPages:         make(map[string]*util.SafeCounter),
+		fetchingInProgress: util.NewSafeBool(),
+		interrupt:          util.NewSafeBool(),
+		store:              store,
+		ctx:                ctx,
+		cancel:             cancel,
+		queryContexts:      make(map[string]context.Context),
+		queryCancelFuncs:   make(map[string]context.CancelFunc),
+		manager:            mockMgr,
+		Monitors:           make(map[int]*MonitorController),
+		os:                 mockOS,
+		jobSubmitter:       mockPipe,
+	}
+
+	// 1. Cold start (UsableCount == 0, force == false): MUST notify user
+	wp.FetchNewImages(false)
+	require.Eventually(t, func() bool {
+		return submitted.Load() == 1 && !wp.fetchingInProgress.Value()
+	}, 2*time.Second, 10*time.Millisecond)
+	toastMu.Lock()
+	assert.Len(t, toasts, 1, "Cold-start fetch (UsableCount == 0) must notify user")
+	toastMu.Unlock()
+
+	// Populate 1 usable wallpaper in store so pool is non-empty
+	store.Add(provider.Image{
+		ID:              "TestMuseum_cached",
+		FilePath:        "/fitted/3440x1440/cached.jpg",
+		DerivativePaths: map[string]string{"3440x1440": "/fitted/3440x1440/cached.jpg"},
+	})
+	require.Equal(t, 1, store.UsableCount())
+
+	// 2. Routine background top-up (UsableCount > 0, force == false): MUST be silent!
+	wp.FetchNewImages(false)
+	require.Eventually(t, func() bool {
+		return submitted.Load() == 2 && !wp.fetchingInProgress.Value()
+	}, 2*time.Second, 10*time.Millisecond)
+	time.Sleep(30 * time.Millisecond)
+	toastMu.Lock()
+	assert.Len(t, toasts, 1, "Background top-up fetch (force=false, UsableCount>0) must NOT pop OS toast")
+	toastMu.Unlock()
+
+	// 3. Explicit refresh (UsableCount > 0, force == true): MUST notify user
+	wp.FetchNewImages(true)
+	require.Eventually(t, func() bool {
+		toastMu.Lock()
+		defer toastMu.Unlock()
+		return submitted.Load() == 3 && len(toasts) == 2
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func TestRequestFetch_ProgressiveBackoffOnDryStarvation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	store := NewImageStore()
+	for i := 0; i < 10; i++ {
+		id := "valid_" + string(rune('a'+i))
+		store.Add(provider.Image{
+			ID:              id,
+			FilePath:        "/fitted/3440x1440/" + id + ".jpg",
+			DerivativePaths: map[string]string{"3440x1440": "/fitted/3440x1440/" + id + ".jpg"},
+		})
+	}
+
+	var fetchRuns atomic.Int32
+	dryProv := &callbackImageProvider{
+		id:       "DryMuseum",
+		provType: provider.TypeMuseum,
+		fetchFn: func(_ context.Context, _ string, _ int) ([]provider.Image, error) {
+			fetchRuns.Add(1)
+			return nil, nil
+		},
+	}
+	mockOS := &MockOS{}
+	mockOS.On("GetMonitors").Return([]Monitor{}, nil).Maybe()
+
+	wp := &Plugin{
+		cfg: &Config{
+			Preferences: NewMockPreferences(),
+			AvoidSet:    make(map[string]bool),
+			Queries:     []ImageQuery{{ID: "q_dry", Provider: "DryMuseum", Active: true, URL: "dry"}},
+		},
+		providers:          map[string]provider.ImageProvider{"DryMuseum": dryProv},
+		queryPages:         make(map[string]*util.SafeCounter),
+		queryContexts:      make(map[string]context.Context),
+		queryCancelFuncs:   make(map[string]context.CancelFunc),
+		ctx:                ctx,
+		cancel:             cancel,
+		os:                 mockOS,
+		jobSubmitter:       &MockPipeline{},
+		gateSuppressed:     util.NewSafeBool(),
+		fetchingInProgress: util.NewSafeBool(),
+		interrupt:          util.NewSafeBool(),
+		store:              store,
+	}
+
+	rewindLastTrigger := func(ago time.Duration) time.Time {
+		wp.downloadMutex.Lock()
+		defer wp.downloadMutex.Unlock()
+		past := time.Now().Add(-ago)
+		wp.lastTriggerTime = past
+		return past
+	}
+	waitFetchCount := func(expected int32) {
+		require.Eventually(t, func() bool {
+			return fetchRuns.Load() == expected && !wp.fetchingInProgress.Value()
+		}, 2*time.Second, 5*time.Millisecond)
+	}
+
+	// Trigger #1 (initial): proceeds immediately
+	wp.RequestFetch()
+	waitFetchCount(1)
+	require.False(t, wp.lastTriggerTime.IsZero())
+
+	// Simulate dry fetch: 3 incompatible tombstones added (Count grows 10->13, but UsableCount stays 10!)
+	// and SeenCount advances as primary monitor rotates.
+	for i := 0; i < 3; i++ {
+		store.Add(provider.Image{
+			ID:              "tomb_" + string(rune('a'+i)),
+			ProcessingFlags: map[string]bool{"incompatible:1600x2560": true},
+		})
+	}
+	store.MarkSeen("/fitted/3440x1440/valid_a.jpg")
+
+	// Streak 0 -> 1m cooldown: blocked at 30s, allowed at 61s
+	t30s := rewindLastTrigger(30 * time.Second)
+	wp.RequestFetch()
+	assert.Equal(t, int32(1), fetchRuns.Load(), "Must block at 30s during 1m cooldown")
+	assert.Equal(t, t30s, wp.lastTriggerTime)
+
+	t61s := rewindLastTrigger(61 * time.Second)
+	wp.RequestFetch()
+	waitFetchCount(2)
+	assert.True(t, wp.lastTriggerTime.After(t61s), "Must allow retry after 1m cooldown")
+
+	// Streak 1 -> 5m cooldown: blocked at 4m, allowed at 5m+1s (even if SeenCount advances again!)
+	store.MarkSeen("/fitted/3440x1440/valid_b.jpg")
+	t4m := rewindLastTrigger(4 * time.Minute)
+	wp.RequestFetch()
+	assert.Equal(t, int32(2), fetchRuns.Load(), "Second consecutive dry fetch must escalate backoff to 5m")
+	assert.Equal(t, t4m, wp.lastTriggerTime)
+
+	t5m := rewindLastTrigger(5*time.Minute + time.Second)
+	wp.RequestFetch()
+	waitFetchCount(3)
+	assert.True(t, wp.lastTriggerTime.After(t5m), "Must allow retry after 5m cooldown")
+
+	// Streak 2 -> 15m cooldown: blocked at 14m, allowed at 15m+1s
+	store.MarkSeen("/fitted/3440x1440/valid_c.jpg")
+	t14m := rewindLastTrigger(14 * time.Minute)
+	wp.RequestFetch()
+	assert.Equal(t, int32(3), fetchRuns.Load(), "Third consecutive dry fetch must escalate backoff to 15m")
+	assert.Equal(t, t14m, wp.lastTriggerTime)
+
+	t15m := rewindLastTrigger(15*time.Minute + time.Second)
+	wp.RequestFetch()
+	waitFetchCount(4)
+	assert.True(t, wp.lastTriggerTime.After(t15m), "Must allow retry after 15m cooldown")
+
+	// Streak 3 -> 60m cooldown: blocked at 59m, allowed at 60m+1s
+	store.MarkSeen("/fitted/3440x1440/valid_d.jpg")
+	t59m := rewindLastTrigger(59 * time.Minute)
+	wp.RequestFetch()
+	assert.Equal(t, int32(4), fetchRuns.Load(), "Fourth consecutive dry fetch must escalate backoff to 60m")
+	assert.Equal(t, t59m, wp.lastTriggerTime)
+
+	t60m := rewindLastTrigger(60*time.Minute + time.Second)
+	wp.RequestFetch()
+	waitFetchCount(5)
+	assert.True(t, wp.lastTriggerTime.After(t60m), "Must allow retry after 60m cooldown")
+
+	// Recovery A: CancelFetchContext() (Apply Changes / Disable Query / Clear Cache) resets backoff immediately!
+	t2s := rewindLastTrigger(2 * time.Second)
+	wp.CancelFetchContext()
+	wp.RequestFetch()
+	waitFetchCount(6)
+	assert.True(t, wp.lastTriggerTime.After(t2s), "CancelFetchContext must reset dry-source backoff immediately")
+
+	// Recovery B: onQueryEnabled() also resets dry-source backoff immediately!
+	rewindLastTrigger(2 * time.Second)
+	wp.onQueryEnabled("q_dry")
+	waitFetchCount(7)
+
+	// Escalate streak once more, then verify Recovery C: UsableCount growing resets dry-source backoff!
+	t65s := rewindLastTrigger(65 * time.Second)
+	wp.RequestFetch()
+	waitFetchCount(8)
+	assert.True(t, wp.lastTriggerTime.After(t65s))
+
+	// Usable image arrives (UsableCount 10 -> 11) and user views another wallpaper
+	store.Add(provider.Image{
+		ID:              "valid_new",
+		FilePath:        "/fitted/1600x2560/valid_new.jpg",
+		DerivativePaths: map[string]string{"1600x2560": "/fitted/1600x2560/valid_new.jpg"},
+	})
+	store.MarkSeen("/fitted/1600x2560/valid_new.jpg")
+
+	t20s := rewindLastTrigger(20 * time.Second) // < 5m backoff, proving streak reset when UsableCount grew!
+	wp.RequestFetch()
+	waitFetchCount(9)
+	assert.True(t, wp.lastTriggerTime.After(t20s), "Growing UsableCount must clear dry-source backoff")
+
+	// Burst debounce (<15s with unchanged SeenCount) still protects against simultaneous multi-monitor triggers
+	store.Add(provider.Image{
+		ID:              "valid_new2",
+		FilePath:        "/fitted/1600x2560/valid_new2.jpg",
+		DerivativePaths: map[string]string{"1600x2560": "/fitted/1600x2560/valid_new2.jpg"},
+	})
+	t5s := rewindLastTrigger(5 * time.Second)
+	wp.RequestFetch()
+	assert.Equal(t, int32(9), fetchRuns.Load(), "Simultaneous multi-monitor burst (<15s, same SeenCount) must still debounce")
+	assert.Equal(t, t5s, wp.lastTriggerTime)
 }
 
 

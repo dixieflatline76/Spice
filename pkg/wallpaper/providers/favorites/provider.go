@@ -349,6 +349,9 @@ func (p *Provider) resolveSourcePath(img provider.Image) (string, string) {
 		if p.rootDir != "" {
 			candidateDirs = append(candidateDirs, filepath.Join(filepath.Dir(p.rootDir), "wallpaper_downloads"))
 		}
+		if workDir := config.GetWorkingDir(); workDir != "" {
+			candidateDirs = append(candidateDirs, filepath.Join(workDir, "wallpaper_downloads"))
+		}
 
 		exts := []string{".jpg", ".jpeg", ".png"}
 		if curExt := strings.ToLower(filepath.Ext(img.FilePath)); curExt != "" {

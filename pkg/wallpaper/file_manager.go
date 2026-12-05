@@ -7,7 +7,6 @@ import (
 	_ "image/png"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,9 +58,14 @@ func (fm *FileManager) EnsureDirs() error {
 		}
 	}
 
-	// On macOS, sweep orphaned .spice_tmp hardlinks left behind by previous runs
-	if runtime.GOOS == "darwin" {
-		if tmps, err := filepath.Glob(filepath.Join(fittedRoot, "*", "*", "*.spice_tmp")); err == nil {
+	// Sweep orphaned .spice_tmp files/hardlinks left behind by previous runs or interrupted writes
+	sweepPatterns := []string{
+		filepath.Join(fm.rootDir, "*.spice_tmp"),
+		filepath.Join(fittedRoot, "*", "*", "*.spice_tmp"),
+		filepath.Join(fittedRoot, "*", "*", "*", "*.spice_tmp"),
+	}
+	for _, pattern := range sweepPatterns {
+		if tmps, err := filepath.Glob(pattern); err == nil {
 			for _, f := range tmps {
 				_ = os.Remove(f)
 			}

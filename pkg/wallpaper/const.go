@@ -98,6 +98,7 @@ const (
 	FaceBoostDir              = "faceboost"
 	FaceCropDir               = "facecrop"
 	PrcntSeenTillDownload     = 0.8
+	MaxUnplayedBeforePrefetch = 20 // Cap unplayed runway before 80% prefetch fires on large decks
 	MinSeenImagesForDownload  = 5
 	MinLocalImageBeforePulse  = 1
 	BucketStarvationThreshold = 5 // Trigger fetch if bucket size falls below this
@@ -106,6 +107,7 @@ const (
 	MaxDescLength             = 50
 	MaxURLLength              = 255
 	MaxFavoritesLimit         = 200
+	MaxIncompatibleTombstones = 500 // Separate FIFO cap for 0-file incompatible:* rejection tombstones
 	FavoritesNamespace        = "favorites" // API Namespace
 	FavoritesCollection       = "favorite_images"
 	FavoritesQueryID          = "favorites://" + FavoritesCollection

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dixieflatline76/Spice/v2/config"
 	"github.com/dixieflatline76/Spice/v2/pkg/provider"
 	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
 	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
@@ -396,6 +397,29 @@ func TestAddFavorite_PrefersRawMasterOverFittedDerivative(t *testing.T) {
 		b, err := os.ReadFile(expectedDest2)
 		return err == nil && string(b) == "RAW-PNG-MASTER"
 	}, 2*time.Second, 25*time.Millisecond)
+
+	// macOS layout: favRoot lives under ~/Library/Application Support/Spice/favorite_images
+	// while wallpaper_downloads lives under config.GetWorkingDir()/wallpaper_downloads (~/Library/Caches/spice/wallpaper_downloads)
+	macAppSupportFavRoot := filepath.Join(t.TempDir(), "Application Support", "Spice", "favorite_images")
+	workDownloadsDir := filepath.Join(config.GetWorkingDir(), "wallpaper_downloads")
+	require.NoError(t, os.MkdirAll(workDownloadsDir, 0755))
+	macSplitMaster := filepath.Join(workDownloadsDir, "TestMacSplit_987654.jpg")
+	require.NoError(t, os.WriteFile(macSplitMaster, []byte("MAC-SPLIT-CACHE-MASTER"), 0644))
+	t.Cleanup(func() { _ = os.Remove(macSplitMaster) })
+
+	pMac := NewProvider(&wallpaper.Config{})
+	pMac.SetTestConfig("localhost:0", macAppSupportFavRoot)
+	defer pMac.Close()
+	require.NoError(t, pMac.AddFavorite(provider.Image{
+		ID:       "TestMacSplit_987654",
+		Provider: "MetMuseum",
+		FilePath: "", // Empty FilePath forces directory candidate lookup across split AppSupport vs Caches roots
+	}))
+	expectedMacDest := filepath.Join(macAppSupportFavRoot, "TestMacSplit_987654.jpg")
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(expectedMacDest)
+		return err == nil && string(b) == "MAC-SPLIT-CACHE-MASTER"
+	}, 2*time.Second, 25*time.Millisecond, "Favorites must locate raw master in config.GetWorkingDir()/wallpaper_downloads when AppSupport and Caches directories differ (macOS)")
 }
 
 func TestAddFavorite_FallsBackToFilePathForLocalFolderImage(t *testing.T) {

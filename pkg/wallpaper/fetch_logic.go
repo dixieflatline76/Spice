@@ -49,6 +49,8 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 			wp.cfg.mu.Unlock()
 			wp.downloadMutex.RUnlock()
 
+			wasColdStart := wp.store == nil || wp.store.UsableCount() == 0
+
 			totalQueued := util.NewSafeInt()
 			activeSources := make(map[string]bool)
 			var sourcesMutex sync.Mutex
@@ -141,7 +143,7 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 			if totalQueued.Value() > 0 {
 				log.Debugf("[Fetch] Queued %d new images for download.", totalQueued.Value())
 
-				if !isFavRequest && (wp.interrupt == nil || !wp.interrupt.Value()) {
+				if !isFavRequest && (force || wasColdStart) && (wp.interrupt == nil || !wp.interrupt.Value()) {
 					sources := []string{}
 					for s := range activeSources {
 						sources = append(sources, s)
