@@ -27,6 +27,8 @@ const (
 	CmdSyncState
 	CmdPause
 	CmdNextAuto
+	CmdPauseOn
+	CmdPauseOff
 
 	// Tuning Commands
 	CmdTuningStart
@@ -248,7 +250,11 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 	case CmdSyncState:
 		mc.syncState()
 	case CmdPause:
-		mc.togglePause()
+		mc.setPaused(!mc.State.Paused)
+	case CmdPauseOn:
+		mc.setPaused(true)
+	case CmdPauseOff:
+		mc.setPaused(false)
 	case CmdTuningStart:
 		mc.State.TuningInProgress = true
 	case CmdTuningEnd:
@@ -256,8 +262,11 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 	}
 }
 
-func (mc *MonitorController) togglePause() {
-	mc.State.Paused = !mc.State.Paused
+func (mc *MonitorController) setPaused(paused bool) {
+	if mc.State.Paused == paused {
+		return
+	}
+	mc.State.Paused = paused
 	if mc.cfg != nil {
 		mc.cfg.SetMonitorPaused(mc.Monitor.DevicePath, mc.State.Paused)
 	}

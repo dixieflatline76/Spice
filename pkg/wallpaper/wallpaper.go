@@ -759,26 +759,30 @@ func (wp *Plugin) TogglePauseMonitorAction(monitorID int) {
 		}
 	}
 
-	// Case 1: Global Toggle
+	// Case 1: Global Toggle (sync all displays: if any display is playing -> pause all; if all are paused -> resume all)
 	if monitorID == -1 {
 		wp.monMu.RLock()
-		// Determine target state based on monitor 0's status (or first available)
 		targetPaused := true
-		if mc, ok := wp.Monitors[0]; ok {
-			mc.mu.RLock()
-			targetPaused = !mc.State.Paused
-			mc.mu.RUnlock()
-		} else {
+		if len(wp.Monitors) > 0 {
+			anyPlaying := false
 			for _, mc := range wp.Monitors {
 				mc.mu.RLock()
-				targetPaused = !mc.State.Paused
+				playing := !mc.State.Paused
 				mc.mu.RUnlock()
-				break
+				if playing {
+					anyPlaying = true
+					break
+				}
 			}
+			targetPaused = anyPlaying
 		}
 		wp.monMu.RUnlock()
 
-		wp.dispatch(-1, CmdPause)
+		cmd := CmdPauseOff
+		if targetPaused {
+			cmd = CmdPauseOn
+		}
+		wp.dispatch(-1, cmd)
 
 		msg := i18n.T("All Monitors: Resuming Play")
 		if targetPaused {
