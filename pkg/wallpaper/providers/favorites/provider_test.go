@@ -307,7 +307,7 @@ func TestClearFavorites(t *testing.T) {
 		require.NoError(t, p.AddFavorite(provider.Image{ID: name, FilePath: srcPath, Attribution: "Author"}))
 	}
 
-	// Wait for all to be written
+	// Wait for all 3 files AND their final metadata.json update to finish in the background worker
 	assert.Eventually(t, func() bool {
 		entries, _ := os.ReadDir(rootDir)
 		imageCount := 0
@@ -316,8 +316,21 @@ func TestClearFavorites(t *testing.T) {
 				imageCount++
 			}
 		}
-		return imageCount >= 3
-	}, 3*time.Second, 50*time.Millisecond, "All 3 files should be written")
+		if imageCount < 3 {
+			return false
+		}
+		metaBytes, err := os.ReadFile(filepath.Join(rootDir, "metadata.json"))
+		if err != nil {
+			return false
+		}
+		var meta struct {
+			Files map[string]any `json:"files"`
+		}
+		if err := json.Unmarshal(metaBytes, &meta); err != nil {
+			return false
+		}
+		return len(meta.Files) >= 3
+	}, 3*time.Second, 50*time.Millisecond, "All 3 files and metadata entries should be written")
 
 	// Now clear everything (extracted logic from CreateSettingsPanel)
 	os.RemoveAll(rootDir)
