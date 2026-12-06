@@ -60,8 +60,10 @@ type Config struct {
 	// Advanced
 	LogLevel                string          `json:"-"`
 	MaxConcurrentProcessors int             `json:"-"`
-	VirtualFramingFallback  bool            `json:"virtual_framing_fallback"`
-	MuseumFraming           map[string]bool `json:"museum_framing"`
+	VirtualFramingFallback  bool               `json:"virtual_framing_fallback"`
+	VirtualFramingMode      VirtualFramingMode `json:"virtual_framing_mode"`
+	VirtualFramingModeSet   bool               `json:"virtual_framing_mode_set,omitempty"`
+	MuseumFraming           map[string]bool    `json:"museum_framing"`
 	VirtualWallColor        VirtualWallMode `json:"virtual_wall_color"`
 	VirtualPaperMatting     bool            `json:"virtual_paper_matting"`
 	VirtualFrameSize        float64         `json:"virtual_frame_size"`
@@ -82,10 +84,32 @@ type Config struct {
 type VirtualFramingMode int
 
 const (
-	FramingOff VirtualFramingMode = iota
-	FramingExtreme
-	FramingSignificant
+	FramingOff        VirtualFramingMode = 0 // Disabled
+	FramingBalanced   VirtualFramingMode = 1 // Same orientation + squares (>= 35% shape fit)
+	FramingAggressive VirtualFramingMode = 2 // All aspect ratios (including opposite orientations)
 )
+
+func (m VirtualFramingMode) String() string {
+	switch m {
+	case FramingOff:
+		return i18n.T("Disabled")
+	case FramingBalanced:
+		return i18n.T("Balanced")
+	case FramingAggressive:
+		return i18n.T("Aggressive")
+	default:
+		return i18n.T("Unknown")
+	}
+}
+
+// GetVirtualFramingModes returns the localized display labels for VirtualFramingMode.
+func GetVirtualFramingModes() []string {
+	return []string{
+		FramingOff.String(),
+		FramingBalanced.String(),
+		FramingAggressive.String(),
+	}
+}
 
 type VirtualWallMode int
 
@@ -226,8 +250,19 @@ func (c *Config) loadFromPrefs() error {
 		// Enforce new defaults for new users (0) and upgrade existing users (0.8)
 		c.VirtualFrameSize = 0.85
 		c.VirtualFramingFallback = true
+		c.VirtualFramingMode = FramingBalanced
+		c.VirtualFramingModeSet = true
 		c.VirtualPaperMatting = true
 		c.VirtualWallColor = WallAlgorithmic
+	} else if !c.VirtualFramingModeSet {
+		if c.VirtualFramingFallback {
+			c.VirtualFramingMode = FramingBalanced
+		} else {
+			c.VirtualFramingMode = FramingOff
+		}
+		c.VirtualFramingModeSet = true
+	} else {
+		c.VirtualFramingFallback = c.VirtualFramingMode != FramingOff
 	}
 
 	// Execute Migration Chain
@@ -1155,6 +1190,8 @@ func (c *Config) save() {
 	clone := &Config{
 		Tuning:                 c.Tuning,
 		VirtualFramingFallback: c.VirtualFramingFallback,
+		VirtualFramingMode:     c.VirtualFramingMode,
+		VirtualFramingModeSet:  c.VirtualFramingModeSet,
 		MuseumFraming:          c.cloneMuseumFraming(),
 		VirtualWallColor:       c.VirtualWallColor,
 		VirtualPaperMatting:    c.VirtualPaperMatting,
@@ -1527,10 +1564,38 @@ func (c *Config) SetMuseumFraming(providerID string, enabled bool) {
 	c.save()
 }
 
+func (c *Config) GetVirtualFramingMode() VirtualFramingMode {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.VirtualFramingFallback {
+		return FramingOff
+	}
+	if c.VirtualFramingModeSet {
+		if c.VirtualFramingMode < FramingOff || c.VirtualFramingMode > FramingAggressive {
+			return FramingBalanced
+		}
+		return c.VirtualFramingMode
+	}
+	return FramingAggressive
+}
+
+func (c *Config) SetVirtualFramingMode(mode VirtualFramingMode) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if mode < FramingOff || mode > FramingAggressive {
+		mode = FramingBalanced
+	}
+	c.VirtualFramingMode = mode
+	c.VirtualFramingModeSet = true
+	c.VirtualFramingFallback = mode != FramingOff
+	c.save()
+}
+
 // BuildProcessingFlags constructs the canonical processing-mode flag map shared by
 // ProcessImageJob (downloader.go) and syncStoreWithConfig (wallpaper.go).
 func (c *Config) BuildProcessingFlags() map[string]bool {
 	mode := c.GetSmartFitMode()
+	framingMode := c.GetVirtualFramingMode()
 	frameSize := c.VirtualFrameSize
 	if frameSize <= 0 {
 		frameSize = 0.85
@@ -1542,7 +1607,9 @@ func (c *Config) BuildProcessingFlags() map[string]bool {
 		"FitQuality":                             mode == SmartFitNormal,
 		"FaceCrop":                               c.GetFaceCropEnabled(),
 		"FaceBoost":                              c.GetFaceBoostEnabled(),
-		"FrameFallback":                          c.VirtualFramingFallback,
+		"FrameFallback":                          framingMode != FramingOff,
+		"FrameBalanced":                          framingMode == FramingBalanced,
+		"FrameAggressive":                        framingMode == FramingAggressive,
 		"WallNeutral":                            c.VirtualWallColor == WallNeutral,
 		"Matting":                                c.VirtualPaperMatting,
 		fmt.Sprintf("FrameSize_%.2f", frameSize): true,

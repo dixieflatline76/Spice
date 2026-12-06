@@ -42,9 +42,12 @@ func TestVirtualFraming_UIBuilderNeedsRefresh(t *testing.T) {
 		}
 	}
 
-	fallbackItem, ok := itemsByName["virtualFramingFallback"].(schema.BoolItem)
-	require.True(t, ok)
-	assert.True(t, fallbackItem.NeedsRefresh, "virtualFramingFallback must set NeedsRefresh=true")
+	modeItem, ok := itemsByName["virtualFramingMode"].(schema.SelectItem)
+	require.True(t, ok, "Virtual Museum Framing must expose virtualFramingMode SelectItem dropdown")
+	assert.Equal(t, []string{"Disabled", "Balanced", "Aggressive"}, modeItem.Options)
+	assert.True(t, modeItem.NeedsRefresh, "virtualFramingMode must set NeedsRefresh=true")
+	modeItem.ApplyFunc(int(FramingAggressive))
+	assert.Equal(t, FramingAggressive, cfg.GetVirtualFramingMode())
 
 	wallItem, ok := itemsByName["virtualWallColor"].(schema.SelectItem)
 	require.True(t, ok)
@@ -271,7 +274,7 @@ func TestVirtualFraming_EndToEndRefreshHealsCachedMastersWithoutNetwork(t *testi
 	cfg.SetSmartFitMode(SmartFitNormal)
 	cfg.SetFaceCropEnabled(false)
 	cfg.SetFaceBoostEnabled(false)
-	cfg.VirtualFramingFallback = true
+	cfg.SetVirtualFramingMode(FramingAggressive)
 
 	// Single active museum query already on page 2 (returns 0 remote items),
 	// proving RefreshImagesAndPulse heals local cached masters without network downloads.
@@ -574,4 +577,94 @@ func TestVirtualFraming_PerMuseumFramingDoesNotLeakMismatchedCropsToOtherProvide
 	assert.Contains(t, metRes.DerivativePaths, "1600x2560", "Met portrait should naturally fit 1600x2560 portrait monitor")
 	assert.NotContains(t, metRes.DerivativePaths, "3440x1440", "Met portrait MUST NOT get cropped onto 3440x1440 ultrawide")
 	assert.True(t, metRes.ProcessingFlags["incompatible:3440x1440"], "Met portrait must be tagged incompatible:3440x1440")
+}
+
+func TestVirtualFramingMode_BalancedVsAggressiveGeometryAndPersistence(t *testing.T) {
+	// 1. Persistence, reload, out-of-range clamping, and legacy JSON migration
+	ResetConfig()
+	prefs := NewMockPreferences()
+	cfg := GetConfig(prefs)
+	assert.Equal(t, FramingBalanced, cfg.GetVirtualFramingMode(), "Fresh config must default to Balanced")
+	assert.Equal(t, "Unknown", VirtualFramingMode(99).String())
+
+	cfg.SetVirtualFramingMode(FramingAggressive)
+	ResetConfig()
+	reloaded := GetConfig(prefs)
+	assert.Equal(t, FramingAggressive, reloaded.GetVirtualFramingMode())
+	assert.True(t, reloaded.BuildProcessingFlags()["FrameAggressive"])
+	assert.False(t, reloaded.BuildProcessingFlags()["FrameBalanced"])
+
+	reloaded.SetVirtualFramingMode(FramingOff)
+	ResetConfig()
+	reloadedOff := GetConfig(prefs)
+	assert.Equal(t, FramingOff, reloadedOff.GetVirtualFramingMode())
+	assert.False(t, reloadedOff.BuildProcessingFlags()["FrameFallback"])
+
+	// Clamp invalid mode to Balanced
+	reloadedOff.SetVirtualFramingMode(VirtualFramingMode(-5))
+	assert.Equal(t, FramingBalanced, reloadedOff.GetVirtualFramingMode())
+	reloadedOff.VirtualFramingMode = VirtualFramingMode(99)
+	assert.Equal(t, FramingBalanced, reloadedOff.GetVirtualFramingMode())
+
+	// Legacy JSON without virtual_framing_mode_set migrates true -> Balanced and false -> Off
+	legacyPrefsTrue := NewMockPreferences()
+	legacyPrefsTrue.SetString(WallhavenConfigPrefKey, `{"virtual_frame_size":0.85,"virtual_framing_fallback":true}`)
+	ResetConfig()
+	assert.Equal(t, FramingBalanced, GetConfig(legacyPrefsTrue).GetVirtualFramingMode())
+
+	legacyPrefsFalse := NewMockPreferences()
+	legacyPrefsFalse.SetString(WallhavenConfigPrefKey, `{"virtual_frame_size":0.85,"virtual_framing_fallback":false}`)
+	ResetConfig()
+	assert.Equal(t, FramingOff, GetConfig(legacyPrefsFalse).GetVirtualFramingMode())
+
+	// 2. Geometry checks on Dual Monitor: 3440x1440 (21:9 ultrawide) + 1600x2560 (10:16 portrait)
+	assert.False(t, canRescueWithFraming(FramingBalanced, 0, 100, 3440, 1440))
+	assert.False(t, canRescueWithFraming(VirtualFramingMode(99), 2000, 2000, 3440, 1440))
+	assert.False(t, canRescueWithFraming(FramingBalanced, 4000, 400, 1920, 1080), "Extreme 10:1 ribbon (<35% fill) should be skipped in Balanced")
+
+	ResetConfig()
+	dualCfg := GetConfig(NewMockPreferences())
+	dualCfg.SetSmartFit(true)
+	dualCfg.SetSmartFitMode(SmartFitNormal)
+	dualCfg.SetVirtualFramingMode(FramingBalanced)
+	// Enable Always Frame on NPM to verify it never leaks opposite-orientation Favorites/Met images in Balanced mode!
+	dualCfg.SetMuseumFraming("NationalPalaceMuseum", true)
+
+	mockOS := new(MockOS)
+	mockOS.On("GetMonitors").Return([]Monitor{
+		{ID: 0, Name: "Ultrawide", Rect: image.Rect(0, 0, 3440, 1440), Primary: true},
+		{ID: 1, Name: "Portrait", Rect: image.Rect(3440, 0, 5040, 2560)},
+	}, nil)
+
+	baseProc := NewSmartImageProcessor(mockOS, dualCfg, nil)
+	framer := NewVirtualFramer(baseProc, dualCfg)
+	wp := &Plugin{cfg: dualCfg, os: mockOS, imgProcessor: framer}
+
+	// A. 4:3 Landscape (2400x1800): Balanced frames on Ultrawide, rejects on Portrait!
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 2400, 1800, 3440, 1440))
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 2400, 1800, 1600, 2560))
+
+	// B. Panorama Favorite (3400x1581): Balanced fits/frames on Ultrawide, rejects on Portrait!
+	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 3400, 1581, 3440, 1440))
+	assert.Error(t, wp.isCompatibleWithMonitor("Favorites", 3400, 1581, 1600, 2560))
+
+	// C. Near-Square (2000x2020): Balanced frames on BOTH Ultrawide and Portrait!
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 2000, 2020, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 2000, 2020, 1600, 2560))
+
+	// D. Vertical Scroll (1200x3000): Balanced rejects on Ultrawide, frames on Portrait!
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 1200, 3000, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 1200, 3000, 1600, 2560))
+
+	// E. Aggressive mode rescues both opposite-orientation pairs!
+	dualCfg.SetVirtualFramingMode(FramingAggressive)
+	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 3400, 1581, 1600, 2560))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 1200, 3000, 3440, 1440))
+
+	// F. Explicit FrameOverrideForceOn / FrameOverrideForceOff in FitImage
+	sample := imaging.New(800, 600, color.NRGBA{R: 120, G: 80, B: 60, A: 255})
+	_, err := framer.FitImage(context.Background(), sample, 3440, 1440, provider.TuningOptions{FrameOverride: provider.FrameOverrideForceOn})
+	assert.NoError(t, err)
+	_, err = framer.FitImage(context.Background(), sample, 800, 600, provider.TuningOptions{FrameOverride: provider.FrameOverrideForceOff})
+	assert.NoError(t, err)
 }

@@ -214,9 +214,13 @@ func (wp *Plugin) isCompatibleWithMonitor(providerID string, imgWidth, imgHeight
 	if errors.Is(err, ErrRequiresVirtualFraming) {
 		// VirtualFramer.CheckCompatibility has no providerID parameter and returns
 		// ErrRequiresVirtualFraming whenever ANY museum has MuseumFraming enabled.
-		// Verify this specific image's provider is actually eligible for framing.
-		if wp.cfg != nil && !wp.cfg.VirtualFramingFallback && (providerID == "" || !wp.cfg.GetMuseumFraming(providerID)) {
-			return fmt.Errorf("incompatible aspect ratio (virtual framing disabled for provider %s)", providerID)
+		// Verify this specific image is eligible either via per-museum framing or VirtualFramingMode.
+		if wp.cfg != nil {
+			hasProviderFraming := providerID != "" && wp.cfg.GetMuseumFraming(providerID)
+			if !hasProviderFraming && !canRescueWithFraming(wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight) {
+				return fmt.Errorf("incompatible aspect ratio (virtual framing mode %v rejected %dx%d for %dx%d, provider=%s)",
+					wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight, providerID)
+			}
 		}
 		return nil
 	}

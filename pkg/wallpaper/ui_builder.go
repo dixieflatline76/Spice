@@ -191,13 +191,14 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 				Title:       i18n.T("Virtual Museum Framing"),
 				Description: i18n.T("Dynamically generate a museum-style frame and matting for artwork."),
 				Items: []schema.ItemSchema{
-					schema.BoolItem{
-						Name:         "virtualFramingFallback",
-						Label:        i18n.T("Download & Frame Mismatched Images"),
-						Help:         i18n.T("Expand your wallpaper rotation by accepting images that do not naturally fit your screen and presenting them in a gallery frame instead of skipping them."),
-						InitialValue: b.plugin.cfg.VirtualFramingFallback,
-						ApplyFunc: func(val bool) {
-							b.plugin.cfg.VirtualFramingFallback = val
+					schema.SelectItem{
+						Name:         "virtualFramingMode",
+						Label:        i18n.T("Frame Mismatched Images:"),
+						Help:         i18n.T("Control how mismatched aspect ratios are rescued with a gallery frame:\n- Disabled: Skip mismatched images.\n- Balanced: Frame same-orientation mismatches and squares.\n- Aggressive: Frame all aspect ratios, including opposite orientations."),
+						Options:      GetVirtualFramingModes(),
+						InitialValue: int(b.plugin.cfg.GetVirtualFramingMode()),
+						ApplyFunc: func(val interface{}) {
+							b.plugin.cfg.SetVirtualFramingMode(VirtualFramingMode(val.(int)))
 						},
 						NeedsRefresh: true,
 					},
