@@ -538,6 +538,7 @@ func insertRandomlyIntoUnplayed(unplayed, newIDs []string) []string {
 	})
 
 	for _, id := range toInsert {
+		//nolint:gosec // intentional weak rand for non-cryptographic wallpaper shuffle
 		idx := rand.Intn(len(res) + 1)
 		res = append(res, "")
 		copy(res[idx+1:], res[idx:])
