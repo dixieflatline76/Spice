@@ -86,9 +86,11 @@ type Plugin struct {
 	gate               *ActivityGate  // Decision engine for gaming/battery pausing
 
 	// Session State (Local Navigation)
-	lastTriggeredSeenCount  int // Anti-loop state
-	lastTriggeredTotalCount int
-	lastTriggerTime         time.Time // Anti-loop cooldown state
+	lastTriggeredSeenCount   int         // Anti-loop state
+	lastTriggeredUsableCount int         // Usable wallpaper count at last untargeted fetch trigger
+	dryFetchStreak           int         // Consecutive untargeted triggers where UsableCount failed to grow
+	lastTriggerTime          time.Time   // Anti-loop cooldown state
+	starvationReset          atomic.Bool // Lock-free backoff reset from CancelFetchContext / onQueryEnabled
 
 	// Monitors (Actor Model)
 	Monitors            map[int]*MonitorController
@@ -124,6 +126,7 @@ type Plugin struct {
 	// Timer Interrupt
 	resetTimerCh chan struct{}
 	tickerCancel context.CancelFunc
+	inFlightJobs sync.Map // map[string]chan struct{} — serializes concurrent ProcessImageJob work per image ID
 }
 
 var (
@@ -212,6 +215,14 @@ func getPlugin() *Plugin {
 
 // claimImage atomically records imageID as the image on monitorID. Unless
 // force is set, it refuses (returns false, records nothing) when another
+// canonicalWallpaperID strips the Favorites collection prefix so that a source
+// artwork ("ArtInstituteChicago_64729") and its saved Favorites copy
+// ("LocalFolder_favorite_images_ArtInstituteChicago_64729") are recognized as
+// the same underlying image for multi-monitor deduplication and back-to-back rotation.
+func canonicalWallpaperID(id string) string {
+	return strings.TrimPrefix(id, LocalFolderProviderID+"_"+FavoritesCollection+"_")
+}
+
 // monitor is already showing imageID. An empty imageID clears monitorID's
 // record. Used by MonitorController.next to keep monitors that share a
 // resolution bucket from showing the same wallpaper.
@@ -226,8 +237,9 @@ func (wp *Plugin) claimImage(monitorID int, imageID string, force bool) bool {
 		wp.shownImages = make(map[int]string)
 	}
 	if !force {
+		canonTarget := canonicalWallpaperID(imageID)
 		for id, shown := range wp.shownImages {
-			if id != monitorID && shown == imageID {
+			if id != monitorID && canonicalWallpaperID(shown) == canonTarget {
 				return false
 			}
 		}
@@ -246,6 +258,19 @@ func (wp *Plugin) releaseImage(monitorID int) {
 // automatic rotation and background fetches.
 func (wp *Plugin) IsGateSuppressed() bool {
 	return wp.gateSuppressed != nil && wp.gateSuppressed.Value()
+}
+
+func dryFetchBackoffDuration(streak int) time.Duration {
+	switch {
+	case streak <= 0:
+		return 1 * time.Minute
+	case streak == 1:
+		return 5 * time.Minute
+	case streak == 2:
+		return 15 * time.Minute
+	default:
+		return 60 * time.Minute
+	}
 }
 
 // RequestFetch safely triggers a background fetch if conditions are met.
@@ -275,28 +300,36 @@ func (wp *Plugin) RequestFetch(providerID ...string) {
 	}
 
 	seenCount := wp.store.SeenCount()
-	totalCount := wp.store.Count()
+	usableCount := wp.store.UsableCount()
 
-	// 2. Anti-Loop Protection (Only if NOT a targeted fetch)
+	// 2. Anti-Loop & Progressive Dry-Source Starvation Backoff (Only if NOT a targeted fetch)
 	if targetProvider == "" {
-		// CASE 1: Starvation/Dry Source
-		if totalCount <= wp.lastTriggeredTotalCount && seenCount > wp.lastTriggeredSeenCount {
-			if time.Since(wp.lastTriggerTime) < 60*time.Second {
-				log.Debugf("Fetch skipped: Starvation cooldown active (%v remaining). Total stuck at %d.",
-					(60*time.Second - time.Since(wp.lastTriggerTime)).Round(time.Second), totalCount)
-				return
-			}
-		} else if seenCount <= wp.lastTriggeredSeenCount {
-			// CASE 2: Retrying same threshold
-			if time.Since(wp.lastTriggerTime) < 15*time.Second {
+		resetRequested := wp.starvationReset.Swap(false)
+		if resetRequested || wp.lastTriggerTime.IsZero() {
+			wp.dryFetchStreak = 0
+		} else if usableCount > wp.lastTriggeredUsableCount {
+			// Previous fetch yielded new usable wallpapers: clear dry streak and apply basic 15s burst debounce
+			wp.dryFetchStreak = 0
+			if seenCount <= wp.lastTriggeredSeenCount && time.Since(wp.lastTriggerTime) < 15*time.Second {
 				log.Debugf("Fetch skipped: Debounce cooldown active (%v remaining).",
 					(15*time.Second - time.Since(wp.lastTriggerTime)).Round(time.Second))
 				return
 			}
+		} else {
+			// Usable pool failed to grow since last trigger (starving display or dry/incompatible sources):
+			// escalate cooldown progressively (1m -> 5m -> 15m -> 60m).
+			cooldown := dryFetchBackoffDuration(wp.dryFetchStreak)
+			elapsed := time.Since(wp.lastTriggerTime)
+			if elapsed < cooldown {
+				log.Debugf("Fetch skipped: Dry-source starvation backoff active (%v remaining, streak=%d, usable=%d).",
+					(cooldown - elapsed).Round(time.Second), wp.dryFetchStreak, usableCount)
+				return
+			}
+			wp.dryFetchStreak++
 		}
 
 		wp.lastTriggeredSeenCount = seenCount
-		wp.lastTriggeredTotalCount = totalCount
+		wp.lastTriggeredUsableCount = usableCount
 		wp.lastTriggerTime = time.Now()
 	}
 
@@ -726,26 +759,30 @@ func (wp *Plugin) TogglePauseMonitorAction(monitorID int) {
 		}
 	}
 
-	// Case 1: Global Toggle
+	// Case 1: Global Toggle (sync all displays: if any display is playing -> pause all; if all are paused -> resume all)
 	if monitorID == -1 {
 		wp.monMu.RLock()
-		// Determine target state based on monitor 0's status (or first available)
 		targetPaused := true
-		if mc, ok := wp.Monitors[0]; ok {
-			mc.mu.RLock()
-			targetPaused = !mc.State.Paused
-			mc.mu.RUnlock()
-		} else {
+		if len(wp.Monitors) > 0 {
+			anyPlaying := false
 			for _, mc := range wp.Monitors {
 				mc.mu.RLock()
-				targetPaused = !mc.State.Paused
+				playing := !mc.State.Paused
 				mc.mu.RUnlock()
-				break
+				if playing {
+					anyPlaying = true
+					break
+				}
 			}
+			targetPaused = anyPlaying
 		}
 		wp.monMu.RUnlock()
 
-		wp.dispatch(-1, CmdPause)
+		cmd := CmdPauseOff
+		if targetPaused {
+			cmd = CmdPauseOn
+		}
+		wp.dispatch(-1, cmd)
 
 		msg := i18n.T("All Monitors: Resuming Play")
 		if targetPaused {
@@ -950,6 +987,9 @@ func (wp *Plugin) ToggleFavorite(img provider.Image) {
 		if img.Provider == "Favorites" {
 			log.Printf("ToggleFavorite: Deep deleting unfavorited local favorite %s", img.ID)
 			wp.store.Remove(img.ID)
+			if baseID := canonicalWallpaperID(img.ID); baseID != img.ID {
+				wp.store.SetFavorited(baseID, false)
+			}
 
 			// Auto-Advance: If this image is currently active on any monitor, pulse forward.
 			// DEADLOCK FIX: dispatched via `go` from toggleFavorite(), so mc.mu.RLock()
@@ -1452,6 +1492,7 @@ func (wp *Plugin) onQueryDisabled(queryID string) {
 
 func (wp *Plugin) onQueryEnabled(queryID string) {
 	log.Debugf("[Plugin] Query %s enabled. Triggering immediate fetch...", queryID)
+	wp.starvationReset.Store(true)
 	go wp.RequestFetch()
 }
 
@@ -1470,20 +1511,7 @@ func (wp *Plugin) ResetFavorites() {
 // syncStoreWithConfig reconciles the image store with the current configuration.
 // It handles query activation, cache sizing, and derivative invalidation for processing modes.
 func (wp *Plugin) syncStoreWithConfig() {
-	mode := wp.cfg.GetSmartFitMode()
-	targetFlags := map[string]bool{
-		"SmartFit":       wp.cfg.GetSmartFit(),
-		"FitFlexibility": mode == SmartFitAggressive,
-		"FitQuality":     mode == SmartFitNormal,
-		"FaceCrop":       wp.cfg.GetFaceCropEnabled(),
-		"FaceBoost":      wp.cfg.GetFaceBoostEnabled(),
-		"FrameFallback":  wp.cfg.VirtualFramingFallback,
-		"WallNeutral":    wp.cfg.VirtualWallColor == WallNeutral,
-		"Matting":        wp.cfg.VirtualPaperMatting,
-		fmt.Sprintf("FrameSize_%.2f", wp.cfg.VirtualFrameSize): true,
-	}
-
-	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), targetFlags, wp.cfg.GetActiveQueryIDs())
+	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), wp.cfg.BuildProcessingFlags(), wp.cfg.GetActiveQueryIDs())
 }
 
 func (wp *Plugin) GetProviderTitle(providerID string) string {
@@ -1570,6 +1598,30 @@ func (wp *Plugin) CancelQueryContext(queryID string) {
 	}
 }
 
+// GetFetchContext returns the active cancellable context for the current fetch epoch,
+// allocating a fresh context only if none exists yet or the previous epoch was cancelled.
+// This allows targeted fetches (e.g. Favorites) and secondary starvation fetches to join
+// the active epoch without aborting in-flight downloads or derivative heals, while still
+// aborting immediately when CancelFetchContext is called (Apply, Clear Cache, Deactivate).
+func (wp *Plugin) GetFetchContext() context.Context {
+	wp.globalFetchMu.Lock()
+	defer wp.globalFetchMu.Unlock()
+
+	if wp.globalFetchCtx != nil && wp.globalFetchCtx.Err() == nil {
+		return wp.globalFetchCtx
+	}
+
+	parent := wp.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+
+	ctx, cancel := context.WithCancel(parent)
+	wp.globalFetchCtx = ctx
+	wp.globalFetchCancel = cancel
+	return ctx
+}
+
 // StartFetchContext allocates a new cancellable context for the overarching FetchNewImages cycle.
 // It explicitly cancels any previous stalled fetch loops.
 func (wp *Plugin) StartFetchContext() context.Context {
@@ -1594,6 +1646,7 @@ func (wp *Plugin) StartFetchContext() context.Context {
 
 // CancelFetchContext triggers an abort for the overarching FetchNewImages loop, freeing it.
 func (wp *Plugin) CancelFetchContext() {
+	wp.starvationReset.Store(true)
 	wp.globalFetchMu.Lock()
 	defer wp.globalFetchMu.Unlock()
 

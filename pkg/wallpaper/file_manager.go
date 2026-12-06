@@ -7,7 +7,6 @@ import (
 	_ "image/png"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,9 +58,14 @@ func (fm *FileManager) EnsureDirs() error {
 		}
 	}
 
-	// On macOS, sweep orphaned .spice_tmp hardlinks left behind by previous runs
-	if runtime.GOOS == "darwin" {
-		if tmps, err := filepath.Glob(filepath.Join(fittedRoot, "*", "*", "*.spice_tmp")); err == nil {
+	// Sweep orphaned .spice_tmp files/hardlinks left behind by previous runs or interrupted writes
+	sweepPatterns := []string{
+		filepath.Join(fm.rootDir, "*.spice_tmp"),
+		filepath.Join(fittedRoot, "*", "*", "*.spice_tmp"),
+		filepath.Join(fittedRoot, "*", "*", "*", "*.spice_tmp"),
+	}
+	for _, pattern := range sweepPatterns {
+		if tmps, err := filepath.Glob(pattern); err == nil {
 			for _, f := range tmps {
 				_ = os.Remove(f)
 			}
@@ -117,6 +121,28 @@ func (fm *FileManager) DerivativeExists(id string, ext string, derivativeDir str
 
 // DeepDeleteBatch removes all physical files (Master and Derivatives) associated with a list of IDs.
 // It is significantly more efficient than calling DeepDelete in a loop for multiple IDs.
+// stripSpiceTmpSuffix normalizes both "<id>.<ext>.spice_tmp" and
+// os.CreateTemp "<id>.<ext>.<rand>.spice_tmp" filenames back to "<id>.<ext>".
+func stripSpiceTmpSuffix(name string) string {
+	if !strings.HasSuffix(name, ".spice_tmp") {
+		return name
+	}
+	trimmed := strings.TrimSuffix(name, ".spice_tmp")
+	if dot := strings.LastIndexByte(trimmed, '.'); dot > 0 {
+		allDigits := dot+1 < len(trimmed)
+		for i := dot + 1; i < len(trimmed); i++ {
+			if trimmed[i] < '0' || trimmed[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return trimmed[:dot]
+		}
+	}
+	return trimmed
+}
+
 func (fm *FileManager) DeepDeleteBatch(ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -159,7 +185,7 @@ func (fm *FileManager) DeepDeleteBatch(ids []string) error {
 		}
 		if !info.IsDir() {
 			name := info.Name()
-			trimmed := strings.TrimSuffix(name, ".spice_tmp")
+			trimmed := stripSpiceTmpSuffix(name)
 			ext := filepath.Ext(trimmed)
 			fileID := strings.TrimSuffix(trimmed, ext)
 			if idMap[fileID] {
@@ -247,7 +273,7 @@ func (fm *FileManager) CleanupOrphans(knownIDs map[string]bool) {
 		}
 		if !info.IsDir() {
 			name := info.Name()
-			trimmed := strings.TrimSuffix(name, ".spice_tmp")
+			trimmed := stripSpiceTmpSuffix(name)
 			ext := filepath.Ext(trimmed)
 			lowerExt := strings.ToLower(ext)
 
@@ -278,9 +304,23 @@ func (fm *FileManager) CleanupOrphans(knownIDs map[string]bool) {
 // DeleteDerivatives removes ONLY the processed versions of an image, keeping the Master.
 // This is used when invalidating cache due to settings changes (Smart Fit, etc.).
 func (fm *FileManager) DeleteDerivatives(id string) error {
+	return fm.DeleteDerivativesBatch([]string{id})
+}
+
+// DeleteDerivativesBatch removes ONLY the processed derivatives for a batch of image IDs
+// in a single directory walk, keeping Master files intact.
+func (fm *FileManager) DeleteDerivativesBatch(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	idSet := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		idSet[id] = true
+	}
+
 	filesToDelete := []string{}
 
-	// Recursive walk in fitted directory
+	// Single recursive walk in fitted directory
 	fittedRoot := filepath.Join(fm.rootDir, FittedRootDir)
 	err := filepath.Walk(fittedRoot, func(path string, info os.FileInfo, err error) error {
 		if fm.closing.Load() {
@@ -291,17 +331,17 @@ func (fm *FileManager) DeleteDerivatives(id string) error {
 		}
 		if !info.IsDir() {
 			name := info.Name()
-			trimmed := strings.TrimSuffix(name, ".spice_tmp")
+			trimmed := stripSpiceTmpSuffix(name)
 			ext := filepath.Ext(trimmed)
 			fileID := strings.TrimSuffix(trimmed, ext)
-			if fileID == id {
+			if idSet[fileID] {
 				filesToDelete = append(filesToDelete, path)
 			}
 		}
 		return nil
 	})
-	if err != nil {
-		log.Printf("DeleteDerivatives: Error walking fitted dir: %v", err)
+	if err != nil && !os.IsNotExist(err) {
+		log.Printf("DeleteDerivativesBatch: Error walking fitted dir: %v", err)
 	}
 
 	for _, f := range filesToDelete {
@@ -311,9 +351,9 @@ func (fm *FileManager) DeleteDerivatives(id string) error {
 		if err := os.Remove(f); err != nil {
 			// Suppress benign errors
 			if strings.Contains(err.Error(), "used by another process") || strings.Contains(err.Error(), "access is denied") {
-				log.Debugf("DeleteDerivatives: Skipped locked file %s: %v", f, err)
+				log.Debugf("DeleteDerivativesBatch: Skipped locked file %s: %v", f, err)
 			} else {
-				log.Printf("DeleteDerivatives: Failed to delete %s: %v", f, err)
+				log.Printf("DeleteDerivativesBatch: Failed to delete %s: %v", f, err)
 			}
 		}
 	}
@@ -369,7 +409,7 @@ func (fm *FileManager) AsyncDeleteDerivatives(id string) {
 	}()
 }
 
-// AsyncDeleteDerivativesBatch launches DeleteDerivatives for a slice of IDs.
+// AsyncDeleteDerivativesBatch launches DeleteDerivativesBatch for a slice of IDs.
 func (fm *FileManager) AsyncDeleteDerivativesBatch(ids []string) {
 	if fm.closing.Load() || len(ids) == 0 {
 		return
@@ -377,12 +417,7 @@ func (fm *FileManager) AsyncDeleteDerivativesBatch(ids []string) {
 	fm.wg.Add(1)
 	go func() {
 		defer fm.wg.Done()
-		for _, id := range ids {
-			if fm.closing.Load() {
-				return
-			}
-			_ = fm.DeleteDerivatives(id)
-		}
+		_ = fm.DeleteDerivativesBatch(ids)
 	}()
 }
 

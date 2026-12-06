@@ -27,6 +27,8 @@ const (
 	CmdSyncState
 	CmdPause
 	CmdNextAuto
+	CmdPauseOn
+	CmdPauseOff
 
 	// Tuning Commands
 	CmdTuningStart
@@ -48,6 +50,7 @@ const (
 // StoreInterface defines the subset of ImageStore methods needed by the controller.
 type StoreInterface interface {
 	Count() int
+	UsableCount() int
 	Get(index int) (provider.Image, bool)
 	GetByID(id string) (provider.Image, bool)
 	Exists(id string) bool
@@ -94,6 +97,9 @@ type MonitorState struct {
 	// DuplicateFallback is true when the current image is also shown on another
 	// monitor because nothing else was available; the next store update retries.
 	DuplicateFallback bool
+	// CyclePrefetchTriggered ensures the >80% cycle-progress pre-fetch fires only
+	// once per shuffle cycle instead of repeating on every remaining tick.
+	CyclePrefetchTriggered bool
 }
 
 // MonitorController is an Actor that manages one specific monitor.
@@ -244,7 +250,11 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 	case CmdSyncState:
 		mc.syncState()
 	case CmdPause:
-		mc.togglePause()
+		mc.setPaused(!mc.State.Paused)
+	case CmdPauseOn:
+		mc.setPaused(true)
+	case CmdPauseOff:
+		mc.setPaused(false)
 	case CmdTuningStart:
 		mc.State.TuningInProgress = true
 	case CmdTuningEnd:
@@ -252,8 +262,11 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 	}
 }
 
-func (mc *MonitorController) togglePause() {
-	mc.State.Paused = !mc.State.Paused
+func (mc *MonitorController) setPaused(paused bool) {
+	if mc.State.Paused == paused {
+		return
+	}
+	mc.State.Paused = paused
 	if mc.cfg != nil {
 		mc.cfg.SetMonitorPaused(mc.Monitor.DevicePath, mc.State.Paused)
 	}
@@ -273,27 +286,10 @@ func (mc *MonitorController) next(manual bool) {
 
 	// 1. Get/Refresh Bucket
 	bucketIDs := mc.Store.GetIDsForResolution(resKey)
-
-	// 2. Starvation/Cold Start Check
-	// If bucket is zero OR below threshold, trigger fetch.
-	// RequestFetch() handles debouncing and already-in-progress fetches.
-	shouldFetch := false
-	if len(bucketIDs) < BucketStarvationThreshold {
-		shouldFetch = true
-	} else if len(mc.State.ShuffleIDs) > 0 {
-		// Cycle Progress: Trigger if we've cycled through 80% of our current shuffled list.
-		if float64(mc.State.RandomPos) > float64(len(mc.State.ShuffleIDs))*PrcntSeenTillDownload {
-			shouldFetch = true
-		}
-	}
-
-	if shouldFetch {
+	if len(bucketIDs) == 0 {
 		if mc.OnFetchRequest != nil {
 			mc.OnFetchRequest()
 		}
-	}
-
-	if len(bucketIDs) == 0 {
 		log.Printf("[Monitor %d] No images found for resolution %s. Waiting for fetch...", mc.ID, resKey)
 		mc.State.WaitingForImages = true
 		mc.State.ManualRecovery = manual
@@ -302,7 +298,7 @@ func (mc *MonitorController) next(manual bool) {
 	mc.State.WaitingForImages = false
 	mc.State.ManualRecovery = false
 
-	// 3. Reconcile Shuffle with Bucket
+	// 2. Reconcile Shuffle with Bucket BEFORE evaluating prefetch runway.
 	// Incremental strategy: when the pool grows or swaps entries at cache cap,
 	// scatter new images into the unplayed portion of the deck while preserving
 	// played items. Full rebuilds only happen on deck exhaustion or pure shrinkage.
@@ -310,6 +306,26 @@ func (mc *MonitorController) next(manual bool) {
 		mc.reconcileShuffle(bucketIDs)
 	}
 	mc.pendingUpdate = false // Always consume the pending update
+
+	// 3. Starvation & Cycle Runway Prefetch Check
+	// Trigger fetch if bucket is starving (< 5), OR once per cycle when both:
+	//   - >= 80% of the current shuffled deck has been played, AND
+	//   - <= MaxUnplayedBeforePrefetch (20) unplayed images remain.
+	// Never reset CyclePrefetchTriggered mid-cycle when growShuffle expands the deck.
+	shouldFetch := false
+	if len(bucketIDs) < BucketStarvationThreshold {
+		shouldFetch = true
+	} else if total := len(mc.State.ShuffleIDs); total > 0 && !mc.State.CyclePrefetchTriggered {
+		unplayed := total - mc.State.RandomPos
+		if float64(mc.State.RandomPos) >= float64(total)*PrcntSeenTillDownload && unplayed <= MaxUnplayedBeforePrefetch {
+			mc.State.CyclePrefetchTriggered = true
+			shouldFetch = true
+		}
+	}
+
+	if shouldFetch && mc.OnFetchRequest != nil {
+		mc.OnFetchRequest()
+	}
 
 	// 4. Pick Next (with Skip/Retry Logic for Blocked/Missing images)
 	// Images currently shown on another monitor are skipped so that monitors
@@ -332,6 +348,9 @@ func (mc *MonitorController) next(manual bool) {
 
 		nextID := mc.State.ShuffleIDs[mc.State.RandomPos]
 		mc.State.RandomPos = (mc.State.RandomPos + 1) % len(mc.State.ShuffleIDs)
+		if mc.State.RandomPos == 0 {
+			mc.State.CyclePrefetchTriggered = false
+		}
 
 		// Layer 2 Defense: Check AvoidSet (Block List)
 		if mc.cfg != nil && mc.cfg.InAvoidSet(nextID) {
@@ -351,7 +370,7 @@ func (mc *MonitorController) next(manual bool) {
 			continue
 		}
 
-		if mc.State.CurrentImage.ID != "" && nextID == mc.State.CurrentImage.ID {
+		if mc.State.CurrentImage.ID != "" && canonicalWallpaperID(nextID) == canonicalWallpaperID(mc.State.CurrentImage.ID) {
 			log.Debugf("[Monitor %d] Deferring image already on screen: %s", mc.ID, nextID)
 			sameImageCandidate = true
 			continue
@@ -465,24 +484,23 @@ func (mc *MonitorController) reconcileShuffle(bucketIDs []string) {
 				played = append(played, id)
 			}
 		}
-		unplayed := make([]string, 0, len(mc.State.ShuffleIDs)-pos+len(newIDs))
+		unplayed := make([]string, 0, len(mc.State.ShuffleIDs)-pos)
 		for _, id := range mc.State.ShuffleIDs[pos:] {
 			if bucketSet[id] && !seen[id] {
 				seen[id] = true
 				unplayed = append(unplayed, id)
 			}
 		}
+		toAdd := make([]string, 0, len(newIDs))
 		for _, id := range newIDs {
 			if !seen[id] {
 				seen[id] = true
-				unplayed = append(unplayed, id)
+				toAdd = append(toAdd, id)
 			}
 		}
-		rand.Shuffle(len(unplayed), func(i, j int) {
-			unplayed[i], unplayed[j] = unplayed[j], unplayed[i]
-		})
+		merged := insertRandomlyIntoUnplayed(unplayed, toAdd)
 		mc.State.RandomPos = len(played)
-		mc.State.ShuffleIDs = append(played, unplayed...)
+		mc.State.ShuffleIDs = append(played, merged...)
 		log.Debugf("[Monitor %d] Incremental swap shuffle: pruned %d evicted, inserted %d new images (Pos: %d, Total: %d)",
 			mc.ID, removed, len(newIDs), mc.State.RandomPos, len(mc.State.ShuffleIDs))
 	}
@@ -500,11 +518,38 @@ func (mc *MonitorController) rebuildShuffle(ids []string) {
 
 	mc.State.ShuffleIDs = shuffled
 	mc.State.RandomPos = 0
+	mc.State.CyclePrefetchTriggered = false
+}
+
+// insertRandomlyIntoUnplayed scatters newIDs into unplayed at uniformly random
+// positions while preserving the exact relative subsequence order of existing
+// unplayed items.
+func insertRandomlyIntoUnplayed(unplayed, newIDs []string) []string {
+	res := make([]string, len(unplayed), len(unplayed)+len(newIDs))
+	copy(res, unplayed)
+	if len(newIDs) == 0 {
+		return res
+	}
+
+	toInsert := make([]string, len(newIDs))
+	copy(toInsert, newIDs)
+	rand.Shuffle(len(toInsert), func(i, j int) {
+		toInsert[i], toInsert[j] = toInsert[j], toInsert[i]
+	})
+
+	for _, id := range toInsert {
+		//nolint:gosec // intentional weak rand for non-cryptographic wallpaper shuffle
+		idx := rand.Intn(len(res) + 1)
+		res = append(res, "")
+		copy(res[idx+1:], res[idx:])
+		res[idx] = id
+	}
+	return res
 }
 
 // growShuffle incrementally inserts newly arrived images into the unplayed
-// portion of the deck. This preserves the current playback position and
-// prevents provider clustering when images arrive in same-provider bursts.
+// portion of the deck. This preserves both the current playback position and
+// the relative order of existing unplayed items while preventing provider clustering.
 func (mc *MonitorController) growShuffle(bucketIDs []string) {
 	// Build set of IDs already in the shuffle deck
 	existing := make(map[string]bool, len(mc.State.ShuffleIDs))
@@ -524,29 +569,18 @@ func (mc *MonitorController) growShuffle(bucketIDs []string) {
 		return
 	}
 
-	// Shuffle the new arrivals
-	rand.Shuffle(len(newIDs), func(i, j int) {
-		newIDs[i], newIDs[j] = newIDs[j], newIDs[i]
-	})
+	pos := mc.State.RandomPos
+	if pos > len(mc.State.ShuffleIDs) {
+		pos = len(mc.State.ShuffleIDs)
+	}
+	played := mc.State.ShuffleIDs[:pos]
+	unplayed := mc.State.ShuffleIDs[pos:]
 
-	// Insert new IDs at random positions in the UNPLAYED portion of the deck
-	// (everything from RandomPos onward). This scatters them among existing
-	// unseen images instead of clustering them at the end.
-	played := mc.State.ShuffleIDs[:mc.State.RandomPos]
-	unplayed := mc.State.ShuffleIDs[mc.State.RandomPos:]
-
-	// Merge: interleave new IDs into unplayed portion
-	merged := make([]string, 0, len(unplayed)+len(newIDs))
-	merged = append(merged, unplayed...)
-	merged = append(merged, newIDs...)
-
-	// Shuffle only the merged unplayed portion to scatter new arrivals
-	rand.Shuffle(len(merged), func(i, j int) {
-		merged[i], merged[j] = merged[j], merged[i]
-	})
-
-	// Reassemble: played portion stays intact, unplayed is now mixed
-	mc.State.ShuffleIDs = append(played, merged...)
+	merged := insertRandomlyIntoUnplayed(unplayed, newIDs)
+	nextDeck := make([]string, 0, len(played)+len(merged))
+	nextDeck = append(nextDeck, played...)
+	nextDeck = append(nextDeck, merged...)
+	mc.State.ShuffleIDs = nextDeck
 
 	log.Debugf("[Monitor %d] Incremental shuffle: inserted %d new images into unplayed deck (Pos: %d, Total: %d)",
 		mc.ID, len(newIDs), mc.State.RandomPos, len(mc.State.ShuffleIDs))
@@ -588,6 +622,7 @@ func (mc *MonitorController) prev() {
 		mc.State.RandomPos--
 		if mc.State.RandomPos < 0 {
 			mc.State.RandomPos = len(mc.State.ShuffleIDs) - 1
+			mc.State.CyclePrefetchTriggered = true
 		}
 	}
 

@@ -21,15 +21,22 @@ import (
 // 1. Ensure Master (Raw) exists.
 // 2. Ensure Derivative (Processed) exists (generating from Master if needed).
 func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultImg provider.Image, finalErr error) {
-	img := job.Image
+	img := cloneImage(job.Image)
 	downloadProvider := job.Provider
 
-	// Prevent orphaned files from leaking by ensuring partial processing artifacts are scrubbed.
-	// If context is cancelled midway through downloading/processing, we aggressively clean up
-	// any master or derivative files we just wrote instead of waiting for the nightly sweep.
+	releaseSlot, err := wp.acquireImageJobSlot(ctx, img.ID)
+	if err != nil {
+		return provider.Image{}, err
+	}
+	defer releaseSlot()
+
+	hadExistingMaster := wp.hasCachedMaster(img.ID)
+
+	// Scrub permanently rejected or corrupt artifacts, while NEVER wiping valid cached masters
+	// or pre-existing monitor derivatives when a job is merely cancelled or hits a transient save error.
 	defer func() {
-		if finalErr != nil && wp.fm != nil {
-			log.Debugf("Job failed for %s (Err: %v), cleaning up artifacts...", img.ID, finalErr)
+		if wp.fm != nil && shouldDeepDeleteOnFailure(finalErr, hadExistingMaster) {
+			log.Debugf("Job permanently failed for %s (Err: %v), cleaning up artifacts...", img.ID, finalErr)
 			_ = wp.fm.DeepDelete(img.ID)
 		}
 	}()
@@ -39,8 +46,8 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	}
 
 	// 0. Early Filtering (Optimization)
-	if err := wp.checkImageCompatibility(img); err != nil {
-		return provider.Image{}, err
+	if err := wp.checkImageCompatibility(&img); err != nil {
+		return img, err
 	}
 
 	// 1. Lazy Enrichment (Soft Fail)
@@ -90,8 +97,8 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 			continue
 		}
 
-		// Perform actual check
-		if err := wp.imgProcessor.CheckCompatibility(img.Width, img.Height, res.Width, res.Height); err != nil && !errors.Is(err, ErrRequiresVirtualFraming) {
+		// Perform actual check (accounting for per-provider MuseumFraming eligibility)
+		if err := wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, res.Width, res.Height); err != nil {
 			log.Debugf("Image %s is incompatible with %s: %v. Tagging.", img.ID, resKey, err)
 			if img.ProcessingFlags == nil {
 				img.ProcessingFlags = make(map[string]bool)
@@ -109,20 +116,22 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	}
 
 	// 3. Ensure Derivative (Processed Image)
-	mode := wp.cfg.GetSmartFitMode()
-	isFlex := mode == SmartFitAggressive
-	isQuality := mode == SmartFitNormal
-
 	if img.ProcessingFlags == nil {
 		img.ProcessingFlags = make(map[string]bool)
 	}
 
-	// Update flags with current session settings
-	img.ProcessingFlags["SmartFit"] = wp.cfg.GetSmartFit()
-	img.ProcessingFlags["FitFlexibility"] = isFlex
-	img.ProcessingFlags["FitQuality"] = isQuality
-	img.ProcessingFlags["FaceCrop"] = wp.cfg.GetFaceCropEnabled()
-	img.ProcessingFlags["FaceBoost"] = wp.cfg.GetFaceBoostEnabled()
+	// Refresh processing-mode flags from Config while preserving per-resolution metadata tags.
+	for k := range img.ProcessingFlags {
+		if !isProcessingMetadataFlag(k) {
+			delete(img.ProcessingFlags, k)
+		}
+	}
+	for k, v := range wp.cfg.BuildProcessingFlags() {
+		if isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
+		img.ProcessingFlags[k] = v
+	}
 
 	derivativePaths, err := wp.ensureDerivative(ctx, img, masterPath)
 	if err != nil {
@@ -151,7 +160,74 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	return img, nil
 }
 
-func (wp *Plugin) checkImageCompatibility(img provider.Image) error {
+func (wp *Plugin) acquireImageJobSlot(ctx context.Context, imgID string) (func(), error) {
+	if imgID == "" {
+		return func() {}, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ch := make(chan struct{}, 1)
+	ch <- struct{}{}
+	actual, _ := wp.inFlightJobs.LoadOrStore(imgID, ch)
+	slot := actual.(chan struct{})
+	select {
+	case <-slot:
+		return func() { slot <- struct{}{} }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (wp *Plugin) hasCachedMaster(imgID string) bool {
+	if wp.fm == nil || imgID == "" {
+		return false
+	}
+	for _, ext := range []string{".jpg", ".jpeg", ".png"} {
+		if p, err := wp.fm.GetMasterPath(imgID, ext); err == nil {
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func shouldDeepDeleteOnFailure(err error, hadExistingMaster bool) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if !hadExistingMaster {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "in avoid set") ||
+		strings.Contains(msg, "incompatible") ||
+		strings.Contains(msg, "failed to open master")
+}
+
+func (wp *Plugin) isCompatibleWithMonitor(providerID string, imgWidth, imgHeight, targetWidth, targetHeight int) error {
+	err := wp.imgProcessor.CheckCompatibility(imgWidth, imgHeight, targetWidth, targetHeight)
+	if errors.Is(err, ErrRequiresVirtualFraming) {
+		// VirtualFramer.CheckCompatibility has no providerID parameter and returns
+		// ErrRequiresVirtualFraming whenever ANY museum has MuseumFraming enabled.
+		// Verify this specific image is eligible either via per-museum framing or VirtualFramingMode.
+		if wp.cfg != nil {
+			hasProviderFraming := providerID != "" && wp.cfg.GetMuseumFraming(providerID)
+			if !hasProviderFraming && !canRescueWithFraming(wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight) {
+				return fmt.Errorf("incompatible aspect ratio (virtual framing mode %v rejected %dx%d for %dx%d, provider=%s)",
+					wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight, providerID)
+			}
+		}
+		return nil
+	}
+	return err
+}
+
+func (wp *Plugin) checkImageCompatibility(img *provider.Image) error {
 	if img.Width <= 0 || img.Height <= 0 {
 		return nil // Cannot check without dimensions
 	}
@@ -182,7 +258,11 @@ func (wp *Plugin) checkImageCompatibility(img provider.Image) error {
 			continue
 		}
 
-		if err := wp.imgProcessor.CheckCompatibility(img.Width, img.Height, res.Width, res.Height); err != nil && !errors.Is(err, ErrRequiresVirtualFraming) {
+		if err := wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, res.Width, res.Height); err != nil {
+			if img.ProcessingFlags == nil {
+				img.ProcessingFlags = make(map[string]bool)
+			}
+			img.ProcessingFlags[tagKey] = true
 			incompatibleCount++
 		}
 	}
@@ -263,10 +343,23 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 		return "", fmt.Errorf("security check failed for master path: %w", err)
 	}
 
-	// Check existence
+	// Check existence (including alternate extensions for cached local masters)
 	if _, err := os.Stat(masterPath); !os.IsNotExist(err) {
-		// Exists.
 		return masterPath, nil
+	}
+	for _, altExt := range []string{".jpg", ".jpeg", ".png"} {
+		if altExt == ext {
+			continue
+		}
+		if altPath, err := wp.fm.GetMasterPath(img.ID, altExt); err == nil {
+			if _, statErr := os.Stat(altPath); !os.IsNotExist(statErr) {
+				return altPath, nil
+			}
+		}
+	}
+
+	if imgProvider == nil && img.Path == "" {
+		return "", fmt.Errorf("master file missing for local reprocess of %s", img.ID)
 	}
 
 	// Download Remote URL
@@ -318,17 +411,29 @@ func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, r
 		return "", fmt.Errorf("failed to ensure master (%s): status %d", providerName, resp.StatusCode)
 	}
 
-	file, err := os.Create(masterPath)
+	file, err := os.CreateTemp(filepath.Dir(masterPath), filepath.Base(masterPath)+".*.spice_tmp")
 	if err != nil {
 		return "", err
 	}
-	defer file.Close()
+	tmpPath := file.Name()
 
-	if _, err := io.Copy(file, resp.Body); err != nil {
-		file.Close() // Close before attempting removal
-		if err := os.Remove(masterPath); err != nil && !os.IsNotExist(err) {
-			log.Printf("Failed to clean up aborted download %s: %v", masterPath, err)
-		}
+	_, copyErr := io.Copy(file, resp.Body)
+	closeErr := file.Close()
+	if copyErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", closeErr
+	}
+	if err := ctx.Err(); err != nil {
+		_ = os.Remove(tmpPath)
+		return "", err
+	}
+
+	if err := os.Rename(tmpPath, masterPath); err != nil {
+		_ = os.Remove(tmpPath)
 		return "", err
 	}
 
@@ -437,6 +542,7 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 		return fmt.Errorf("failed to open master %s: %w", masterPath, err)
 	}
 
+	var lastSaveErr error
 	for _, res := range resolutions {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -462,9 +568,13 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 			continue
 		}
 
-		// Compatibility check
-		if err := wp.imgProcessor.CheckCompatibility(srcImg.Bounds().Dx(), srcImg.Bounds().Dy(), res.Width, res.Height); err != nil && !errors.Is(err, ErrRequiresVirtualFraming) {
+		// Compatibility check (accounting for per-provider MuseumFraming eligibility)
+		if err := wp.isCompatibleWithMonitor(img.Provider, srcImg.Bounds().Dx(), srcImg.Bounds().Dy(), res.Width, res.Height); err != nil {
 			log.Debugf("Skipping derivative for %s: incompatible: %v", resDir, err)
+			if img.ProcessingFlags == nil {
+				img.ProcessingFlags = make(map[string]bool)
+			}
+			img.ProcessingFlags["incompatible:"+resDir] = true
 			continue
 		}
 
@@ -485,6 +595,12 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 			}
 		}
 		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			log.Printf("Error fitting image for %s: %v", resDir, err)
 			if strings.Contains(err.Error(), "rejected:") || strings.Contains(err.Error(), "incompatible") {
 				if img.ProcessingFlags == nil {
@@ -497,16 +613,66 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
 			log.Printf("Error creating directory for %s: %v", targetPath, err)
+			lastSaveErr = err
 			continue
 		}
 
-		if err := imaging.Save(processedImg, targetPath); err != nil {
+		if err := saveImageAtomic(ctx, processedImg, targetPath); err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
 			log.Printf("Error saving derivative %s: %v", targetPath, err)
+			lastSaveErr = err
 			continue
 		}
 
 		paths[resDir] = targetPath
 		wp.updatePrimaryPath(paths, res, targetPath)
+	}
+	if len(paths) == 0 && lastSaveErr != nil {
+		return fmt.Errorf("failed to save derivative: %w", lastSaveErr)
+	}
+	return nil
+}
+
+func saveImageAtomic(ctx context.Context, img image.Image, targetPath string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	format, err := imaging.FormatFromFilename(targetPath)
+	if err != nil {
+		format = imaging.JPEG
+	}
+
+	f, err := os.CreateTemp(filepath.Dir(targetPath), filepath.Base(targetPath)+".*.spice_tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+
+	var encodeOpts []imaging.EncodeOption
+	if format == imaging.JPEG {
+		encodeOpts = append(encodeOpts, imaging.JPEGQuality(95))
+	}
+
+	encodeErr := imaging.Encode(f, img, format, encodeOpts...)
+	closeErr := f.Close()
+	if encodeErr != nil {
+		_ = os.Remove(tmpPath)
+		return encodeErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return closeErr
+	}
+	if err := ctx.Err(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
 	}
 	return nil
 }

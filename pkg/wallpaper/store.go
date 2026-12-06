@@ -99,12 +99,47 @@ func (s *ImageStore) SetFileManager(fm *FileManager, cacheFile string) {
 	s.cachePath = cacheFile
 }
 
+func cloneImage(img provider.Image) provider.Image {
+	out := img
+	if img.ProcessingFlags != nil {
+		flags := make(map[string]bool, len(img.ProcessingFlags))
+		for k, v := range img.ProcessingFlags {
+			flags[k] = v
+		}
+		out.ProcessingFlags = flags
+	}
+	if img.DerivativePaths != nil {
+		paths := make(map[string]string, len(img.DerivativePaths))
+		for k, v := range img.DerivativePaths {
+			paths[k] = v
+		}
+		out.DerivativePaths = paths
+	}
+	if img.Tuning != nil {
+		tuning := make(map[string]provider.TuningOptions, len(img.Tuning))
+		for k, v := range img.Tuning {
+			tuning[k] = v
+		}
+		out.Tuning = tuning
+	}
+	return out
+}
+
+func cloneImages(src []provider.Image) []provider.Image {
+	dst := make([]provider.Image, len(src))
+	for i, img := range src {
+		dst[i] = cloneImage(img)
+	}
+	return dst
+}
+
 // replace performs a full struct replacement for an existing image.
 // This is unexported because full replacement is dangerous — callers who only
 // need to change one field should use SetFavorited, SetTuningOptions, or ClearDerivatives.
 // The only legitimate caller is stateManagerLoop (pipeline), which always has
 // a fully-populated Image from ProcessImageJob.
 func (s *ImageStore) replace(img provider.Image) bool {
+	img = cloneImage(img)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -129,11 +164,16 @@ func (s *ImageStore) replace(img provider.Image) bool {
 			} else {
 				img.Tuning = nil
 			}
-			// Incremental bucket update: remove old entries, add new ones
+			// Incremental path & bucket update: remove old entries, add new ones
+			s.unindexImagePathsLocked(existing)
 			s.removeFromBucketsLocked(existing.ID, existing.DerivativePaths)
 			s.images[i] = img
+			s.indexImagePathsLocked(i, img)
 			s.addToBucketsLocked(img.ID, img.DerivativePaths)
 			s.scheduleSaveLocked()
+			if len(img.DerivativePaths) > 0 || len(existing.DerivativePaths) > 0 {
+				s.notifyUpdateLocked()
+			}
 			return true
 		}
 	}
@@ -187,7 +227,11 @@ func (s *ImageStore) SetDerivativePath(id string, resKey string, path string) bo
 			if s.images[i].DerivativePaths == nil {
 				s.images[i].DerivativePaths = make(map[string]string)
 			}
+			if oldPath := s.images[i].DerivativePaths[resKey]; oldPath != "" && oldPath != path {
+				delete(s.pathSet, oldPath)
+			}
 			s.images[i].DerivativePaths[resKey] = path
+			s.indexImagePathsLocked(i, s.images[i])
 			s.addToBucketsLocked(id, map[string]string{resKey: path})
 			s.scheduleSaveLocked()
 			return true
@@ -203,10 +247,12 @@ func (s *ImageStore) ClearDerivatives(id string) bool {
 	defer s.mu.Unlock()
 	for i := range s.images {
 		if s.images[i].ID == id {
-			// Incremental bucket update: remove this image's entries
+			// Incremental path & bucket update: remove this image's entries
+			s.unindexImagePathsLocked(s.images[i])
 			s.removeFromBucketsLocked(id, s.images[i].DerivativePaths)
 			s.images[i].DerivativePaths = make(map[string]string)
 			s.images[i].ProcessingFlags = make(map[string]bool)
+			s.indexImagePathsLocked(i, s.images[i])
 			s.scheduleSaveLocked()
 			return true
 		}
@@ -258,8 +304,7 @@ func (s *ImageStore) removeFromBucketsLocked(id string, derivativePaths map[stri
 func (s *ImageStore) scheduleSaveLocked() {
 	if !s.asyncSave {
 		// Sync mode: snapshot while locked and save immediately.
-		snapshot := make([]provider.Image, len(s.images))
-		copy(snapshot, s.images)
+		snapshot := cloneImages(s.images)
 		s.saveCacheInternal(snapshot)
 		return
 	}
@@ -277,6 +322,7 @@ func (s *ImageStore) scheduleSaveLocked() {
 
 // Add adds a new image to the store. Returns true if added, false if it was already present or blocked.
 func (s *ImageStore) Add(img provider.Image) bool {
+	img = cloneImage(img)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -314,16 +360,37 @@ func (s *ImageStore) Add(img provider.Image) bool {
 						s.images[i].Seen = true
 					}
 
-					// FilePath: update pathSet if changed
-					if img.FilePath != "" && img.FilePath != existing.FilePath {
-						if existing.FilePath != "" {
-							delete(s.pathSet, existing.FilePath)
-						}
+					s.unindexImagePathsLocked(existing)
+					if img.FilePath != "" {
 						s.images[i].FilePath = img.FilePath
-						s.pathSet[img.FilePath] = i
 					}
 
+					// Non-empty-wins for pipeline-generated fields so healed Favorites entries
+					// persist regenerated DerivativePaths/ProcessingFlags while raw provider
+					// upserts (which omit these fields) still preserve existing store metadata.
+					if img.Width > 0 && img.Height > 0 {
+						s.images[i].Width = img.Width
+						s.images[i].Height = img.Height
+					}
+					if len(img.ProcessingFlags) > 0 {
+						s.images[i].ProcessingFlags = img.ProcessingFlags
+					}
+					if len(img.Tuning) > 0 {
+						s.images[i].Tuning = img.Tuning
+					}
+					derivativesUpdated := false
+					if len(img.DerivativePaths) > 0 {
+						s.removeFromBucketsLocked(img.ID, existing.DerivativePaths)
+						s.images[i].DerivativePaths = img.DerivativePaths
+						s.addToBucketsLocked(img.ID, img.DerivativePaths)
+						derivativesUpdated = true
+					}
+					s.indexImagePathsLocked(i, s.images[i])
+
 					s.scheduleSaveLocked()
+					if derivativesUpdated {
+						s.notifyUpdateLocked()
+					}
 					return true
 				}
 			}
@@ -345,9 +412,7 @@ func (s *ImageStore) Add(img provider.Image) bool {
 
 	s.images = append(s.images, img)
 	s.idSet[img.ID] = true
-	if img.FilePath != "" {
-		s.pathSet[img.FilePath] = len(s.images) - 1
-	}
+	s.indexImagePathsLocked(len(s.images)-1, img)
 	if img.Seen {
 		s.seenCount++
 	}
@@ -368,7 +433,7 @@ func (s *ImageStore) Get(index int) (provider.Image, bool) {
 	defer s.mu.RUnlock()
 
 	if index >= 0 && index < len(s.images) {
-		return s.images[index], true
+		return cloneImage(s.images[index]), true
 	}
 	return provider.Image{}, false
 }
@@ -380,7 +445,7 @@ func (s *ImageStore) GetByID(id string) (provider.Image, bool) {
 
 	for _, img := range s.images {
 		if img.ID == id {
-			return img, true
+			return cloneImage(img), true
 		}
 	}
 	return provider.Image{}, false
@@ -406,16 +471,67 @@ func (s *ImageStore) Count() int {
 	return len(s.images)
 }
 
+// UsableCount returns the number of cached images that have at least one displayable file path
+// (excluding 0-file incompatible:* tombstones and unhealed placeholders).
+func (s *ImageStore) UsableCount() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := 0
+	for _, img := range s.images {
+		if len(img.DerivativePaths) > 0 || img.FilePath != "" {
+			count++
+		}
+	}
+	return count
+}
+
+func (s *ImageStore) indexImagePathsLocked(idx int, img provider.Image) {
+	if img.FilePath != "" {
+		s.pathSet[img.FilePath] = idx
+	}
+	for _, p := range img.DerivativePaths {
+		if p != "" {
+			s.pathSet[p] = idx
+		}
+	}
+}
+
+func (s *ImageStore) unindexImagePathsLocked(img provider.Image) {
+	if img.FilePath != "" {
+		delete(s.pathSet, img.FilePath)
+	}
+	for _, p := range img.DerivativePaths {
+		if p != "" {
+			delete(s.pathSet, p)
+		}
+	}
+}
+
+func imageMatchesPath(img provider.Image, filePath string) bool {
+	if img.FilePath == filePath {
+		return true
+	}
+	for _, p := range img.DerivativePaths {
+		if p == filePath {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *ImageStore) MarkSeen(filePath string) {
+	if filePath == "" {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	idx, exists := s.pathSet[filePath]
-	if !exists {
-		// Fallback: This might happen if FilePath changed or wasn't indexed.
-		// We still want to be robust but indexed is preferred.
+	if !exists || idx < 0 || idx >= len(s.images) {
+		// Fallback: This might happen if paths changed or weren't indexed yet.
 		for i, img := range s.images {
-			if img.FilePath == filePath {
+			if imageMatchesPath(img, filePath) {
+				s.pathSet[filePath] = i
 				if !s.images[i].Seen {
 					s.images[i].Seen = true
 					s.seenCount++
@@ -459,15 +575,11 @@ func (s *ImageStore) Remove(id string) (provider.Image, bool) {
 	// Remove from slice
 	s.images = append(s.images[:idx], s.images[idx+1:]...)
 	delete(s.idSet, id)
-	if img.FilePath != "" {
-		delete(s.pathSet, img.FilePath)
-	}
+	s.unindexImagePathsLocked(img)
 
 	// Rebuild pathSet indices for remaining (O(N) but Remove is rare)
 	for i := idx; i < len(s.images); i++ {
-		if s.images[i].FilePath != "" {
-			s.pathSet[s.images[i].FilePath] = i
-		}
+		s.indexImagePathsLocked(i, s.images[i])
 	}
 
 	s.removeFromBucketsLocked(id, img.DerivativePaths) // Incremental bucket removal
@@ -558,9 +670,7 @@ func (s *ImageStore) RemoveByQueryID(queryID string) {
 	// Re-index pathSet
 	s.pathSet = make(map[string]int)
 	for i, img := range s.images {
-		if img.FilePath != "" {
-			s.pathSet[img.FilePath] = i
-		}
+		s.indexImagePathsLocked(i, img)
 	}
 	s.rebuildBucketsLocked() // Ensure buckets are updated after batch removal
 
@@ -579,9 +689,7 @@ func (s *ImageStore) RemoveByQueryID(queryID string) {
 func (s *ImageStore) List() []provider.Image {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	res := make([]provider.Image, len(s.images))
-	copy(res, s.images)
-	return res
+	return cloneImages(s.images)
 }
 
 func (s *ImageStore) LoadAvoidSet(avoidSet map[string]bool) {
@@ -608,10 +716,10 @@ func (s *ImageStore) LoadCache() error {
 		}
 		return err
 	}
-	defer file.Close()
-
-	if err := json.NewDecoder(file).Decode(&s.images); err != nil {
-		return err
+	decodeErr := json.NewDecoder(file).Decode(&s.images)
+	file.Close()
+	if decodeErr != nil {
+		return decodeErr
 	}
 
 	// Namespacing Migration: Upgrade legacy IDs to namespaced format
@@ -623,54 +731,13 @@ func (s *ImageStore) LoadCache() error {
 		s.scheduleSaveLocked()
 	}
 
-	s.idSet = make(map[string]bool)
-	s.pathSet = make(map[string]int)
-	s.resolutionBuckets = make(map[string][]string)
-	s.seenCount = 0
-	for i, img := range s.images {
-		s.idSet[img.ID] = true
-		if img.FilePath != "" {
-			s.pathSet[img.FilePath] = i
-		}
-		if img.Seen {
-			s.seenCount++
-		}
-		// Populate buckets from cache
-		for res := range img.DerivativePaths {
-			s.resolutionBuckets[res] = append(s.resolutionBuckets[res], img.ID)
-		}
-	}
+	s.rebuildInternalStateLocked()
 	return nil
 }
 
 func (s *ImageStore) SaveCache() {
 	s.mu.RLock()
-	snapshot := make([]provider.Image, len(s.images))
-	for i, img := range s.images {
-		// Deep copy the struct to avoid shared map references during JSON encoding
-		snapshot[i] = img
-		if img.ProcessingFlags != nil {
-			flags := make(map[string]bool)
-			for k, v := range img.ProcessingFlags {
-				flags[k] = v
-			}
-			snapshot[i].ProcessingFlags = flags
-		}
-		if img.DerivativePaths != nil {
-			paths := make(map[string]string)
-			for k, v := range img.DerivativePaths {
-				paths[k] = v
-			}
-			snapshot[i].DerivativePaths = paths
-		}
-		if img.Tuning != nil {
-			tuning := make(map[string]provider.TuningOptions)
-			for k, v := range img.Tuning {
-				tuning[k] = v
-			}
-			snapshot[i].Tuning = tuning
-		}
-	}
+	snapshot := cloneImages(s.images)
 	s.mu.RUnlock()
 
 	s.saveCacheInternal(snapshot)
@@ -747,8 +814,7 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 	}
 
 	s.mu.RLock()
-	candidates := make([]provider.Image, len(s.images))
-	copy(candidates, s.images)
+	candidates := cloneImages(s.images)
 	s.mu.RUnlock()
 
 	badIDs := make(map[string]ImageSyncAction)
@@ -776,9 +842,13 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 
 		if action == ImageActionInvalidate {
 			// Invalidate: Keep Master, Reset Flags/Paths
+			img.FilePath = ""
 			img.DerivativePaths = make(map[string]string)
 			img.ProcessingFlags = make(map[string]bool)
 			for k, v := range targetFlags {
+				if isOtherProviderMuseumFlag(k, img.Provider) {
+					continue
+				}
 				img.ProcessingFlags[k] = v
 			}
 			finalImages = append(finalImages, img)
@@ -790,15 +860,47 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 		}
 	}
 
-	// 3. Prune Limit
-	if len(finalImages) > limit {
-		excess := len(finalImages) - limit
-		toPrune := finalImages[:excess]
-		finalImages = finalImages[excess:]
-		for _, img := range toPrune {
-			idsToDelete = append(idsToDelete, img.ID)
-			delete(s.idSet, img.ID)
+	// 3. Prune Limit (apply CacheSize strictly to non-tombstone entries; cap 0-file tombstones separately)
+	usableEntries := 0
+	tombstoneEntries := 0
+	for _, img := range finalImages {
+		if s.isIncompatibleTombstone(img) {
+			tombstoneEntries++
+		} else {
+			usableEntries++
 		}
+	}
+
+	excessUsable := 0
+	if usableEntries > limit {
+		excessUsable = usableEntries - limit
+	}
+	excessTombstones := 0
+	if tombstoneEntries > MaxIncompatibleTombstones {
+		excessTombstones = tombstoneEntries - MaxIncompatibleTombstones
+	}
+
+	if excessUsable > 0 || excessTombstones > 0 {
+		groomed := make([]provider.Image, 0, len(finalImages))
+		for _, img := range finalImages {
+			if s.isIncompatibleTombstone(img) {
+				if excessTombstones > 0 {
+					excessTombstones--
+					delete(s.idSet, img.ID)
+					continue
+				}
+				groomed = append(groomed, img)
+				continue
+			}
+			if excessUsable > 0 && !isProtectedImage(img) {
+				excessUsable--
+				idsToDelete = append(idsToDelete, img.ID)
+				delete(s.idSet, img.ID)
+				continue
+			}
+			groomed = append(groomed, img)
+		}
+		finalImages = groomed
 	}
 
 	// 4. Update State
@@ -815,9 +917,17 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 	s.performAsyncCleanup(idsToDelete, idsToInvalidate)
 }
 
+func isProtectedImage(img provider.Image) bool {
+	return img.IsFavorited || img.Provider == "Favorites" || strings.Contains(img.ID, "_favorite_images_")
+}
+
+func (s *ImageStore) isIncompatibleTombstone(img provider.Image) bool {
+	return len(img.DerivativePaths) == 0 && img.FilePath == "" && s.hasIncompatibleFlags(img)
+}
+
 // determineSyncAction decides what to do with an image during sync.
 func (s *ImageStore) determineSyncAction(img provider.Image, activeQueryIDs map[string]bool, targetFlags map[string]bool) ImageSyncAction {
-	isProtected := img.IsFavorited || img.Provider == "Favorites" || strings.Contains(img.ID, "_favorite_images_")
+	isProtected := isProtectedImage(img)
 
 	// Strict Mode Check
 	if activeQueryIDs != nil && !isProtected {
@@ -893,21 +1003,32 @@ func (s *ImageStore) masterFileExists(id string) bool {
 	return false
 }
 
+func isProcessingMetadataFlag(key string) bool {
+	return strings.HasPrefix(key, "incompatible:") || strings.HasPrefix(key, "VirtualFramed:")
+}
+
+func isOtherProviderMuseumFlag(key, imgProvider string) bool {
+	return strings.HasPrefix(key, "MuseumFraming:") && key != "MuseumFraming:"+imgProvider
+}
+
 func (s *ImageStore) flagsMatch(img provider.Image, target map[string]bool) bool {
-	// Compare only the processing-mode keys from `target`.
-	// img.ProcessingFlags may also contain "incompatible:<WxH>" metadata tags
-	// that are NOT part of the processing mode, so a strict length comparison
-	// would always fail for images that have any incompatibility tags.
+	// Compare only the processing-mode keys from `target` that apply to this image.
+	// img.ProcessingFlags may also contain per-resolution metadata tags
+	// ("incompatible:<WxH>", "VirtualFramed:<WxH>"), and `target` may contain
+	// "MuseumFraming:<providerID>" flags for other museum providers.
 	for k, v := range target {
+		if isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
 		if img.ProcessingFlags[k] != v {
 			return false
 		}
 	}
 	// Reverse check: ensure the image doesn't have processing-mode keys
-	// that aren't in target (guards against future flag additions).
+	// that aren't in target (e.g. a previous FrameSize_X.XX or disabled MuseumFraming:<ID>).
 	for k, v := range img.ProcessingFlags {
-		if strings.HasPrefix(k, "incompatible:") {
-			continue // skip metadata tags
+		if isProcessingMetadataFlag(k) || isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
 		}
 		if target[k] != v {
 			return false
@@ -923,9 +1044,7 @@ func (s *ImageStore) rebuildInternalStateLocked() {
 	s.seenCount = 0
 	for i, img := range s.images {
 		s.idSet[img.ID] = true
-		if img.FilePath != "" {
-			s.pathSet[img.FilePath] = i
-		}
+		s.indexImagePathsLocked(i, img)
 		if img.Seen {
 			s.seenCount++
 		}

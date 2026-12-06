@@ -328,16 +328,20 @@ func (sa *SpiceApp) renderMenuSchema(m *schema.MenuSchema) []*fyne.MenuItem {
 			items = append(items, fyne.NewMenuItemSeparator())
 			continue
 		}
+		assetIcon := item.IconName
+		if len(item.IconBytes) > 0 {
+			assetIcon = ""
+		}
 		var mi *fyne.MenuItem
 		if item.SubMenu != nil {
 			subItems := sa.renderMenuSchema(item.SubMenu)
-			mi = sa.CreateMenuItem(item.Label, item.Action, item.IconName)
+			mi = sa.CreateMenuItem(item.Label, item.Action, assetIcon)
 			if len(item.IconBytes) > 0 {
 				mi.Icon = fyne.NewStaticResource(item.IconName, item.IconBytes)
 			}
 			mi.ChildMenu = fyne.NewMenu(item.Label, subItems...)
 		} else {
-			mi = sa.CreateMenuItem(item.Label, item.Action, item.IconName)
+			mi = sa.CreateMenuItem(item.Label, item.Action, assetIcon)
 			if len(item.IconBytes) > 0 {
 				mi.Icon = fyne.NewStaticResource(item.IconName, item.IconBytes)
 			}

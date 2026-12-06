@@ -8,6 +8,7 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -440,14 +441,60 @@ func TestCreateTrayMenu_SingleTray_PrimaryRootOthersSubmenus(t *testing.T) {
 	assert.NotEmpty(t, s.Items)
 	assert.Equal(t, "Display 1 (Built-in)", s.Items[0].Label)
 	assert.True(t, s.Items[0].IsDisabled)
-	subs := 0
+
+	var subLabels []string
+	var allSub *schema.MenuSchema
 	for _, it := range s.Items {
 		if it.SubMenu != nil {
-			subs++
-			assert.Equal(t, "Display 2 (Studio)", it.Label)
+			subLabels = append(subLabels, it.Label)
+			if it.Label == "All Displays" {
+				allSub = it.SubMenu
+			}
 		}
 	}
-	assert.Equal(t, 1, subs)
+	assert.Equal(t, []string{"Display 2 (Studio)", "All Displays"}, subLabels)
+	if assert.NotNil(t, allSub, "Multi-display single-tray menu must include 'All Displays' submenu") {
+		var labels []string
+		for _, subIt := range allSub.Items {
+			labels = append(labels, subIt.Label)
+		}
+		assert.Equal(t, []string{"Next Wallpaper", "Prev Wallpaper", "Pause Play", "Shuffle"}, labels)
+	}
+
+	// Mixed pause state (Monitor 0 playing, Monitor 1 paused) must still show "Pause Play" in All Displays
+	wp.Monitors[0].State.Paused = false
+	wp.Monitors[1].State.Paused = true
+	sMixed := wp.CreateTrayMenu()
+	for _, it := range sMixed.Items {
+		if it.Label == "All Displays" && it.SubMenu != nil {
+			assert.Equal(t, "Pause Play", it.SubMenu.Items[2].Label)
+		}
+	}
+
+	// All monitors paused -> All Displays shows "Resume Play"
+	wp.Monitors[0].State.Paused = true
+	wp.Monitors[1].State.Paused = true
+	sAllPaused := wp.CreateTrayMenu()
+	for _, it := range sAllPaused.Items {
+		if it.Label == "All Displays" && it.SubMenu != nil {
+			assert.Equal(t, "Resume Play", it.SubMenu.Items[2].Label)
+		}
+	}
+
+	// FrequencyNever hides Pause/Resume inside All Displays just like individual displays
+	origFreq := wp.cfg.GetWallpaperChangeFrequency()
+	defer wp.cfg.SetWallpaperChangeFrequency(origFreq)
+	wp.cfg.SetWallpaperChangeFrequency(FrequencyNever)
+	sNever := wp.CreateTrayMenu()
+	for _, it := range sNever.Items {
+		if it.Label == "All Displays" && it.SubMenu != nil {
+			var labels []string
+			for _, subIt := range it.SubMenu.Items {
+				labels = append(labels, subIt.Label)
+			}
+			assert.Equal(t, []string{"Next Wallpaper", "Prev Wallpaper", "Shuffle"}, labels)
+		}
+	}
 }
 
 func TestCreateTrayMenu_SingleMonitor_NoHeaderRow(t *testing.T) {
@@ -457,11 +504,19 @@ func TestCreateTrayMenu_SingleMonitor_NoHeaderRow(t *testing.T) {
 	assert.NotEmpty(t, s.Items)
 	assert.Equal(t, "Next Wallpaper", s.Items[0].Label)
 	assert.False(t, s.Items[0].IsDisabled)
+	for _, it := range s.Items {
+		assert.Nil(t, it.SubMenu, "Single-monitor menu must not render any Display or All Displays submenus")
+		assert.NotEqual(t, "All Displays", it.Label)
+	}
 }
 
 func TestCreateTrayMenu_PerScreenTray_FlatMenu(t *testing.T) {
 	wp, _, mgr := newTrayTestPlugin(t, true, image.Pt(2000, 10)) // cursor on Monitor 1
+	for _, mc := range wp.Monitors {
+		mc.Commands = make(chan Command, 8)
+	}
 	mgr.On("RebuildTrayMenuImmediate").Return()
+	mgr.On("NotifyUser", mock.Anything, mock.Anything).Return().Maybe()
 	assert.True(t, wp.syncActiveTrayMonitor())
 	assert.Equal(t, int64(1), wp.activeTrayMonitorID.Load())
 
@@ -469,10 +524,149 @@ func TestCreateTrayMenu_PerScreenTray_FlatMenu(t *testing.T) {
 	assert.NotEmpty(t, s.Items)
 	assert.Equal(t, "Display 2 (Studio)", s.Items[0].Label)
 	assert.True(t, s.Items[0].IsDisabled)
+
+	var subLabels []string
+	var allSub *schema.MenuSchema
 	for _, it := range s.Items {
-		assert.Nil(t, it.SubMenu, "per-screen tray must not render Display submenus")
+		if it.SubMenu != nil {
+			subLabels = append(subLabels, it.Label)
+			allSub = it.SubMenu
+		}
 	}
+	assert.Equal(t, []string{"All Displays"}, subLabels,
+		"macOS per-screen tray with 2+ displays must keep per-display items flat (no Display N submenus) and include only 'All Displays'")
 	mgr.AssertCalled(t, "RebuildTrayMenuImmediate")
+
+	// Verify all 4 actions inside All Displays act globally (-1) on both monitors, never cursor-redirected
+	if assert.NotNil(t, allSub) && assert.Len(t, allSub.Items, 4) {
+		allSub.Items[0].Action() // Next Wallpaper (-1)
+		assert.Eventually(t, func() bool {
+			return len(wp.Monitors[0].Commands) == 1 && len(wp.Monitors[1].Commands) == 1
+		}, time.Second, 5*time.Millisecond)
+		<-wp.Monitors[0].Commands
+		<-wp.Monitors[1].Commands
+
+		allSub.Items[1].Action() // Prev Wallpaper (-1)
+		assert.Eventually(t, func() bool {
+			return len(wp.Monitors[0].Commands) == 1 && len(wp.Monitors[1].Commands) == 1
+		}, time.Second, 5*time.Millisecond)
+		assert.Equal(t, CmdPrev, <-wp.Monitors[0].Commands)
+		assert.Equal(t, CmdPrev, <-wp.Monitors[1].Commands)
+
+		allSub.Items[2].Action() // Pause Play (-1)
+		assert.Equal(t, 1, len(wp.Monitors[0].Commands))
+		assert.Equal(t, 1, len(wp.Monitors[1].Commands))
+		<-wp.Monitors[0].Commands
+		<-wp.Monitors[1].Commands
+
+		allSub.Items[3].Action() // Shuffle (-1)
+		assert.Eventually(t, func() bool {
+			return len(wp.Monitors[0].Commands) == 1 && len(wp.Monitors[1].Commands) == 1
+		}, time.Second, 5*time.Millisecond)
+		assert.Equal(t, CmdUpdateShuffle, <-wp.Monitors[0].Commands)
+		assert.Equal(t, CmdUpdateShuffle, <-wp.Monitors[1].Commands)
+	}
+}
+
+func TestTogglePauseMonitorAction_GlobalMixedStateSync(t *testing.T) {
+	mockPM := new(MockPluginManager)
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+
+	mon0 := NewMonitorController(0, Monitor{ID: 0, DevicePath: "DP0"}, nil, nil, nil, cfg, nil)
+	mon1 := NewMonitorController(1, Monitor{ID: 1, DevicePath: "DP1"}, nil, nil, nil, cfg, nil)
+	mon0.State.Paused = false // Playing
+	mon1.State.Paused = true  // Already paused
+
+	wp := &Plugin{
+		manager: mockPM,
+		cfg:     cfg,
+		Monitors: map[int]*MonitorController{
+			0: mon0,
+			1: mon1,
+		},
+	}
+
+	// 1. Mixed state (0 playing, 1 paused) -> global toggle must pause ALL (not swap 0 and 1!)
+	mockPM.On("NotifyUser", "Wallpaper Rotation", "All Monitors: Pausing Play").Return().Once()
+	wp.TogglePauseMonitorAction(-1)
+	mon0.handleCommand(<-mon0.Commands)
+	mon1.handleCommand(<-mon1.Commands)
+	assert.True(t, mon0.State.Paused, "Monitor 0 must become paused")
+	assert.True(t, mon1.State.Paused, "Monitor 1 was already paused and must STAY paused (not flip back to playing)")
+
+	// 2. Both paused -> global toggle must resume ALL
+	mockPM.On("NotifyUser", "Wallpaper Rotation", "All Monitors: Resuming Play").Return().Once()
+	wp.TogglePauseMonitorAction(-1)
+	mon0.handleCommand(<-mon0.Commands)
+	mon1.handleCommand(<-mon1.Commands)
+	assert.False(t, mon0.State.Paused, "Monitor 0 must resume")
+	assert.False(t, mon1.State.Paused, "Monitor 1 must resume")
+	mockPM.AssertExpectations(t)
+}
+
+type iconAndAttrProvider struct {
+	MockProvider
+	icon any
+	attr provider.AttributionType
+}
+
+func (p *iconAndAttrProvider) GetProviderIcon() any                        { return p.icon }
+func (p *iconAndAttrProvider) GetAttributionType() provider.AttributionType { return p.attr }
+
+func TestCreateTrayMenu_InitializedAttributionAndHandleCommandCoverage(t *testing.T) {
+	wp, _, mgr := newTrayTestPlugin(t, false, image.Point{})
+	mgr.On("OpenPreferences", "Wallpaper").Return().Maybe()
+	mgr.On("OpenURL", mock.Anything).Return(nil).Maybe()
+	mgr.On("NotifyUser", mock.Anything, mock.Anything).Return().Maybe()
+
+	wp.providers = map[string]provider.ImageProvider{
+		"ByteIconMuseum": &iconAndAttrProvider{icon: []byte{1, 2, 3}, attr: provider.AttributionIn},
+		"StrIconMuseum":  &iconAndAttrProvider{icon: "custom.png", attr: provider.AttributionBy},
+	}
+
+	wp.Monitors[0].Commands = make(chan Command, 8)
+	wp.Monitors[0].State.CurrentID = "art_long"
+	wp.Monitors[0].State.CurrentImage = provider.Image{
+		ID:          "art_long",
+		Provider:    "ByteIconMuseum",
+		Attribution: "An Extraordinarily Long Museum Collection Title Exceeding Twenty Characters",
+		IsFavorited: true,
+	}
+	wp.Monitors[1].Commands = make(chan Command, 8)
+	wp.Monitors[1].State.CurrentID = "art_short"
+	wp.Monitors[1].State.CurrentImage = provider.Image{
+		ID:          "art_short",
+		Provider:    "StrIconMuseum",
+		Attribution: "",
+		IsFavorited: false,
+	}
+
+	menu := wp.CreateTrayMenu()
+	assert.NotEmpty(t, menu.Items)
+	for _, it := range menu.Items {
+		if it.Label == "Remove from Favorites" || strings.HasPrefix(it.Label, "Source:") {
+			if it.Action != nil {
+				it.Action()
+			}
+		}
+	}
+
+	// Exercise setPaused callback + handleCommand branches
+	cbCalled := false
+	mc := NewMonitorController(0, Monitor{ID: 0, DevicePath: "DP0"}, NewImageStore(), nil, new(MockOS), wp.cfg, nil)
+	mc.OnWallpaperChanged = func(_ provider.Image, _ int) { cbCalled = true }
+	mc.handleCommand(CmdPause)
+	assert.True(t, cbCalled)
+	assert.True(t, mc.State.Paused)
+	mc.handleCommand(CmdTuningStart)
+	assert.True(t, mc.State.TuningInProgress)
+	mc.handleCommand(CmdTuningEnd)
+	assert.False(t, mc.State.TuningInProgress)
+	mc.handleCommand(CmdSyncState)
+	mc.handleCommand(CmdFavorite)
+	mc.handleCommand(CmdDelete)
+	mc.handleCommand(CmdAnchorMC)
 }
 
 func TestMonitorDisplayLabel_And_ActiveMonitorBounds(t *testing.T) {

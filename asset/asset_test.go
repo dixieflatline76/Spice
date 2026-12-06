@@ -1,9 +1,15 @@
 package asset
 
 import (
+	"bytes"
+	"image"
+	_ "image/png"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestAssetManager(t *testing.T) {
@@ -43,4 +49,24 @@ func TestAssetManager(t *testing.T) {
 		_, err = am.GetText("non_existent.txt")
 		assert.Error(t, err)
 	})
+}
+
+func TestTrayIcons_BoundedDimensionsAndSize(t *testing.T) {
+	entries, err := os.ReadDir("icons")
+	require.NoError(t, err)
+	require.NotEmpty(t, entries)
+
+	for _, e := range entries {
+		if e.IsDir() || filepath.Ext(e.Name()) != ".png" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("icons", e.Name()))
+		require.NoError(t, err, "icon %s", e.Name())
+		assert.LessOrEqual(t, len(data), 64*1024, "tray icon %s must stay small to avoid multi-second Win32 SetSystemTrayMenu stalls", e.Name())
+
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+		require.NoError(t, err, "decode icon %s", e.Name())
+		assert.LessOrEqual(t, cfg.Width, 256, "tray icon %s width", e.Name())
+		assert.LessOrEqual(t, cfg.Height, 256, "tray icon %s height", e.Name())
+	}
 }

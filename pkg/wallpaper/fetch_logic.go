@@ -49,16 +49,42 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 			wp.cfg.mu.Unlock()
 			wp.downloadMutex.RUnlock()
 
+			wasColdStart := wp.store == nil || wp.store.UsableCount() == 0
+
 			totalQueued := util.NewSafeInt()
 			activeSources := make(map[string]bool)
 			var sourcesMutex sync.Mutex
 
-			// Initialize the global fetch context to allow remote aborts
-			fetchCtx := wp.StartFetchContext()
+			// Join the active fetch epoch (or start a fresh one if idle/cancelled) without aborting in-flight work
+			fetchCtx := wp.GetFetchContext()
+
+			var queuedMu sync.Mutex
+			queuedIDs := make(map[string]bool)
+			claimJobID := func(id string) bool {
+				queuedMu.Lock()
+				defer queuedMu.Unlock()
+				if queuedIDs[id] {
+					return false
+				}
+				queuedIDs[id] = true
+				return true
+			}
 
 			// Semaphore to limit concurrent fetches
 			sem := make(chan struct{}, 5)
 			var wg sync.WaitGroup
+
+			// Re-queue existing cached master images missing derivatives for connected monitors
+			// (e.g. after Settings Apply invalidation or monitor hot-plug/rotation) without network I/O.
+			if targetProvider == "" && wp.fm != nil {
+				if imgStore, ok := wp.store.(*ImageStore); ok {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						wp.healMissingStoreDerivatives(fetchCtx, imgStore, claimJobID)
+					}()
+				}
+			}
 
 			for _, q := range queries {
 				if !q.Active {
@@ -106,7 +132,7 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 						return
 					}
 
-					wp.fetchFromProvider(fetchCtx, q, p, isFavRequest, &sourcesMutex, activeSources, totalQueued)
+					wp.fetchFromProvider(fetchCtx, q, p, isFavRequest, &sourcesMutex, activeSources, totalQueued, claimJobID)
 				}(q, p)
 			}
 
@@ -114,18 +140,20 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 
 			// Notify user once the batch has been queued; monitors reconcile new arrivals
 			// incrementally via reconcileShuffle/growShuffle without resetting RandomPos.
-			if totalQueued.Value() > 0 && (wp.interrupt == nil || !wp.interrupt.Value()) {
+			if totalQueued.Value() > 0 {
 				log.Debugf("[Fetch] Queued %d new images for download.", totalQueued.Value())
 
-				sources := []string{}
-				for s := range activeSources {
-					sources = append(sources, s)
-				}
-				sourceStr := strings.Join(sources, ", ")
-				if sourceStr != "" {
-					wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images from {{.Sources}}...", map[string]any{"Count": totalQueued.Value(), "Sources": sourceStr}))
-				} else {
-					wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images...", map[string]any{"Count": totalQueued.Value()}))
+				if !isFavRequest && (force || wasColdStart) && (wp.interrupt == nil || !wp.interrupt.Value()) {
+					sources := []string{}
+					for s := range activeSources {
+						sources = append(sources, s)
+					}
+					sourceStr := strings.Join(sources, ", ")
+					if sourceStr != "" {
+						wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images from {{.Sources}}...", map[string]any{"Count": totalQueued.Value(), "Sources": sourceStr}))
+					} else {
+						wp.manager.NotifyUser(i18n.T("Wallpaper Fetch"), i18n.Tf("Downloading {{.Count}} new images...", map[string]any{"Count": totalQueued.Value()}))
+					}
 				}
 			} else {
 				log.Println("Fetch returned 0 new images from all active queries.")
@@ -149,6 +177,13 @@ func (wp *Plugin) RefreshImagesAndPulse() {
 
 		// Robust Sync: Reconcile store and invalidate stale derivatives
 		wp.syncStoreWithConfig()
+
+		// Drain async derivative deletions before regenerating at the same file paths
+		if waiter, ok := wp.store.(interface{ WaitTimeout(time.Duration) bool }); ok {
+			waiter.WaitTimeout(10 * time.Second)
+		} else if wp.fm != nil {
+			wp.fm.WaitTimeout(10 * time.Second)
+		}
 
 		// Ensure tray menu is rebuilt (e.g. if Favorites was toggled)
 		if wp.manager != nil {
@@ -174,7 +209,49 @@ func (wp *Plugin) RefreshImagesAndPulse() {
 	}()
 }
 
-func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p provider.ImageProvider, isFavRequest bool, sourcesMutex *sync.Mutex, activeSources map[string]bool, totalQueued *util.SafeCounter) {
+func (wp *Plugin) healMissingStoreDerivatives(fetchCtx context.Context, imgStore *ImageStore, claimJobID func(string) bool) {
+	wp.downloadMutex.RLock()
+	submitter := wp.jobSubmitter
+	wp.downloadMutex.RUnlock()
+	if submitter == nil {
+		return
+	}
+
+	candidates := imgStore.List()
+	healed := 0
+	for _, img := range candidates {
+		if fetchCtx.Err() != nil {
+			return
+		}
+		if !img.IsFavorited && wp.cfg != nil && wp.cfg.InAvoidSet(img.ID) {
+			continue
+		}
+		if wp.allMonitorDerivativesExist(img) {
+			continue
+		}
+		if !imgStore.masterFileExists(img.ID) {
+			continue
+		}
+		if claimJobID != nil && !claimJobID(img.ID) {
+			continue
+		}
+
+		job := DownloadJob{
+			Ctx:      fetchCtx,
+			Image:    img,
+			Provider: nil, // Local master already on disk; bypass remote API rate limiters
+		}
+		if !submitter.Submit(fetchCtx, job) {
+			return
+		}
+		healed++
+	}
+	if healed > 0 {
+		log.Debugf("[Heal] Re-queued %d cached master images for derivative regeneration.", healed)
+	}
+}
+
+func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p provider.ImageProvider, isFavRequest bool, sourcesMutex *sync.Mutex, activeSources map[string]bool, totalQueued *util.SafeCounter, claimJobID func(string) bool) {
 	// Get or create per-query page counter
 	wp.downloadMutex.Lock()
 	pg, ok := wp.queryPages[q.ID]
@@ -265,6 +342,10 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 			// Merge existing metadata (like already probed dimensions) into the fetch-result image
 			img.MergeExistingMetadata(existing)
 		}
+		if claimJobID != nil && !claimJobID(img.ID) {
+			log.Debugf("Skipping image already queued in current fetch cycle: %s", img.ID)
+			continue
+		}
 		job := DownloadJob{
 			Ctx:      queryCtx,
 			Image:    img,
@@ -291,13 +372,12 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 
 // allMonitorDerivativesExist checks if the image has a processed file for every unique monitor resolution.
 func (wp *Plugin) allMonitorDerivativesExist(img provider.Image) bool {
-	if len(img.DerivativePaths) == 0 {
-		return false
-	}
-
 	resolutions := wp.getResolutionsForDerivatives()
 	if len(resolutions) == 0 {
-		return true // No monitors to satisfy
+		return len(img.DerivativePaths) > 0
+	}
+	if len(img.DerivativePaths) == 0 && len(img.ProcessingFlags) == 0 {
+		return false
 	}
 
 	for _, res := range resolutions {

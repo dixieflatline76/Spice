@@ -156,21 +156,13 @@ func doStartListeners(mgr ui.PluginManager) {
 	// Register Targeted listeners
 	registerAndListenTargeted(hkTargetedNext, "Targeted Next", func() {
 		handleTargeted(mgr, func(mid int) string {
-			if wp != nil {
-				wp.SetNextWallpaper(mid, true)
-				return i18n.Tf("Display {{.ID}}: Next Wallpaper", map[string]any{"ID": mid + 1})
-			}
-			return ""
+			return runTargetedNext(wp, mid)
 		})
 	})
 
 	registerAndListenTargeted(hkTargetedPrev, "Targeted Previous", func() {
 		handleTargeted(mgr, func(mid int) string {
-			if wp != nil {
-				wp.SetPreviousWallpaper(mid, true)
-				return i18n.Tf("Display {{.ID}}: Previous Wallpaper", map[string]any{"ID": mid + 1})
-			}
-			return ""
+			return runTargetedPrev(wp, mid)
 		})
 	})
 
@@ -380,6 +372,25 @@ func handleTargeted(mgr ui.PluginManager, action func(mid int) string) {
 			mgr.NotifyUser(title, msg)
 		}()
 	}
+}
+
+type targetedNavigator interface {
+	SetNextWallpaper(monitorID int, forceImmediate bool)
+	SetPreviousWallpaper(monitorID int, forceImmediate bool)
+}
+
+func runTargetedNext(nav targetedNavigator, mid int) string {
+	if nav != nil {
+		nav.SetNextWallpaper(mid, true)
+	}
+	return ""
+}
+
+func runTargetedPrev(nav targetedNavigator, mid int) string {
+	if nav != nil {
+		nav.SetPreviousWallpaper(mid, true)
+	}
+	return ""
 }
 
 // handleAnchor sets a crop anchor on the targeted monitor and sends a notification.

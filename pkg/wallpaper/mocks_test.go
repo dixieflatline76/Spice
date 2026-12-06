@@ -163,6 +163,19 @@ func (m *MockImageStore) Count() int {
 	return args.Int(0)
 }
 
+func (m *MockImageStore) UsableCount() int {
+	for _, call := range m.ExpectedCalls {
+		if call.Method == "UsableCount" {
+			args := m.Called()
+			if len(args) == 0 {
+				return 0
+			}
+			return args.Int(0)
+		}
+	}
+	return 0
+}
+
 func (m *MockImageStore) Get(index int) (provider.Image, bool) {
 	args := m.Called(index)
 	return args.Get(0).(provider.Image), args.Bool(1)

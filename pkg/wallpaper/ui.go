@@ -281,7 +281,7 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 		items = append(items, createMonitorItems(root, perScreen)...)
 	}
 
-	if len(submenuMonitors) > 0 {
+	if len(snaps) > 1 {
 		items = append(items, schema.MenuItemSchema{IsSeparator: true})
 		for _, m := range submenuMonitors {
 			snap, ok := byID[m.ID]
@@ -297,6 +297,55 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 				},
 			})
 		}
+
+		allPaused := true
+		for _, s := range snaps {
+			if !s.paused {
+				allPaused = false
+				break
+			}
+		}
+		allPauseLabel := i18n.T("Pause Play")
+		allPauseIcon := "pause.png"
+		if allPaused || wp.IsGateSuppressed() {
+			allPauseLabel = i18n.T("Resume Play")
+			allPauseIcon = "play.png"
+		}
+
+		allDisplaysItems := []schema.MenuItemSchema{
+			{
+				Label:    i18n.T("Next Wallpaper"),
+				IconName: "next.png",
+				Action:   func() { go wp.SetNextWallpaper(-1, true) },
+			},
+			{
+				Label:    i18n.T("Prev Wallpaper"),
+				IconName: "prev.png",
+				Action:   func() { go wp.SetPreviousWallpaper(-1, true) },
+			},
+		}
+		if wp.cfg.GetWallpaperChangeFrequency() != FrequencyNever {
+			allDisplaysItems = append(allDisplaysItems, schema.MenuItemSchema{
+				Label:    allPauseLabel,
+				IconName: allPauseIcon,
+				Action:   func() { wp.TogglePauseMonitorAction(-1) },
+			})
+		}
+		allDisplaysItems = append(allDisplaysItems, schema.MenuItemSchema{
+			Label:    i18n.T("Shuffle"),
+			IconName: "shuffle.png",
+			Action:   func() { go wp.TriggerShuffle(-1) },
+		})
+
+		allDisplaysLabel := i18n.T("All Displays")
+		items = append(items, schema.MenuItemSchema{
+			Label:    allDisplaysLabel,
+			IconName: "display.png",
+			SubMenu: &schema.MenuSchema{
+				Label: allDisplaysLabel,
+				Items: allDisplaysItems,
+			},
+		})
 	}
 
 	utilLog.Debugf("Finished Generating Tray Menu Schema for %d monitors.", len(snaps))

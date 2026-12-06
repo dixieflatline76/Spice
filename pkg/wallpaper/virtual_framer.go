@@ -54,6 +54,41 @@ func (v *VirtualFramer) EncodeImage(ctx context.Context, img image.Image, conten
 	return v.next.EncodeImage(ctx, img, contentType)
 }
 
+const (
+	// BalancedFramingMinShapeFit requires the artwork's aspect ratio to fill at least 35%
+	// of the target screen's aspect ratio (avoiding tiny ribbon/postage-stamp frames).
+	BalancedFramingMinShapeFit = 0.35
+	nearSquareMinAspect        = 0.90
+	nearSquareMaxAspect        = 1.11
+)
+
+func canRescueWithFraming(mode VirtualFramingMode, imgWidth, imgHeight, targetWidth, targetHeight int) bool {
+	switch mode {
+	case FramingOff:
+		return false
+	case FramingAggressive:
+		return true
+	case FramingBalanced:
+		if imgWidth <= 0 || imgHeight <= 0 || targetWidth <= 0 || targetHeight <= 0 {
+			return false
+		}
+		imgAspect := float64(imgWidth) / float64(imgHeight)
+		sysAspect := float64(targetWidth) / float64(targetHeight)
+		isNearSquare := imgAspect >= nearSquareMinAspect && imgAspect <= nearSquareMaxAspect
+		if !isNearSquare {
+			srcLandscape := imgWidth > imgHeight
+			tgtLandscape := targetWidth > targetHeight
+			if srcLandscape != tgtLandscape {
+				return false
+			}
+		}
+		shapeFit := math.Min(imgAspect/sysAspect, sysAspect/imgAspect)
+		return shapeFit >= BalancedFramingMinShapeFit
+	default:
+		return false
+	}
+}
+
 // CheckCompatibility intercepts the compatibility check to "rescue" images that would be rejected
 // by SmartFit Quality mode, IF those images are eligible for Virtual Framing.
 func (v *VirtualFramer) CheckCompatibility(imgWidth, imgHeight, targetWidth, targetHeight int) error {
@@ -65,8 +100,8 @@ func (v *VirtualFramer) CheckCompatibility(imgWidth, imgHeight, targetWidth, tar
 			return err
 		}
 
-		if v.cfg.VirtualFramingFallback {
-			return ErrRequiresVirtualFraming // Rescue aspect ratio mismatches
+		if canRescueWithFraming(v.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight) {
+			return ErrRequiresVirtualFraming // Rescue eligible aspect ratio mismatches
 		}
 
 		v.cfg.mu.RLock()
@@ -113,8 +148,8 @@ func (v *VirtualFramer) FitImage(ctx context.Context, img image.Image, targetWid
 			}
 		}
 
-		// 3. Fallback Mode (Rescue Misfit Images)
-		if !shouldFrame && v.cfg.VirtualFramingFallback {
+		// 3. Fallback Mode (Rescue Misfit Images according to VirtualFramingMode)
+		if !shouldFrame && canRescueWithFraming(v.cfg.GetVirtualFramingMode(), img.Bounds().Dx(), img.Bounds().Dy(), targetWidth, targetHeight) {
 			// Ask the next processor (SmartFit) if it WOULD reject this image.
 			// Since SmartFit's CheckCompatibility is permissive for Quality mode, we must
 			// also do an explicit aspect ratio check here to prevent it from throwing away images later.
@@ -136,6 +171,11 @@ func (v *VirtualFramer) FitImage(ctx context.Context, img image.Image, targetWid
 	}
 
 	if !shouldFrame {
+		if opts.FrameOverride != provider.FrameOverrideForceOff {
+			if err := v.next.CheckCompatibility(img.Bounds().Dx(), img.Bounds().Dy(), targetWidth, targetHeight); err != nil {
+				return nil, fmt.Errorf("incompatible: %w", err)
+			}
+		}
 		log.Debugf("VirtualFramer: Bypassing framing, passing to SmartFit. (Reason: %s)", frameReason)
 		return v.next.FitImage(ctx, img, targetWidth, targetHeight, opts)
 	}

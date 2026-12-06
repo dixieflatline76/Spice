@@ -112,6 +112,47 @@ func TestClaimImage_ForceAndRelease(t *testing.T) {
 	assert.False(t, wp.claimImage(1, "y", false))
 }
 
+func TestClaimImage_CanonicalizesFavoritesCopyAcrossMonitors(t *testing.T) {
+	wp := &Plugin{}
+
+	sourceID := "ArtInstituteChicago_64729"
+	favCopyID := "LocalFolder_favorite_images_ArtInstituteChicago_64729"
+
+	assert.True(t, wp.claimImage(0, sourceID, false))
+	assert.False(t, wp.claimImage(1, favCopyID, false),
+		"Monitor 1 must not claim the Favorites copy of an artwork already displayed on Monitor 0")
+
+	// Also verify reverse direction: Monitor 0 holds Favorites copy, Monitor 1 tries source ID
+	wp2 := &Plugin{}
+	assert.True(t, wp2.claimImage(0, favCopyID, false))
+	assert.False(t, wp2.claimImage(1, sourceID, false),
+		"Monitor 1 must not claim the source entry of a Favorites copy already displayed on Monitor 0")
+}
+
+func TestNext_SkipsFavoritesCopyAlreadyShownAsSourceOnSameMonitor(t *testing.T) {
+	wp := &Plugin{}
+	sourceID := "ArtInstituteChicago_64729"
+	favCopyID := "LocalFolder_favorite_images_ArtInstituteChicago_64729"
+	distinctID := "MetMuseum_10154"
+
+	ids := []string{sourceID, favCopyID, distinctID}
+	mc0, os0 := newDistinctTestController(t, 0, wp, ids)
+
+	// Monitor 0 is already displaying sourceID; upcoming deck starts with its Favorites copy
+	mc0.State.CurrentID = sourceID
+	mc0.State.CurrentImage = provider.Image{ID: sourceID, FilePath: sourceID + ".jpg"}
+	wp.claimImage(0, sourceID, true)
+	mc0.State.ShuffleIDs = []string{favCopyID, distinctID, sourceID}
+	mc0.State.RandomPos = 0
+
+	mc0.next(true)
+
+	assert.Equal(t, distinctID, mc0.State.CurrentID,
+		"Monitor must defer the Favorites copy of the artwork already on screen and advance to a genuinely different artwork")
+	os0.AssertCalled(t, "SetWallpaper", distinctID+".jpg", 0)
+	os0.AssertNotCalled(t, "SetWallpaper", favCopyID+".jpg", 0)
+}
+
 // shownImage returns the image recorded for monitorID in wp's claim registry.
 func shownImage(wp *Plugin, monitorID int) (string, bool) {
 	wp.shownMu.Lock()

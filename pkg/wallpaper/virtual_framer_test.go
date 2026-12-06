@@ -35,6 +35,7 @@ func TestVirtualFramer_Passthrough(t *testing.T) {
 	expectedImg := createColoredTestImage(1920, 1080, color.Black)
 
 	// We expect the mock processor to be called because framing is off
+	mockProcessor.On("CheckCompatibility", 100, 100, 1920, 1080).Return(nil)
 	mockProcessor.On("FitImage", mock.Anything, srcImg, 1920, 1080, provider.TuningOptions{Anchor: provider.AnchorAuto}).Return(expectedImg, nil)
 
 	outImg, err := framer.FitImage(context.Background(), srcImg, 1920, 1080, provider.TuningOptions{Anchor: provider.AnchorAuto})

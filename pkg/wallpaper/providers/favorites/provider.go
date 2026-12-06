@@ -204,10 +204,15 @@ func (p *Provider) EnrichImage(ctx context.Context, img provider.Image) (provide
 	return img, nil
 }
 
+func canonicalFavoriteID(id string) string {
+	prefix := wallpaper.LocalFolderProviderID + "_" + wallpaper.FavoritesCollection + "_"
+	return strings.TrimPrefix(id, prefix)
+}
+
 func (p *Provider) IsFavorited(img provider.Image) bool {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.favMap[img.ID]
+	return p.favMap[canonicalFavoriteID(img.ID)]
 }
 
 func (p *Provider) loadInitialMetadata() {
@@ -321,12 +326,49 @@ func (p *Provider) GetSourceQueryID() string {
 }
 
 func (p *Provider) AddFavorite(img provider.Image) error {
+	canonID := canonicalFavoriteID(img.ID)
 	p.mu.Lock()
-	p.favMap[img.ID] = true
+	p.favMap[canonID] = true
 	p.mu.Unlock()
 
 	p.jobChan <- favJob{jobType: jobAdd, img: img}
 	return nil
+}
+
+func (p *Provider) resolveSourcePath(img provider.Image) (string, string) {
+	canonID := canonicalFavoriteID(img.ID)
+	if canonID != "" {
+		var candidateDirs []string
+		if img.FilePath != "" {
+			slashPath := filepath.ToSlash(img.FilePath)
+			fittedMarker := "/" + wallpaper.FittedRootDir + "/"
+			if idx := strings.Index(slashPath, fittedMarker); idx > 0 {
+				candidateDirs = append(candidateDirs, filepath.FromSlash(slashPath[:idx]))
+			}
+		}
+		if p.rootDir != "" {
+			candidateDirs = append(candidateDirs, filepath.Join(filepath.Dir(p.rootDir), "wallpaper_downloads"))
+		}
+		if workDir := config.GetWorkingDir(); workDir != "" {
+			candidateDirs = append(candidateDirs, filepath.Join(workDir, "wallpaper_downloads"))
+		}
+
+		exts := []string{".jpg", ".jpeg", ".png"}
+		if curExt := strings.ToLower(filepath.Ext(img.FilePath)); curExt != "" {
+			exts = append([]string{curExt}, exts...)
+		}
+
+		for _, dir := range candidateDirs {
+			for _, ext := range exts {
+				candidate := filepath.Join(dir, canonID+ext)
+				if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+					return candidate, filepath.Base(candidate)
+				}
+			}
+		}
+	}
+
+	return img.FilePath, filepath.Base(img.FilePath)
 }
 
 func (p *Provider) addFavoriteInternal(img provider.Image) {
@@ -336,14 +378,14 @@ func (p *Provider) addFavoriteInternal(img provider.Image) {
 		return
 	}
 
-	filename := filepath.Base(img.FilePath)
+	srcPath, filename := p.resolveSourcePath(img)
 	destPath := filepath.Join(favDir, filename)
 
 	if err := p.pruneOldestFavorite(favDir); err != nil {
 		log.Printf("Failed to prune favorites: %v", err)
 	}
 
-	if err := p.copyFile(img.FilePath, destPath); err != nil {
+	if err := p.copyFile(srcPath, destPath); err != nil {
 		log.Printf("failed to copy favorite: %v", err)
 		return
 	}
@@ -484,8 +526,9 @@ func (p *Provider) updateFavoriteMetadata(favDir, filename, attribution, product
 }
 
 func (p *Provider) RemoveFavorite(img provider.Image) error {
+	canonID := canonicalFavoriteID(img.ID)
 	p.mu.Lock()
-	delete(p.favMap, img.ID)
+	delete(p.favMap, canonID)
 	p.mu.Unlock()
 
 	p.jobChan <- favJob{jobType: jobRemove, img: img}
@@ -493,6 +536,7 @@ func (p *Provider) RemoveFavorite(img provider.Image) error {
 }
 
 func (p *Provider) findFavoriteFilename(favDir, imgID, fallbackFilePath string) string {
+	canonID := canonicalFavoriteID(imgID)
 	var filename string
 	metaFile := filepath.Join(favDir, "metadata.json")
 	var meta map[string]interface{}
@@ -500,9 +544,9 @@ func (p *Provider) findFavoriteFilename(favDir, imgID, fallbackFilePath string) 
 	if f, err := os.ReadFile(metaFile); err == nil {
 		if err := json.Unmarshal(f, &meta); err == nil {
 			if filesMeta, ok := meta["files"].(map[string]interface{}); ok {
-				// Search for filename matching ID
+				// Search for filename matching canonical ID
 				for k := range filesMeta {
-					if strings.TrimSuffix(k, filepath.Ext(k)) == imgID {
+					if strings.TrimSuffix(k, filepath.Ext(k)) == canonID {
 						filename = k
 						break
 					}
@@ -513,15 +557,15 @@ func (p *Provider) findFavoriteFilename(favDir, imgID, fallbackFilePath string) 
 
 	// Fallback if not found in metadata (or metadata missing)
 	if filename == "" {
-		matches, err := filepath.Glob(filepath.Join(favDir, imgID+".*"))
+		matches, err := filepath.Glob(filepath.Join(favDir, canonID+".*"))
 		if err == nil && len(matches) > 0 {
 			filename = filepath.Base(matches[0])
 		}
 	}
 
 	if filename == "" {
-		// Last resort: use the cached filename (likely wrong extension, but worth a try)
-		filename = filepath.Base(fallbackFilePath)
+		// Last resort: use the cached filename (stripping collection prefix if present)
+		filename = canonicalFavoriteID(filepath.Base(fallbackFilePath))
 	}
 	return filename
 }
