@@ -73,16 +73,24 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 		return provider.Image{}, fmt.Errorf("failed to ensure master (%s): %w", providerName, err)
 	}
 
-	// 2.5 Resolution Probing & Persistence (Fixes "Ghost Dimensions")
-	if img.Width == 0 || img.Height == 0 {
-		w, h, err := wp.probeDimensions(masterPath)
-		if err == nil {
-			img.Width = w
-			img.Height = h
-			log.Debugf("Probed dimensions for %s: %dx%d.", img.ID, w, h)
-		} else {
-			log.Printf("Warning: Failed to probe dimensions for %s: %v", img.ID, err)
+	// 2.5 Ground-Truth Resolution Probing & Persistence:
+	// Always decode the 32-byte local image header so img.Width/img.Height reflect the actual
+	// file on disk rather than untrusted remote API metadata hints.
+	prevW, prevH := img.Width, img.Height
+	if w, h, probeErr := wp.probeDimensions(masterPath); probeErr == nil {
+		if prevW > 0 && prevH > 0 && (w != prevW || h != prevH) {
+			log.Debugf("Ground-truth dimensions for %s (%dx%d) differ from API metadata (%dx%d); re-evaluating compatibility.", img.ID, w, h, prevW, prevH)
+			for k := range img.ProcessingFlags {
+				if strings.HasPrefix(k, "incompatible:") {
+					delete(img.ProcessingFlags, k)
+				}
+			}
 		}
+		img.Width = w
+		img.Height = h
+		log.Debugf("Probed dimensions for %s: %dx%d.", img.ID, w, h)
+	} else if img.Width == 0 || img.Height == 0 {
+		log.Printf("Warning: Failed to probe dimensions for %s: %v", img.ID, probeErr)
 	}
 
 	// 2.7 Multi-Monitor Compatibility & Rejection Tagging
@@ -371,14 +379,7 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 		client = cp.GetClient()
 	}
 
-	reqUrl := img.Path
-	if rap, ok := imgProvider.(provider.ResolutionAwareProvider); ok {
-		if bound := wp.masterIIIFBoundingDimension(img.SourceQueryID); bound > 0 {
-			reqUrl = rap.WithResolution(reqUrl, bound, bound)
-		}
-	}
-
-	return wp.downloadMasterFile(ctx, client, reqUrl, masterPath, imgProvider)
+	return wp.downloadMasterFile(ctx, client, img.Path, masterPath, imgProvider)
 }
 
 func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, reqUrl, masterPath string, imgProvider provider.ImageProvider) (string, error) {
@@ -572,26 +573,6 @@ func (wp *Plugin) queryResolutionFloor(queryID string) (int, int) {
 		}
 	}
 	return minW, minH
-}
-
-// masterIIIFBoundingDimension returns a square IIIF bounding dimension (>= 4096, and at least
-// twice the largest targeted display axis if ultra-high-res) so IIIF !W,H contain-box requests
-// never downscale an off-aspect master's short edge below any targeted monitor's resolution.
-func (wp *Plugin) masterIIIFBoundingDimension(queryID string) int {
-	resolutions, hasFilter := wp.getResolutionsForQuery(queryID)
-	if hasFilter && len(resolutions) == 0 {
-		return 0
-	}
-	bound := 4096
-	for _, r := range resolutions {
-		if r.Width*2 > bound {
-			bound = r.Width * 2
-		}
-		if r.Height*2 > bound {
-			bound = r.Height * 2
-		}
-	}
-	return bound
 }
 
 func (wp *Plugin) checkExistingDerivatives(imgID, ext, derivativeDir string, resolutions []Resolution) (map[string]string, bool) {

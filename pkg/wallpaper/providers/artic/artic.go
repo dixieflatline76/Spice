@@ -175,23 +175,6 @@ func (p *Provider) HomeURL() string {
 	return "https://www.artic.edu"
 }
 
-// WithResolution implements ResolutionAwareProvider to dynamically scale IIIF images.
-func (p *Provider) WithResolution(apiURL string, width, height int) string {
-	// If it's a IIIF URL, we can adjust the size parameter
-	// Format: .../full/!1920,1080/0/default.jpg -> .../full/!W,H/0/default.jpg
-	if strings.Contains(apiURL, "/iiif/2/") && strings.Contains(apiURL, "/full/!") {
-		// Replace the size part
-		parts := strings.Split(apiURL, "/full/!")
-		if len(parts) == 2 {
-			subParts := strings.Split(parts[1], "/0/default.jpg")
-			if len(subParts) == 2 {
-				return fmt.Sprintf("%s/full/!%d,%d/0/default.jpg", parts[0], width, height)
-			}
-		}
-	}
-	return apiURL
-}
-
 // ParseURL transforms a web URL into an internal identifier.
 func (p *Provider) ParseURL(webURL string) (string, error) {
 	matches := ObjectURLRegex.FindStringSubmatch(webURL)
@@ -350,8 +333,6 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.I
 		Year:        result.Data.DateDisplay,
 		Provider:    p.ID(),
 		FileType:    "image/jpeg",
-		Width:       result.Data.Thumbnail.Width,
-		Height:      result.Data.Thumbnail.Height,
 	}, nil
 }
 
@@ -442,7 +423,7 @@ func (p *Provider) FetchThumbnails(ctx context.Context, ids []string) ([]provide
 			if img != nil && img.Path != "" {
 				thumbnails[index] = provider.Thumbnail{
 					ID:      artworkID,
-					URL:     p.WithResolution(img.Path, 800, 800),
+					URL:     scaleIIIFThumbnail(img.Path, 800, 800),
 					ViewURL: img.ViewURL,
 					Title:   img.Title,
 					Artist:  img.Artist,
@@ -460,6 +441,19 @@ func (p *Provider) FetchThumbnails(ctx context.Context, ids []string) ([]provide
 		}
 	}
 	return validThumbnails, nil
+}
+
+func scaleIIIFThumbnail(apiURL string, width, height int) string {
+	if strings.Contains(apiURL, "/iiif/2/") && strings.Contains(apiURL, "/full/!") {
+		parts := strings.Split(apiURL, "/full/!")
+		if len(parts) == 2 {
+			subParts := strings.Split(parts[1], "/0/default.jpg")
+			if len(subParts) == 2 {
+				return fmt.Sprintf("%s/full/!%d,%d/0/default.jpg", parts[0], width, height)
+			}
+		}
+	}
+	return apiURL
 }
 
 // --- UI Implementation (Pure Go) ---

@@ -173,7 +173,6 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 			Artist         []string `json:"artist"`
 			ImageThumbnail string   `json:"image_thumbnail"`
 			ImageNative    string   `json:"image_native"`
-			ImageIIIFID    string   `json:"image_iiif_id"`
 			ImageWidth     int      `json:"image_width"`
 			ImageHeight    int      `json:"image_height"`
 			FrontendURL    string   `json:"frontend_url"`
@@ -191,15 +190,14 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 
 	item := result.Items[0]
 
-	// Skip legacy SMK items that lack high-res IIIF scans and only expose low-res /api/v1/thumbnail/ JPEGs.
-	imgURL := ""
-	if item.ImageIIIFID != "" {
-		imgURL = fmt.Sprintf("%s/full/!4096,4096/0/default.jpg", strings.TrimRight(item.ImageIIIFID, "/"))
-	} else if item.ImageNative != "" && !strings.Contains(item.ImageNative, "/api/v1/thumbnail/") {
-		imgURL = item.ImageNative
+	if item.ImageNative == "" && item.ImageThumbnail == "" {
+		return nil, nil // No image available
 	}
+
+	// Prefer native resolution, fallback to thumbnail URL.
+	imgURL := item.ImageNative
 	if imgURL == "" {
-		return nil, nil
+		imgURL = item.ImageThumbnail
 	}
 
 	title := "Unknown"
@@ -236,8 +234,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 	}, nil
 }
 
-// WithResolution implements ResolutionAwareProvider to dynamically scale IIIF images.
-func (p *Provider) WithResolution(apiURL string, width, height int) string {
+func scaleIIIFThumbnail(apiURL string, width, height int) string {
 	if strings.Contains(apiURL, "/iiif/") && strings.Contains(apiURL, "/full/!") {
 		parts := strings.Split(apiURL, "/full/!")
 		if len(parts) == 2 {
@@ -297,7 +294,7 @@ func (p *Provider) FetchThumbnails(ctx context.Context, ids []string) ([]provide
 		}
 
 		// Use IIIF thumbnail URL with 800px max dimension for fast, reliable loading
-		thumbURL = p.WithResolution(thumbURL, 800, 800)
+		thumbURL = scaleIIIFThumbnail(thumbURL, 800, 800)
 
 		viewURL := item.FrontendURL
 		if viewURL == "" {

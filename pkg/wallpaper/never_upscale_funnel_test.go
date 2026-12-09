@@ -158,6 +158,10 @@ func TestNeverUpscale_Gate0RejectsBeforeDownloadingMaster(t *testing.T) {
 	assert.True(t, resImg.ProcessingFlags["incompatible:3440x1440"])
 	assert.True(t, resImg.ProcessingFlags["incompatible:1600x2560"])
 
+	// 1b. Same 1600x1072 KMS317 image IS compatible on a 1366x768 laptop (zero upscaling: 1600>=1366 && 1072>=768)!
+	assert.NoError(t, wp.isCompatibleWithMonitor("StatensMuseumForKunst", 1600, 1072, 1366, 768),
+		"Keeping policy out of providers allows 1600x1072 artwork on 1366x768 displays without upscaling")
+
 	// 2. Mixed-orientation "dead-zone" image (2560x1440): satisfies minW=1600, minH=1440 at API search
 	// level, yet fits NEITHER 3440x1440 (2560 < 3440) NOR 1600x2560 (1440 < 2560) -> 0 HTTP hits!
 	resDeadZone, err := wp.ProcessImageJob(context.Background(), DownloadJob{
@@ -272,4 +276,136 @@ func TestNeverUpscale_StoreSyncInvalidatesStaleUpscaledDerivatives(t *testing.T)
 	require.True(t, store.WaitTimeout(5*time.Second))
 
 	assert.Equal(t, 0, store.GetBucketSize("3440x1440"), "Store.Sync must evict upscaled 3440x1440 derivative for 1600x1072 master")
+}
+
+type withResolutionSpyProvider struct {
+	resolutionRecordingProvider
+	withResolutionCalls atomic.Int32
+}
+
+func (s *withResolutionSpyProvider) WithResolution(apiURL string, width, height int) string {
+	s.withResolutionCalls.Add(1)
+	return s.resolutionRecordingProvider.WithResolution(apiURL, width, height)
+}
+
+// TestNeverUpscale_LyingAPIMetadataCaughtByGroundTruthProbe verifies that API Width/Height
+// metadata is treated strictly as an untrusted pre-download hint: if an API claims 7174x5536
+// (passing Gate 0) while actually delivering a 1600x1072 JPEG (e.g., restricted IIIF or CDN
+// fallback), probeDimensions overwrites Width/Height with on-disk ground truth, rejects the
+// image across 3440x1440 + 1600x2560, and DeepDeletes the downloaded master from disk.
+func TestNeverUpscale_LyingAPIMetadataCaughtByGroundTruthProbe(t *testing.T) {
+	smallJPEG := makeTestJPEGBytes(t, 1600, 1072)
+	var downloadHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloadHits.Add(1)
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(smallJPEG)
+	}))
+	defer srv.Close()
+
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	cfg.SetSmartFit(true)
+	cfg.SetSmartFitMode(SmartFitNormal)
+	cfg.SetVirtualFramingMode(FramingBalanced)
+
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+
+	dualMonitors := []Monitor{
+		{ID: 0, Name: "Ultrawide", DevicePath: "mon-uw", Rect: image.Rect(0, 0, 3440, 1440), Primary: true},
+		{ID: 1, Name: "Portrait", DevicePath: "mon-vert", Rect: image.Rect(0, 0, 1600, 2560)},
+	}
+	osStub := &dynamicMonitorStubOS{monitors: dualMonitors}
+	wp := &Plugin{
+		ctx:          context.Background(),
+		cfg:          cfg,
+		fm:           fm,
+		os:           osStub,
+		httpClient:   srv.Client(),
+		store:        NewImageStore(),
+		imgProcessor: NewVirtualFramer(NewSmartImageProcessor(osStub, cfg, nil), cfg),
+	}
+
+	resImg, err := wp.ProcessImageJob(context.Background(), DownloadJob{
+		Ctx: context.Background(),
+		Image: provider.Image{
+			ID:       "ArtInstituteChicago_lying_meta",
+			Provider: "ArtInstituteChicago",
+			Path:     srv.URL + "/restricted_iiif.jpg",
+			Width:    7174, // API metadata claims 7174x5536
+			Height:   5536,
+		},
+	})
+	require.Error(t, err, "On-disk 1600x1072 file must be rejected despite 7174x5536 API hint")
+	assert.Equal(t, int32(1), downloadHits.Load(), "Gate 0 allows download based on optimistic hint, then Step 2.5 catches actual header")
+	assert.Equal(t, 1600, resImg.Width, "Ground-truth header width must overwrite untrusted API hint")
+	assert.Equal(t, 1072, resImg.Height, "Ground-truth header height must overwrite untrusted API hint")
+	assert.True(t, resImg.ProcessingFlags["incompatible:3440x1440"])
+	assert.True(t, resImg.ProcessingFlags["incompatible:1600x2560"])
+
+	masterPath, pathErr := fm.GetMasterPath("ArtInstituteChicago_lying_meta", ".jpg")
+	require.NoError(t, pathErr)
+	_, statErr := os.Stat(masterPath)
+	assert.True(t, os.IsNotExist(statErr), "Rejected undersized master must be DeepDeleted from disk")
+}
+
+// TestNeverUpscale_EnsureMasterNeverCallsWithResolutionOnDownloadURL verifies that
+// ResolutionAwareProvider.WithResolution is strictly a search-query filter hint (fetch_logic.go)
+// and is NEVER called on Master image download URLs inside ensureMaster.
+func TestNeverUpscale_EnsureMasterNeverCallsWithResolutionOnDownloadURL(t *testing.T) {
+	validJPEG := makeTestJPEGBytes(t, 800, 600)
+	var requestedURI string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedURI = r.URL.RequestURI()
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(validJPEG)
+	}))
+	defer srv.Close()
+
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	cfg.SetSmartFit(true)
+	cfg.SetSmartFitMode(SmartFitNormal)
+
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+
+	laptopMonitor := []Monitor{
+		{ID: 0, Name: "SmallScreen", DevicePath: "mon-small", Rect: image.Rect(0, 0, 640, 480), Primary: true},
+	}
+	osStub := &dynamicMonitorStubOS{monitors: laptopMonitor}
+	spyProv := &withResolutionSpyProvider{
+		resolutionRecordingProvider: resolutionRecordingProvider{
+			id:           "SearchProv",
+			providerType: provider.TypeCommunity,
+		},
+	}
+
+	wp := &Plugin{
+		ctx:          context.Background(),
+		cfg:          cfg,
+		fm:           fm,
+		os:           osStub,
+		httpClient:   srv.Client(),
+		store:        NewImageStore(),
+		imgProcessor: NewVirtualFramer(NewSmartImageProcessor(osStub, cfg, nil), cfg),
+	}
+
+	_, err := wp.ProcessImageJob(context.Background(), DownloadJob{
+		Ctx:      context.Background(),
+		Provider: spyProv,
+		Image: provider.Image{
+			ID:       "SearchProv_asset1",
+			Provider: "SearchProv",
+			Path:     srv.URL + "/master.jpg",
+			Width:    800,
+			Height:   600,
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), spyProv.withResolutionCalls.Load(), "ensureMaster must never call WithResolution on master download URLs")
+	assert.Equal(t, "/master.jpg", requestedURI, "Master download URL must remain completely untouched")
 }
