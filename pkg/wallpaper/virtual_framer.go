@@ -213,7 +213,7 @@ func (v *VirtualFramer) determineFrameStyle(avgColor color.Color) FrameStyle {
 }
 
 func (v *VirtualFramer) calculateWallColor(img image.Image, opts provider.TuningOptions) color.Color {
-	setting := v.cfg.VirtualWallColor
+	setting := v.cfg.GetVirtualWallColor()
 	switch opts.WallColor {
 	case provider.WallColorOverrideNeutral:
 		setting = WallNeutral
@@ -310,15 +310,12 @@ func (v *VirtualFramer) renderGalleryWall(img image.Image, targetW, targetH int,
 	wallColor := v.calculateWallColor(img, opts)
 	canvas := imaging.New(targetW, targetH, wallColor)
 
-	frameSize := v.cfg.VirtualFrameSize
-	if frameSize == 0 {
-		frameSize = 0.85
-	}
+	frameSize := v.cfg.GetVirtualFrameSize()
 	if opts.FrameSize > 0 {
 		frameSize = opts.FrameSize
 	}
 
-	useMatting := v.cfg.VirtualPaperMatting
+	useMatting := v.cfg.GetVirtualPaperMatting()
 	switch opts.Matting {
 	case provider.MattingOverrideOn:
 		useMatting = true

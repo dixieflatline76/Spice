@@ -238,3 +238,32 @@ func TestProvider_FetchImages_NoAuth(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "missing")
 }
+
+func TestProvider_PopulatesDimensionsAndSafeWithResolution(t *testing.T) {
+	p := &Provider{}
+	photo := PexelsPhoto{
+		ID:           42,
+		Width:        3840,
+		Height:       2160,
+		URL:          "https://www.pexels.com/photo/42/",
+		Photographer: "Jane",
+		Src:          PexelsSrc{Original: "https://images.pexels.com/photos/42/orig.jpeg"},
+	}
+	mapped := p.mapPexelsImage(photo)
+	assert.Equal(t, 3840, mapped.Width, "Pexels must populate Width for Gate 0 pre-download checks")
+	assert.Equal(t, 2160, mapped.Height, "Pexels must populate Height for Gate 0 pre-download checks")
+
+	// WithResolution must constrain /v1/search without overwriting explicit user res/size or mutating CDN/collection URLs
+	assert.Equal(t,
+		"https://api.pexels.com/v1/search?query=nature&res=3440x1440&size=medium",
+		p.WithResolution("https://api.pexels.com/v1/search?query=nature", 3440, 1440),
+	)
+	assert.Equal(t,
+		"https://api.pexels.com/v1/search?query=nature&res=3840x2160&size=large",
+		p.WithResolution("https://api.pexels.com/v1/search?query=nature&res=3840x2160&size=large", 1600, 1440),
+		"Must not downgrade explicit user resolution filter",
+	)
+	cdnURL := "https://images.pexels.com/photos/42/orig.jpeg?cs=srgb"
+	assert.Equal(t, cdnURL, p.WithResolution(cdnURL, 3440, 1440), "Must never mutate CDN image download URLs")
+}
+

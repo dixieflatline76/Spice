@@ -29,7 +29,6 @@ import (
 type Provider struct {
 	cfg    *wallpaper.Config
 	client *http.Client
-	mu     sync.RWMutex
 
 	// Cache for search result IDs (stable pagination)
 	idCache   map[string][]int
@@ -401,6 +400,9 @@ func (p *Provider) artworkToImage(art *apiArtwork) *provider.Image {
 		viewURL = fmt.Sprintf("%s/art/%s", WebBaseURL, art.AccessionNumber)
 	}
 
+	w, _ := strconv.Atoi(imgSize.Width)
+	h, _ := strconv.Atoi(imgSize.Height)
+
 	img := &provider.Image{
 		ID:          strconv.Itoa(art.ID),
 		Path:        imgSize.URL,
@@ -410,6 +412,8 @@ func (p *Provider) artworkToImage(art *apiArtwork) *provider.Image {
 		Artist:      artist,
 		Year:        art.CreationDate,
 		Provider:    ProviderName,
+		Width:       w,
+		Height:      h,
 	}
 
 	// Cache the result

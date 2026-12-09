@@ -1,6 +1,6 @@
 {
     "description": "Statens Museum for Kunst: Curated Collections",
-    "version": "v1.0.0",
+    "version": "v1.0.1",
     "collections": [
         {
             "key": "smk_highlights",
@@ -29,10 +29,8 @@
                 "KKSgb52",
                 "KMS6251",
                 "KMS5989",
-                "DEP42",
                 "KMS5552",
                 "KMS4898",
-                "KMS317",
                 "DEP2",
                 "KMS3378",
                 "KMSr135",
@@ -147,10 +145,8 @@
             "ids": [
                 "KMS6251",
                 "KMS5989",
-                "DEP42",
                 "KMS5552",
                 "KMS4898",
-                "KMS317",
                 "DEP2",
                 "KMS3378",
                 "KMS5511",

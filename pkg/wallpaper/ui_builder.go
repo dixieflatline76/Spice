@@ -23,7 +23,7 @@ type PrefsPanelBuilder struct {
 func NewPrefsPanelBuilder(p *Plugin, sm setting.SettingsManager) *PrefsPanelBuilder {
 	if sm != nil {
 		sm.RegisterOnSettingsSaved(func() {
-			p.cfg.save()
+			p.cfg.Save()
 		})
 	}
 	return &PrefsPanelBuilder{
@@ -207,9 +207,9 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 						Label:        i18n.T("Virtual Wall Color:"),
 						Help:         i18n.T("Control the background wall behind the frame."),
 						Options:      []string{"Dynamic Algorithmic", "Neutral Gallery"},
-						InitialValue: int(b.plugin.cfg.VirtualWallColor),
+						InitialValue: int(b.plugin.cfg.GetVirtualWallColor()),
 						ApplyFunc: func(val interface{}) {
-							b.plugin.cfg.VirtualWallColor = VirtualWallMode(val.(int))
+							b.plugin.cfg.SetVirtualWallColor(VirtualWallMode(val.(int)))
 						},
 						NeedsRefresh: true,
 					},
@@ -217,9 +217,9 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 						Name:         "virtualPaperMatting",
 						Label:        i18n.T("Virtual Paper Matting:"),
 						Help:         i18n.T("Add a white paper mat between the frame and the artwork."),
-						InitialValue: b.plugin.cfg.VirtualPaperMatting,
+						InitialValue: b.plugin.cfg.GetVirtualPaperMatting(),
 						ApplyFunc: func(val bool) {
-							b.plugin.cfg.VirtualPaperMatting = val
+							b.plugin.cfg.SetVirtualPaperMatting(val)
 						},
 						NeedsRefresh: true,
 					},
@@ -231,9 +231,9 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 						Max:          100,
 						Step:         1,
 						Format:       "%.0f%%",
-						InitialValue: b.plugin.cfg.VirtualFrameSize * 100.0,
+						InitialValue: b.plugin.cfg.GetVirtualFrameSize() * 100.0,
 						ApplyFunc: func(val float64) {
-							b.plugin.cfg.VirtualFrameSize = val / 100.0
+							b.plugin.cfg.SetVirtualFrameSize(val / 100.0)
 						},
 						NeedsRefresh: true,
 					},
@@ -580,6 +580,7 @@ func (b *PrefsPanelBuilder) createProviderAccordionItem(p provider.ImageProvider
 func (b *PrefsPanelBuilder) buildProviderContent(p provider.ImageProvider, pendingURL string) *schema.PanelSchema {
 	settingsPanel := p.CreateSettingsPanel(b.sm)
 	queryPanel := p.CreateQueryPanel(b.sm, pendingURL)
+	b.attachDisplayTargeting(queryPanel)
 
 	if settingsPanel != nil && queryPanel != nil {
 		return &schema.PanelSchema{
@@ -591,6 +592,98 @@ func (b *PrefsPanelBuilder) buildProviderContent(p provider.ImageProvider, pendi
 		return queryPanel
 	}
 	return nil
+}
+
+// GetDisplayOptions builds the declarative list of currently connected and previously
+// known physical displays for per-query display selection in Preferences.
+func (wp *Plugin) GetDisplayOptions() []schema.DisplayOption {
+	connected := wp.getConnectedMonitorsSnapshot()
+	connectedKeys := make(map[string]bool, len(connected))
+	options := make([]schema.DisplayOption, 0, len(connected))
+
+	for _, m := range connected {
+		key := m.DeviceKey()
+		connectedKeys[key] = true
+		options = append(options, schema.DisplayOption{
+			ID:        key,
+			Label:     i18n.Tf("Display {{.ID}}", map[string]any{"ID": m.ID + 1}),
+			Detail:    m.DetailedDisplayLabel(),
+			Connected: true,
+		})
+	}
+
+	if wp.cfg != nil {
+		known := wp.cfg.GetKnownMonitors()
+		var offlineKeys []string
+		for key := range known {
+			if !connectedKeys[key] {
+				offlineKeys = append(offlineKeys, key)
+			}
+		}
+		sort.Strings(offlineKeys)
+		for _, key := range offlineKeys {
+			lbl := known[key]
+			if strings.TrimSpace(lbl) == "" {
+				lbl = key
+			}
+			shortLbl := lbl
+			if idx := strings.Index(shortLbl, " ("); idx > 0 {
+				shortLbl = shortLbl[:idx]
+			}
+			options = append(options, schema.DisplayOption{
+				ID:        key,
+				Label:     shortLbl,
+				Detail:    i18n.Tf("{{.Label}} (Disconnected)", map[string]any{"Label": lbl}),
+				Connected: false,
+			})
+		}
+	}
+
+	return options
+}
+
+// attachDisplayTargeting declaratively binds live display options and Config target
+// persistence hooks onto QueryListItem and DisplayTargetItem schemas across all providers.
+func (b *PrefsPanelBuilder) attachDisplayTargeting(panel *schema.PanelSchema) {
+	if panel == nil || b.plugin == nil || b.plugin.cfg == nil {
+		return
+	}
+	for sIdx := range panel.Sections {
+		items := panel.Sections[sIdx].Items
+		for iIdx := range items {
+			items[iIdx] = b.bindItemDisplayTargeting(items[iIdx])
+		}
+	}
+}
+
+func (b *PrefsPanelBuilder) bindItemDisplayTargeting(item schema.ItemSchema) schema.ItemSchema {
+	switch v := item.(type) {
+	case schema.QueryListItem:
+		if v.GetDisplays == nil {
+			v.GetDisplays = b.plugin.GetDisplayOptions
+		}
+		if v.GetTargetMonitors == nil {
+			v.GetTargetMonitors = b.plugin.cfg.GetQueryTargetMonitors
+		}
+		if v.SetTargetMonitors == nil {
+			v.SetTargetMonitors = b.plugin.cfg.SetQueryTargetMonitors
+		}
+		return v
+	case schema.DisplayTargetItem:
+		if v.GetDisplays == nil {
+			v.GetDisplays = b.plugin.GetDisplayOptions
+		}
+		return v
+	case schema.HorizontalRowItem:
+		copied := make([]schema.ItemSchema, len(v.Items))
+		for i, sub := range v.Items {
+			copied[i] = b.bindItemDisplayTargeting(sub)
+		}
+		v.Items = copied
+		return v
+	default:
+		return item
+	}
 }
 
 func (b *PrefsPanelBuilder) createTitleFunc(p provider.ImageProvider) func() string {

@@ -96,6 +96,12 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 					continue
 				}
 
+				// Strict per-display pinning: keep query dormant when all targeted displays are unplugged
+				if len(q.TargetMonitors) > 0 && !wp.hasConnectedTargetMonitor(q.TargetMonitors) {
+					log.Debugf("[Fetch] Skipping query %s (%s): target display(s) currently disconnected.", q.ID, q.Description)
+					continue
+				}
+
 				p, ok := wp.providers[q.Provider]
 				if !ok {
 					log.Printf("Provider %s not found for query %s", q.Provider, q.ID)
@@ -177,6 +183,9 @@ func (wp *Plugin) RefreshImagesAndPulse() {
 
 		// Robust Sync: Reconcile store and invalidate stale derivatives
 		wp.syncStoreWithConfig()
+
+		// Rebuild per-monitor shuffle decks immediately against updated query display targets
+		wp.dispatch(-1, CmdUpdateShuffle)
 
 		// Drain async derivative deletions before regenerating at the same file paths
 		if waiter, ok := wp.store.(interface{ WaitTimeout(time.Duration) bool }); ok {
@@ -271,7 +280,15 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 	// Rate limit API calls via PacedProvider interface
 	// Pattern updated: Pacing penalty is now paid BEFORE grabbing the global semaphore in FetchNewImages.
 
-	images, err := p.FetchImages(ctx, q.URL, page)
+	// Constrain search queries at the top of the funnel using the query's targeted display floor.
+	fetchURL := q.URL
+	if rap, ok := p.(provider.ResolutionAwareProvider); ok {
+		if minW, minH := wp.queryResolutionFloor(q.ID); minW > 0 && minH > 0 {
+			fetchURL = rap.WithResolution(fetchURL, minW, minH)
+		}
+	}
+
+	images, err := p.FetchImages(ctx, fetchURL, page)
 	if err != nil {
 		log.Printf("Provider %s fetch failed: %v", q.Provider, err)
 		return
@@ -370,9 +387,14 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 	}
 }
 
-// allMonitorDerivativesExist checks if the image has a processed file for every unique monitor resolution.
+// allMonitorDerivativesExist checks if the image has a processed file for every unique
+// connected monitor resolution targeted by its source query.
 func (wp *Plugin) allMonitorDerivativesExist(img provider.Image) bool {
-	resolutions := wp.getResolutionsForDerivatives()
+	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
+	if hasTargetFilter && len(resolutions) == 0 {
+		// All targeted displays are currently unplugged; treat as satisfied while dormant.
+		return true
+	}
 	if len(resolutions) == 0 {
 		return len(img.DerivativePaths) > 0
 	}

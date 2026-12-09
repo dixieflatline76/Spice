@@ -311,9 +311,10 @@ func (sa *SpiceApp) CreateTrayMenu() {
 			utilLog.Debug("Skipping desk.SetSystemTrayIcon (icon is nil)")
 		}
 	} else {
+		trayStart := time.Now()
 		utilLog.Debug("Calling desk.SetSystemTrayMenu...")
 		desk.SetSystemTrayMenu(sa.trayMenu)
-		utilLog.Debug("desk.SetSystemTrayMenu finished.")
+		utilLog.Debugf("desk.SetSystemTrayMenu finished in %dms.", time.Since(trayStart).Milliseconds())
 	}
 	utilLog.Debug("System Tray Menu and Icon setup process completed.")
 }

@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/disintegration/imaging"
@@ -22,7 +23,8 @@ type SmartImageProcessor struct {
 	resampler imaging.ResampleFilter //moved to struct level
 	pigo      *pigo.Pigo
 	config    *Config
-	// Diagnostics
+	// Diagnostics (guarded by statsMu across concurrent pipeline workers)
+	statsMu   sync.Mutex
 	lastStats FaceDetectionStats
 }
 
@@ -37,7 +39,15 @@ type FaceDetectionStats struct {
 
 // GetLastStats returns the diagnostics from the last fit operation.
 func (c *SmartImageProcessor) GetLastStats() FaceDetectionStats {
+	c.statsMu.Lock()
+	defer c.statsMu.Unlock()
 	return c.lastStats
+}
+
+func (c *SmartImageProcessor) setLastStats(stats FaceDetectionStats) {
+	c.statsMu.Lock()
+	c.lastStats = stats
+	c.statsMu.Unlock()
 }
 
 // NewSmartImageProcessor creates a new processor instance.
@@ -122,6 +132,12 @@ func (c *SmartImageProcessor) CheckCompatibility(imgWidth, imgHeight, systemWidt
 		return nil // Assume compatible if dimensions are missing/invalid (prevents test regressions)
 	}
 
+	// 1. Strict Resolution Floor (Never Upscale)
+	if imgWidth < systemWidth || imgHeight < systemHeight {
+		log.Debugf("SmartFit: Image too small (%dx%d vs %dx%d)", imgWidth, imgHeight, systemWidth, systemHeight)
+		return fmt.Errorf("insufficient size: image resolution too low (%dx%d < %dx%d)", imgWidth, imgHeight, systemWidth, systemHeight)
+	}
+
 	// 2. Aspect Ratio Tolerance
 	imageAspect := float64(imgWidth) / float64(imgHeight)
 	systemAspect := float64(systemWidth) / float64(systemHeight)
@@ -198,7 +214,7 @@ func (c *SmartImageProcessor) checkFlexibilityModeCompatibility(imgWidth, imgHei
 // FitImage fits an image with context awareness.
 func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, targetWidth, targetHeight int, opts provider.TuningOptions) (image.Image, error) {
 	if c.config.GetSmartFitMode() == SmartFitOff {
-		c.lastStats = FaceDetectionStats{}
+		c.setLastStats(FaceDetectionStats{})
 		return img, nil
 	}
 
@@ -230,16 +246,22 @@ func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, tar
 	}
 
 	// --- CROP LOGIC START ---
-	c.lastStats = FaceDetectionStats{}
+	var stats FaceDetectionStats
 	start := time.Now()
 	defer func() {
-		c.lastStats.Processing = time.Since(start)
+		stats.Processing = time.Since(start)
+		c.setLastStats(stats)
 	}()
 
 	// 1. Analysis Phase
-	faceFound, faceBox, _, err := c.analyzeFace(img)
+	faceFound, faceBox, faceQ, faceScale, err := c.analyzeFace(img)
 	if err != nil {
 		log.Debugf("Face Logic: %v", err) // Log error but proceed (not fatal)
+	} else if faceFound {
+		stats.Found = true
+		stats.Rect = faceBox
+		stats.Q = faceQ
+		stats.Scale = faceScale
 	}
 
 	// Calculate Energy (needed for Flexible mode fallbacks and feet guard)
@@ -256,21 +278,18 @@ func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, tar
 	return strategy.Apply(ctx, img, systemWidth, systemHeight, c)
 }
 
-func (c *SmartImageProcessor) analyzeFace(img image.Image) (bool, image.Rectangle, float32, error) {
+func (c *SmartImageProcessor) analyzeFace(img image.Image) (bool, image.Rectangle, float32, int, error) {
 	if (!c.config.GetFaceCropEnabled() && !c.config.GetFaceBoostEnabled()) || c.pigo == nil {
-		return false, image.Rectangle{}, 0, nil
+		return false, image.Rectangle{}, 0, 0, nil
 	}
 
-	fb, err := c.findBestFace(img)
+	fb, q, scale, err := c.findBestFaceWithStats(img)
 	if err != nil {
-		return false, image.Rectangle{}, 0, err
+		return false, image.Rectangle{}, 0, 0, err
 	}
 
-	c.lastStats.Found = true
-	c.lastStats.Rect = fb
-
-	log.Debugf("Face Logic: Found face (Q:%.1f)", c.lastStats.Q)
-	return true, fb, c.lastStats.Q, nil
+	log.Debugf("Face Logic: Found face (Q:%.1f)", q)
+	return true, fb, q, scale, nil
 }
 
 func (c *SmartImageProcessor) selectStrategy(img image.Image, faceFound bool, faceBox image.Rectangle, energy float64, energyErr error, anchor provider.CropAnchor) CropStrategy {
@@ -421,6 +440,11 @@ func checkContext(ctx context.Context) error {
 }
 
 func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, error) {
+	rect, _, _, err := c.findBestFaceWithStats(img)
+	return rect, err
+}
+
+func (c *SmartImageProcessor) findBestFaceWithStats(img image.Image) (image.Rectangle, float32, int, error) {
 	bounds := img.Bounds()
 	width := bounds.Dx()
 	height := bounds.Dy()
@@ -494,7 +518,7 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 	}
 
 	if !found {
-		return image.Rectangle{}, fmt.Errorf("no face found")
+		return image.Rectangle{}, 0, 0, fmt.Errorf("no face found")
 	}
 
 	// Determine boost parameters
@@ -513,13 +537,10 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 		bestDet.Row+expandedScale/2,
 	)
 
-	c.lastStats.Q = bestDet.Q
-	c.lastStats.Scale = bestDet.Scale
-
 	// Clamp to image bounds
 	faceBox = faceBox.Intersect(img.Bounds())
 
-	return faceBox, nil
+	return faceBox, bestDet.Q, bestDet.Scale, nil
 }
 
 // smartPanAndResize crops the image to the maximum size that fits the target aspect ratio,

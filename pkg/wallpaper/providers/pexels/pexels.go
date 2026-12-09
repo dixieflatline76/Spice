@@ -208,18 +208,29 @@ func (p *Provider) NormalizeURL(webURL string) string {
 	return webURL
 }
 
-// WithResolution adds resolution constraints to the Pexels API URL.
+// WithResolution adds resolution constraints to Pexels search API URLs when missing,
+// without mutating CDN download URLs, collection endpoints, or explicit user resolution filters.
 func (p *Provider) WithResolution(apiURL string, width, height int) string {
-	u, err := url.Parse(apiURL)
+	target := apiURL
+	if strings.Contains(target, "www.pexels.com") || strings.Contains(target, "pexels.com/search") {
+		if converted, err := p.ParseURL(target); err == nil {
+			target = converted
+		}
+	}
+	u, err := url.Parse(target)
 	if err != nil {
 		return apiURL
 	}
+	if u.Host != "api.pexels.com" || !strings.HasSuffix(u.Path, "/search") {
+		return apiURL
+	}
 	q := u.Query()
+	if q.Has("res") || q.Has("size") {
+		return u.String()
+	}
 
-	// Only set if not already present or if we want to override
 	q.Set("res", fmt.Sprintf("%dx%d", width, height))
 
-	// Re-map size based on new resolution
 	mp := (float64(width) * float64(height)) / 1000000.0
 	size := "small"
 	if mp > 12 {
@@ -368,6 +379,8 @@ func (p *Provider) mapPexelsImage(photo PexelsPhoto) provider.Image {
 		Attribution: photo.Photographer,
 		Provider:    p.ID(),
 		FileType:    "image/jpeg", // Pexels primarily serves JPEGs
+		Width:       photo.Width,
+		Height:      photo.Height,
 	}
 }
 
@@ -494,11 +507,12 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 							abstracts := make([]schema.Query, len(queries))
 							for i, q := range queries {
 								abstracts[i] = schema.Query{
-									ID:          q.ID,
-									URL:         q.URL,
-									Description: q.Description,
-									Active:      q.Active,
-									Managed:     q.Managed,
+									ID:             q.ID,
+									URL:            q.URL,
+									Description:    q.Description,
+									Active:         q.Active,
+									Managed:        q.Managed,
+									TargetMonitors: q.TargetMonitors,
 								}
 							}
 							return abstracts

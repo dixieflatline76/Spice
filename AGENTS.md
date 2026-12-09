@@ -67,6 +67,12 @@ wp.monMu -> mc.mu -> store.mu -> saveMu
 1. **Safe Page Wrapping (`pkg/wallpaper/fetch_logic.go`)**: When `FetchImages` returns 0 results for `page > 1` with `err == nil`, always reset the query page counter to Page 1.
 2. **Resolution Probing (`pkg/wallpaper/downloader.go`)**: Decoded image `Width` and `Height` must be persisted back to the `Store`.
 3. **Backlog Healing (`pkg/wallpaper/fetch_logic.go`)**: Do not skip an existing store image if it is missing fitted derivatives for currently connected monitors.
+4. **Never Upscale & Multi-Display Top-of-Funnel Filtering (`smart_image_processor.go`, `virtual_framer.go`, `fetch_logic.go`, `downloader.go`, `providers/*`)**:
+   - Spice **never** upscales images (`imgWidth < targetWidth || imgHeight < targetHeight` must fail `CheckCompatibility` with `"insufficient size"`, and `VirtualFramer` must never rescue `"insufficient size"`).
+   - Constrain search queries up front via `ResolutionAwareProvider.WithResolution(q.URL, minW, minH)` using component-wise `(minW, minH)` across connected displays targeted by the query (never starving mixed-orientation portrait monitors, while Gate 0 rejects candidates failing all individual monitor `(W, H)` tuples before downloading a single byte).
+   - Providers whose API metadata includes dimensions **must** populate `provider.Image{Width, Height}` in `FetchImages`; search `WithResolution` methods must never mutate CDN download URLs or overwrite explicit user filters.
+5. **Strict `O(1)` `Next` / `Prev` Rotation Hot Path (`monitor_controller.go`, `store.go`, `config.go`, `wallpaper.go`, `windows.go`)**:
+   - Steady-state `Next`/`Prev` must remain `O(1)`: skip `reconcileShuffle` via atomic `Config.QueryFilterEpoch()` + `lastRawBucketCount`, use `ImageStore.idIndex` for `O(1)` `GetByID` / `FilterIDsExcludingQueries`, never acquire `Config.mu` inside per-image loops, dispatch manual `CmdNext` (not staggered `CmdNextAuto`) on `SetNextWallpaper(-1, true)`, coalesce rapid `CmdNext` bursts, and keep Win32 `monitorID -> DevicePath` cached.
 
 ---
 

@@ -25,7 +25,7 @@ const (
 	ProviderName         = "StatensMuseumForKunst"
 	ProviderTitle        = "SMK"
 	APIBaseURL           = "https://api.smk.dk/api/v1/art"
-	CollectionHighlights = "Best of SMK"
+	CollectionHighlights = "smk_highlights"
 )
 
 type Config interface {
@@ -173,6 +173,9 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 			Artist         []string `json:"artist"`
 			ImageThumbnail string   `json:"image_thumbnail"`
 			ImageNative    string   `json:"image_native"`
+			ImageIIIFID    string   `json:"image_iiif_id"`
+			ImageWidth     int      `json:"image_width"`
+			ImageHeight    int      `json:"image_height"`
 			FrontendURL    string   `json:"frontend_url"`
 			Colors         []string `json:"colors"`
 		} `json:"items"`
@@ -188,14 +191,15 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 
 	item := result.Items[0]
 
-	if item.ImageNative == "" && item.ImageThumbnail == "" {
-		return nil, nil // No image available
+	// Skip legacy SMK items that lack high-res IIIF scans and only expose low-res /api/v1/thumbnail/ JPEGs.
+	imgURL := ""
+	if item.ImageIIIFID != "" {
+		imgURL = fmt.Sprintf("%s/full/!4096,4096/0/default.jpg", strings.TrimRight(item.ImageIIIFID, "/"))
+	} else if item.ImageNative != "" && !strings.Contains(item.ImageNative, "/api/v1/thumbnail/") {
+		imgURL = item.ImageNative
 	}
-
-	// Prefer native resolution, fallback to thumbnail URL.
-	imgURL := item.ImageNative
 	if imgURL == "" {
-		imgURL = item.ImageThumbnail
+		return nil, nil
 	}
 
 	title := "Unknown"
@@ -215,10 +219,6 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 
 	attribution := fmt.Sprintf("%s, %s", title, artist)
 
-	// Since SMK gives IIIF links for native resolution, they might look like:
-	// https://iip.smk.dk/iiif/jp2/KMS...jp2/full/!2048,2048/0/default.jpg
-	// We can leave it as is, or we can use WithResolution if needed later.
-
 	viewURL := item.FrontendURL
 	if viewURL == "" {
 		viewURL = fmt.Sprintf("https://open.smk.dk/artwork/image/%s", id)
@@ -231,6 +231,8 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 		Attribution: attribution,
 		Provider:    p.ID(),
 		FileType:    "image/jpeg",
+		Width:       item.ImageWidth,
+		Height:      item.ImageHeight,
 	}, nil
 }
 

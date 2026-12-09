@@ -1,22 +1,10 @@
 package main
 
 import (
-	"encoding/xml"
 	"fmt"
 	"os"
 	"strings"
 )
-
-// plist XML structure
-type plistDict struct {
-	XMLName xml.Name `xml:"plist"`
-	Version string   `xml:"version,attr"`
-	Dict    dict     `xml:"dict"`
-}
-
-type dict struct {
-	Items []xmlItem
-}
 
 type xmlItem struct {
 	Key   string

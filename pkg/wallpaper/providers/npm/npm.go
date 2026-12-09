@@ -27,7 +27,6 @@ const WebBaseURL = "https://theme.npm.edu.tw/opendata/"
 type Provider struct {
 	cfg    *wallpaper.Config
 	client *http.Client
-	mu     sync.RWMutex
 
 	// Cache for resolved image details
 	poolCache   map[int]*provider.Image

@@ -16,6 +16,8 @@ import (
 	"github.com/dixieflatline76/Spice/v2/util/log"
 )
 
+var errTargetMonitorOffline = errors.New("target monitor disconnected")
+
 // ProcessImageJob processes a single image download job.
 // It implements the Source + Derivative architecture:
 // 1. Ensure Master (Raw) exists.
@@ -85,7 +87,10 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 
 	// 2.7 Multi-Monitor Compatibility & Rejection Tagging
 	// We check again now that we have REAL dimensions (either from API or Probing)
-	resolutions := wp.getResolutionsForDerivatives()
+	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
+	if hasTargetFilter && len(resolutions) == 0 {
+		return img, errTargetMonitorOffline
+	}
 	incompatibleCount := 0
 	for _, res := range resolutions {
 		resKey := fmt.Sprintf("%dx%d", res.Width, res.Height)
@@ -197,7 +202,7 @@ func shouldDeepDeleteOnFailure(err error, hadExistingMaster bool) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errTargetMonitorOffline) {
 		return false
 	}
 	if !hadExistingMaster {
@@ -228,20 +233,18 @@ func (wp *Plugin) isCompatibleWithMonitor(providerID string, imgWidth, imgHeight
 }
 
 func (wp *Plugin) checkImageCompatibility(img *provider.Image) error {
+	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
+	if hasTargetFilter && len(resolutions) == 0 {
+		return errTargetMonitorOffline
+	}
 	if img.Width <= 0 || img.Height <= 0 {
 		return nil // Cannot check without dimensions
 	}
 
-	var resolutions []Resolution
-	monitors, err := wp.os.GetMonitors()
-	if err == nil && len(monitors) > 0 {
-		resolutions = GetUniqueResolutions(monitors)
-	}
-
-	// Fallback to primary if Sync is OFF or GetMonitors failed
-	if len(resolutions) == 0 {
+	// Fallback to primary desktop dimensions if unscoped and GetMonitors returned nothing
+	if len(resolutions) == 0 && wp.os != nil {
 		w, h, err := wp.os.GetDesktopDimension()
-		if err == nil {
+		if err == nil && w > 0 && h > 0 {
 			resolutions = append(resolutions, Resolution{Width: w, Height: h})
 		}
 	}
@@ -370,11 +373,8 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 
 	reqUrl := img.Path
 	if rap, ok := imgProvider.(provider.ResolutionAwareProvider); ok {
-		// Attempt to get screen resolution to request a perfectly sized image
-		prefs := wp.manager.GetPreferences()
-		w, h := prefs.Int("screen_width"), prefs.Int("screen_height")
-		if w > 0 && h > 0 {
-			reqUrl = rap.WithResolution(reqUrl, w, h)
+		if bound := wp.masterIIIFBoundingDimension(img.SourceQueryID); bound > 0 {
+			reqUrl = rap.WithResolution(reqUrl, bound, bound)
 		}
 	}
 
@@ -478,7 +478,10 @@ func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, mast
 	}
 
 	ext := filepath.Ext(masterPath)
-	resolutions := wp.getResolutionsForDerivatives()
+	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
+	if hasTargetFilter && len(resolutions) == 0 {
+		return nil, errTargetMonitorOffline
+	}
 
 	// 1. Check if all exist
 	paths, allExist := wp.checkExistingDerivatives(img.ID, ext, derivativeDir, resolutions)
@@ -499,12 +502,96 @@ func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, mast
 }
 
 func (wp *Plugin) getResolutionsForDerivatives() []Resolution {
-	monitors, err := wp.os.GetMonitors()
-	if err != nil || len(monitors) == 0 {
-		log.Printf("Warning: No monitors found (or error: %v). Using Safe Fallback (1920x1080).", err)
+	monitors := wp.getConnectedMonitorsSnapshot()
+	if len(monitors) == 0 {
+		log.Printf("Warning: No monitors found. Using Safe Fallback (1920x1080).")
 		monitors = []Monitor{{ID: 0, Name: "Fallback", Rect: image.Rect(0, 0, 1920, 1080)}}
 	}
 	return GetUniqueResolutions(monitors)
+}
+
+// getResolutionsForQuery returns the unique target resolutions for queryID and whether
+// queryID carries an explicit TargetMonitors filter. When hasFilter is true and no
+// targeted monitor is currently connected, it returns (nil, true) so callers keep
+// the query dormant without falling back to untargeted screens.
+func (wp *Plugin) getResolutionsForQuery(queryID string) (resolutions []Resolution, hasFilter bool) {
+	if wp.cfg == nil || queryID == "" {
+		return wp.getResolutionsForDerivatives(), false
+	}
+	targets := wp.cfg.GetQueryTargetMonitors(queryID)
+	if len(targets) == 0 {
+		return wp.getResolutionsForDerivatives(), false
+	}
+	connected := wp.getConnectedMonitorsSnapshot()
+	if len(connected) == 0 {
+		return nil, true
+	}
+	targetSet := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		if s := strings.TrimSpace(t); s != "" {
+			targetSet[s] = true
+		}
+	}
+	var matched []Monitor
+	for _, m := range connected {
+		if targetSet[m.DeviceKey()] {
+			matched = append(matched, m)
+		}
+	}
+	if len(matched) == 0 {
+		return nil, true
+	}
+	return GetUniqueResolutions(matched), true
+}
+
+// queryResolutionFloor returns the component-wise minimum (width, height) across all connected
+// displays targeted by queryID. For mixed-orientation setups (e.g., 3440x1440 + 1600x2560),
+// returning (1600, 1440) filters out universally undersized candidates at the search API without
+// starving portrait displays of 2160x3840 wallpapers, while Gate 0 enforces exact per-display
+// (imgW >= monW && imgH >= monH) pairs prior to downloading.
+func (wp *Plugin) queryResolutionFloor(queryID string) (int, int) {
+	resolutions, hasFilter := wp.getResolutionsForQuery(queryID)
+	if hasFilter && len(resolutions) == 0 {
+		return 0, 0
+	}
+	if len(resolutions) == 0 && wp.os != nil {
+		if w, h, err := wp.os.GetDesktopDimension(); err == nil && w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	if len(resolutions) == 0 {
+		return 0, 0
+	}
+	minW, minH := resolutions[0].Width, resolutions[0].Height
+	for _, r := range resolutions[1:] {
+		if r.Width > 0 && r.Width < minW {
+			minW = r.Width
+		}
+		if r.Height > 0 && r.Height < minH {
+			minH = r.Height
+		}
+	}
+	return minW, minH
+}
+
+// masterIIIFBoundingDimension returns a square IIIF bounding dimension (>= 4096, and at least
+// twice the largest targeted display axis if ultra-high-res) so IIIF !W,H contain-box requests
+// never downscale an off-aspect master's short edge below any targeted monitor's resolution.
+func (wp *Plugin) masterIIIFBoundingDimension(queryID string) int {
+	resolutions, hasFilter := wp.getResolutionsForQuery(queryID)
+	if hasFilter && len(resolutions) == 0 {
+		return 0
+	}
+	bound := 4096
+	for _, r := range resolutions {
+		if r.Width*2 > bound {
+			bound = r.Width * 2
+		}
+		if r.Height*2 > bound {
+			bound = r.Height * 2
+		}
+	}
+	return bound
 }
 
 func (wp *Plugin) checkExistingDerivatives(imgID, ext, derivativeDir string, resolutions []Resolution) (map[string]string, bool) {

@@ -51,3 +51,39 @@ func TestConfigMigration_LegacyToUnified(t *testing.T) {
 	}
 	assert.True(t, foundFav, "Favorites query should be auto-added")
 }
+
+func TestConfigMigration_PrunesAndMigratesStaleCuratedQueries(t *testing.T) {
+	legacyJSON := `{
+		"queries": [
+			{"id": "1", "desc": "⭐ Best of SMK", "url": "smk_highlights", "active": false, "provider": "StatensMuseumForKunst"},
+			{"id": "2", "desc": "Best of SMK", "url": "Best of SMK", "active": true, "provider": "StatensMuseumForKunst"},
+			{"id": "3", "desc": "European Old Masters (1300-1800)", "url": "European Old Masters (1300-1800)", "active": false, "provider": "StatensMuseumForKunst"},
+			{"id": "4", "desc": "⭐ Best of The Met", "url": "spice_melange", "active": true, "provider": "MetMuseum"},
+			{"id": "5", "desc": "Direct Met Object", "url": "object:436535", "active": true, "provider": "MetMuseum"},
+			{"id": "6", "desc": "Dutch Golden Age", "url": "rijks_golden_age", "active": false, "provider": "Rijksmuseum"}
+		]
+	}`
+
+	p := NewMockPreferences()
+	p.SetString("wallhaven_image_queries", legacyJSON)
+
+	ResetConfig()
+	cfg := GetConfig(p)
+
+	byProviderURL := make(map[string]ImageQuery)
+	for _, q := range cfg.Queries {
+		byProviderURL[q.Provider+":"+q.URL] = q
+	}
+
+	// Duplicate stale "Best of SMK" and orphaned "European Old Masters" + "rijks_golden_age" must be pruned
+	assert.Contains(t, byProviderURL, "StatensMuseumForKunst:smk_highlights")
+	assert.NotContains(t, byProviderURL, "StatensMuseumForKunst:Best of SMK")
+	assert.NotContains(t, byProviderURL, "StatensMuseumForKunst:European Old Masters (1300-1800)")
+	assert.NotContains(t, byProviderURL, "Rijksmuseum:rijks_golden_age")
+
+	// Standalone legacy "spice_melange" must upgrade in place to "metmuseum_best_of", and "object:..." must survive
+	assert.Contains(t, byProviderURL, "MetMuseum:metmuseum_best_of")
+	assert.True(t, byProviderURL["MetMuseum:metmuseum_best_of"].Active)
+	assert.NotContains(t, byProviderURL, "MetMuseum:spice_melange")
+	assert.Contains(t, byProviderURL, "MetMuseum:object:436535")
+}

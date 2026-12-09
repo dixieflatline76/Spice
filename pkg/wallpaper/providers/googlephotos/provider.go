@@ -31,9 +31,6 @@ type Provider struct {
 
 	apiHost string
 	rootDir string
-
-	// Callback to update the query panel when auth state changes
-	onAuthStatusChanged func()
 }
 
 func init() {
@@ -213,6 +210,12 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 								return nil
 							})
 						},
+						OnAuthorizeContext: func(ctx context.Context) error {
+							return p.auth.StartOAuthFlowWithContext(ctx, func(u *url.URL) error {
+								sm.OpenURL(u.String())
+								return nil
+							})
+						},
 						OnDisconnect: func() error {
 							p.cfg.SetGooglePhotosToken("")
 							return nil
@@ -284,11 +287,12 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 							abstracts := make([]schema.Query, len(queries))
 							for i, q := range queries {
 								abstracts[i] = schema.Query{
-									ID:          q.ID,
-									URL:         q.URL,
-									Description: q.Description,
-									Active:      q.Active,
-									Managed:     q.Managed,
+									ID:             q.ID,
+									URL:            q.URL,
+									Description:    q.Description,
+									Active:         q.Active,
+									Managed:        q.Managed,
+									TargetMonitors: q.TargetMonitors,
 								}
 							}
 							return abstracts

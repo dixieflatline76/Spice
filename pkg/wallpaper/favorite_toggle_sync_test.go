@@ -43,5 +43,8 @@ func TestMonitorController_SyncState(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// Assert
-	assert.True(t, mc.State.CurrentImage.IsFavorited, "Monitor state should have refreshed favorite status from store")
+	mc.mu.RLock()
+	isFav := mc.State.CurrentImage.IsFavorited
+	mc.mu.RUnlock()
+	assert.True(t, isFav, "Monitor state should have refreshed favorite status from store")
 }

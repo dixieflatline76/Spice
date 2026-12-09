@@ -65,3 +65,5 @@ require (
 	golang.org/x/time v0.15.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 )
+
+replace fyne.io/systray => ./third_party/systray

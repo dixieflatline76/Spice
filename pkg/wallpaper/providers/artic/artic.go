@@ -350,6 +350,8 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.I
 		Year:        result.Data.DateDisplay,
 		Provider:    p.ID(),
 		FileType:    "image/jpeg",
+		Width:       result.Data.Thumbnail.Width,
+		Height:      result.Data.Thumbnail.Height,
 	}, nil
 }
 

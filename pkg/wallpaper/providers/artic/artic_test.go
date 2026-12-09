@@ -91,8 +91,6 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 }
 
 func TestFetchImages_SequentialOrder(t *testing.T) {
-	rand.Seed(time.Now().UnixNano())
-
 	p := &Provider{
 		httpClient: &http.Client{
 			Transport: &mockRoundTripper{},

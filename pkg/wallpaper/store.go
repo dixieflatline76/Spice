@@ -3,6 +3,7 @@ package wallpaper
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ type ImageStore struct {
 	mu       sync.RWMutex
 	images   []provider.Image
 	idSet    map[string]bool
+	idIndex  map[string]int // imageID -> index in s.images for O(1) GetByID and query filtering
 	pathSet  map[string]int // filePath -> index for O(1) MarkSeen
 	avoidSet map[string]bool
 
@@ -49,6 +51,7 @@ func NewImageStore() *ImageStore {
 	store := &ImageStore{
 		images:            make([]provider.Image, 0),
 		idSet:             make(map[string]bool),
+		idIndex:           make(map[string]int),
 		pathSet:           make(map[string]int),
 		avoidSet:          make(map[string]bool),
 		asyncSave:         true,
@@ -443,6 +446,9 @@ func (s *ImageStore) GetByID(id string) (provider.Image, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	if idx, ok := s.idIndex[id]; ok && idx >= 0 && idx < len(s.images) && s.images[idx].ID == id {
+		return cloneImage(s.images[idx]), true
+	}
 	for _, img := range s.images {
 		if img.ID == id {
 			return cloneImage(img), true
@@ -486,6 +492,12 @@ func (s *ImageStore) UsableCount() int {
 }
 
 func (s *ImageStore) indexImagePathsLocked(idx int, img provider.Image) {
+	if s.idIndex == nil {
+		s.idIndex = make(map[string]int)
+	}
+	if img.ID != "" {
+		s.idIndex[img.ID] = idx
+	}
 	if img.FilePath != "" {
 		s.pathSet[img.FilePath] = idx
 	}
@@ -575,6 +587,7 @@ func (s *ImageStore) Remove(id string) (provider.Image, bool) {
 	// Remove from slice
 	s.images = append(s.images[:idx], s.images[idx+1:]...)
 	delete(s.idSet, id)
+	delete(s.idIndex, id)
 	s.unindexImagePathsLocked(img)
 
 	// Rebuild pathSet indices for remaining (O(N) but Remove is rare)
@@ -606,6 +619,7 @@ func (s *ImageStore) Clear() {
 	defer s.mu.Unlock()
 	s.images = make([]provider.Image, 0)
 	s.idSet = make(map[string]bool)
+	s.idIndex = make(map[string]int)
 	s.pathSet = make(map[string]int)
 	s.resolutionBuckets = make(map[string][]string)
 	s.seenCount = 0
@@ -667,7 +681,8 @@ func (s *ImageStore) RemoveByQueryID(queryID string) {
 	s.images = remaining
 	s.seenCount = newSeenCount
 
-	// Re-index pathSet
+	// Re-index pathSet and idIndex
+	s.idIndex = make(map[string]int, len(s.images))
 	s.pathSet = make(map[string]int)
 	for i, img := range s.images {
 		s.indexImagePathsLocked(i, img)
@@ -786,6 +801,50 @@ func (s *ImageStore) GetIDsForResolution(resolution string) []string {
 	res := make([]string, len(ids))
 	copy(res, ids)
 	return res
+}
+
+// FilterIDsExcludingQueries returns the subset of ids whose SourceQueryID is not in disallowed,
+// performing O(1) index lookups under a single read lock with zero full-store map allocations.
+func (s *ImageStore) FilterIDsExcludingQueries(ids []string, disallowed map[string]bool) []string {
+	if len(ids) == 0 || len(disallowed) == 0 {
+		return ids
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if idx, ok := s.idIndex[id]; ok && idx >= 0 && idx < len(s.images) && s.images[idx].ID == id {
+			if disallowed[s.images[idx].SourceQueryID] {
+				continue
+			}
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+// FilterIDsByQuery filters candidate image IDs using their SourceQueryID under a single
+// read lock without cloning full image maps, releasing store.mu before invoking allow.
+func (s *ImageStore) FilterIDsByQuery(ids []string, allow func(queryID string) bool) []string {
+	if len(ids) == 0 || allow == nil {
+		return ids
+	}
+	s.mu.RLock()
+	queryByID := make(map[string]string, len(s.images))
+	for _, img := range s.images {
+		queryByID[img.ID] = img.SourceQueryID
+	}
+	s.mu.RUnlock()
+
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		qid, exists := queryByID[id]
+		if !exists || allow(qid) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // GetBucketSize returns the number of images available for a specific resolution.
@@ -961,7 +1020,34 @@ func (s *ImageStore) determineSyncAction(img provider.Image, activeQueryIDs map[
 		}
 	}
 
+	// Never-Upscale Self-Healing Check: evict stale derivatives whose target resolution
+	// exceeds the recorded master dimensions when SmartFit is active.
+	if img.ProcessingFlags["SmartFit"] && hasUpscaledDerivative(img) {
+		log.Debugf("[Sync] Invalidating stale upscaled derivative(s) for %s (%dx%d).", img.ID, img.Width, img.Height)
+		return ImageActionInvalidate
+	}
+
 	return ImageActionKeep
+}
+
+func hasUpscaledDerivative(img provider.Image) bool {
+	if img.Width <= 0 || img.Height <= 0 || len(img.DerivativePaths) == 0 {
+		return false
+	}
+	for resKey := range img.DerivativePaths {
+		wStr, hStr, ok := strings.Cut(resKey, "x")
+		if !ok {
+			continue
+		}
+		resW, errW := strconv.Atoi(wStr)
+		resH, errH := strconv.Atoi(hStr)
+		if errW == nil && errH == nil && resW > 0 && resH > 0 {
+			if img.Width < resW || img.Height < resH {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *ImageStore) hasIncompatibleFlags(img provider.Image) bool {
@@ -1038,7 +1124,8 @@ func (s *ImageStore) flagsMatch(img provider.Image, target map[string]bool) bool
 }
 
 func (s *ImageStore) rebuildInternalStateLocked() {
-	s.idSet = make(map[string]bool)
+	s.idSet = make(map[string]bool, len(s.images))
+	s.idIndex = make(map[string]int, len(s.images))
 	s.pathSet = make(map[string]int)
 	s.resolutionBuckets = make(map[string][]string)
 	s.seenCount = 0
