@@ -62,6 +62,22 @@ int nativeGetScreenInfo(int index, NativeMonitorInfo *info) {
             }
             strncpy(info->name, [name UTF8String], sizeof(info->name) - 1);
             info->name[sizeof(info->name) - 1] = '\0';
+
+            if (screenNum != nil) {
+                CGDirectDisplayID dispID = (CGDirectDisplayID)[screenNum unsignedIntValue];
+                uint32_t vendor = CGDisplayVendorNumber(dispID);
+                uint32_t model  = CGDisplayModelNumber(dispID);
+                uint32_t serial = CGDisplaySerialNumber(dispID);
+                uint32_t unit   = CGDisplayUnitNumber(dispID);
+                if (serial != 0) {
+                    snprintf(info->deviceID, sizeof(info->deviceID), "cgdisplay-%x-%x-s%x", vendor, model, serial);
+                } else {
+                    snprintf(info->deviceID, sizeof(info->deviceID), "cgdisplay-%x-%x-u%u", vendor, model, unit);
+                }
+            } else {
+                strncpy(info->deviceID, info->name, sizeof(info->deviceID) - 1);
+                info->deviceID[sizeof(info->deviceID) - 1] = '\0';
+            }
         }
     });
     return result;

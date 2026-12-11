@@ -39,6 +39,14 @@ const (
 	GateGameProcessesPrefKey = pluginPrefix + "gate_game_processes_key" // string comma-separated allowlist, default ""
 	GateGraceMinutesPrefKey  = pluginPrefix + "gate_grace_key"          // int minutes to ignore busy after manual unpause, default 2
 
+	// Store Rating milestone & cooldown keys (Store builds only at UI prompt time)
+	StoreRatingInstallUnixPrefKey      = pluginPrefix + "store_rating_install_unix_key"
+	StoreRatingRotationsPrefKey        = pluginPrefix + "store_rating_rotations_key"
+	StoreRatingFavoritesPrefKey        = pluginPrefix + "store_rating_favorites_key"
+	StoreRatingPromptedVersionPrefKey  = pluginPrefix + "store_rating_prompted_version_key"
+	StoreRatingLastPromptedUnixPrefKey = pluginPrefix + "store_rating_last_prompted_unix_key"
+	StoreRatingLastAttemptUnixPrefKey  = pluginPrefix + "store_rating_last_attempt_unix_key"
+
 	// Provider keys (Shared)
 	WallhavenConfigPrefKey          = "wallhaven_image_queries"
 	WallhavenSyncEnabledPrefKey     = pluginPrefix + "wallhaven_sync_enabled_key"
@@ -107,7 +115,7 @@ const (
 	MaxDescLength             = 50
 	MaxURLLength              = 255
 	MaxFavoritesLimit         = 200
-	MaxIncompatibleTombstones = 500 // Separate FIFO cap for 0-file incompatible:* rejection tombstones
+	MaxIncompatibleTombstones = 500         // Separate FIFO cap for 0-file incompatible:* rejection tombstones
 	FavoritesNamespace        = "favorites" // API Namespace
 	FavoritesCollection       = "favorite_images"
 	FavoritesQueryID          = "favorites://" + FavoritesCollection

@@ -22,8 +22,8 @@
       "provider": "Favorites"
     },
     {
-      "desc": "⭐ Best of The Met",
-      "url": "spice_melange",
+      "desc": "⭐ Best of the Met",
+      "url": "metmuseum_best_of",
       "active": true,
       "provider": "MetMuseum"
     },

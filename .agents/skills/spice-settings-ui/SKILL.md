@@ -93,12 +93,7 @@ All configuration state, validation/normalization, and persistence belong in `pk
 
 ## Verification Checklist
 
-1. Add unit tests for the new `Config` methods and reload persistence (`ResetConfig()` + `GetConfig(prefs)`) in `pkg/wallpaper/`.
+1. Add unit tests for the new `Config` methods, reload persistence (`ResetConfig()` + `GetConfig(prefs)`), and UI schema/adapter behavior achieving **`>= 90%` statement coverage** on all new/modified non-syscall code without regressing package coverage.
 2. Update all translation files in `pkg/i18n/translations/*.json` for any new `i18n.T` / `i18n.Tf` keys.
-3. Run:
-   ```powershell
-   go run ./cmd/util/gen_i18n/main.go --check
-   go vet ./...
-   go test ./pkg/wallpaper/... ./ui/...
-   ```
+3. Run the full mandatory verification suite in [`.agents/skills/spice-verification-and-coverage/SKILL.md`](../spice-verification-and-coverage/SKILL.md) (`make check-i18n`, `golangci-lint run ./...`, `make security`, dead-proxy `make test`, `go test -race` + `-coverprofile`, and `make build-win-amd64` / `make build-msix`) with **zero** post-verification file edits.
 

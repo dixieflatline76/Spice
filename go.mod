@@ -2,7 +2,7 @@ module github.com/dixieflatline76/Spice/v2
 
 go 1.25.0
 
-require fyne.io/fyne/v2 v2.8.2
+require fyne.io/fyne/v2 v2.8.4
 
 require (
 	github.com/FyshOS/fancyfs v0.0.1 // indirect
@@ -28,7 +28,7 @@ require (
 	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/disintegration/imaging v1.6.2
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
-	github.com/fyne-io/gl-js v0.2.1-0.20260315212741-029c47fd27e8 // indirect
+	github.com/fyne-io/gl-js v0.2.1-0.20261121122654-840fe93a293a // indirect
 	github.com/fyne-io/glfw-js v0.4.0 // indirect
 	github.com/fyne-io/image v0.1.1 // indirect
 	github.com/go-gl/gl v0.0.0-20260331235117-4566fea9a276 // indirect
@@ -65,3 +65,5 @@ require (
 	golang.org/x/time v0.15.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 )
+
+replace fyne.io/systray => ./third_party/systray

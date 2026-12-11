@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dixieflatline76/Spice/v2/util/log"
@@ -56,18 +58,20 @@ type Config struct {
 	AvoidSet          map[string]bool `json:"avoid_set"` // Set of image URLs to avoid
 	avoidMap          sync.Map        // Thread-safe map for InAvoidSet checks
 	userid            string
-	mu                sync.RWMutex // Mutex for thread-safe access
+	mu                sync.RWMutex  // Mutex for thread-safe access
+	queryFilterEpoch  atomic.Uint64 // Monotonic epoch bumped whenever config/query filters change
+	ratingRotations   atomic.Int64  // Lock-free rotation counter cached for O(1) Store rating milestone checks
 	// Advanced
-	LogLevel                string          `json:"-"`
-	MaxConcurrentProcessors int             `json:"-"`
+	LogLevel                string             `json:"-"`
+	MaxConcurrentProcessors int                `json:"-"`
 	VirtualFramingFallback  bool               `json:"virtual_framing_fallback"`
 	VirtualFramingMode      VirtualFramingMode `json:"virtual_framing_mode"`
 	VirtualFramingModeSet   bool               `json:"virtual_framing_mode_set,omitempty"`
 	MuseumFraming           map[string]bool    `json:"museum_framing"`
-	VirtualWallColor        VirtualWallMode `json:"virtual_wall_color"`
-	VirtualPaperMatting     bool            `json:"virtual_paper_matting"`
-	VirtualFrameSize        float64         `json:"virtual_frame_size"`
-	Tuning                  TuningConfig    `json:"tuning"`
+	VirtualWallColor        VirtualWallMode    `json:"virtual_wall_color"`
+	VirtualPaperMatting     bool               `json:"virtual_paper_matting"`
+	VirtualFrameSize        float64            `json:"virtual_frame_size"`
+	Tuning                  TuningConfig       `json:"-"`
 
 	// Callbacks
 	QueryRemovedCallback      func(queryID string) `json:"-"`
@@ -78,6 +82,7 @@ type Config struct {
 	TargetedShortcutsDisabled bool                 `json:"-"`
 	WallhavenSyncEnabled      bool                 `json:"-"`
 	MonitorPauseStates        map[string]bool      `json:"monitor_pause_states"`
+	KnownMonitors             map[string]string    `json:"known_monitors,omitempty"`
 	GameProcesses             []string             `json:"game_processes,omitempty"`
 }
 
@@ -120,12 +125,13 @@ const (
 
 // ImageQuery struct to hold the URL of an image and whether it is active
 type ImageQuery struct {
-	ID          string `json:"id"`
-	Description string `json:"desc"`
-	URL         string `json:"url"`
-	Active      bool   `json:"active"`
-	Provider    string `json:"provider"` // Provider name (e.g., "Wallhaven", "Unsplash", "Pexels")
-	Managed     bool   `json:"managed"`  // Whether this query is managed by sync
+	ID             string   `json:"id"`
+	Description    string   `json:"desc"`
+	URL            string   `json:"url"`
+	Active         bool     `json:"active"`
+	Provider       string   `json:"provider"`                  // Provider name (e.g., "Wallhaven", "Unsplash", "Pexels")
+	Managed        bool     `json:"managed"`                   // Whether this query is managed by sync
+	TargetMonitors []string `json:"target_monitors,omitempty"` // nil/empty = All Displays
 }
 
 var (
@@ -204,9 +210,10 @@ func GetConfig(p Preferences) *Config {
 			assetMgr:           asset.NewManager(),
 			AvoidSet:           make(map[string]bool),
 			MonitorPauseStates: make(map[string]bool),
+			KnownMonitors:      make(map[string]string),
 			GameProcesses:      make([]string, 0),
 			userid:             u.Uid,
-			Tuning:             DefaultTuningConfig(),
+			Tuning:             LoadTuningConfig(config.GetWorkingDir()),
 		}
 		// Load config from file
 		if err := cfgInstance.loadFromPrefs(); err != nil {
@@ -284,6 +291,15 @@ func (c *Config) loadFromPrefs() error {
 	} else if raw := c.StringWithFallback(GateGameProcessesPrefKey, ""); raw != "" {
 		c.GameProcesses = normalizeGameProcesses(strings.Split(raw, ","))
 	}
+
+	if c.KnownMonitors == nil {
+		c.KnownMonitors = make(map[string]string)
+	}
+	for i := range c.Queries {
+		c.Queries[i].TargetMonitors = normalizeTargetMonitors(c.Queries[i].TargetMonitors)
+	}
+	c.ratingRotations.Store(int64(c.IntWithFallback(StoreRatingRotationsPrefKey, 0)))
+	c.queryFilterEpoch.Add(1)
 
 	return nil
 }
@@ -392,7 +408,7 @@ func (c *Config) GetQuery(id string) (ImageQuery, bool) {
 	if err != nil {
 		return ImageQuery{}, false
 	}
-	return c.Queries[idx], true
+	return cloneImageQuery(c.Queries[idx]), true
 }
 
 // SyncManagedQueries reconciles managed queries for a specific provider.
@@ -955,7 +971,7 @@ func (c *Config) GetFavoritesQueries() []ImageQuery {
 	defer c.mu.RUnlock()
 	var queries []ImageQuery
 	for i := range c.Queries {
-		q := c.Queries[i]
+		q := cloneImageQuery(c.Queries[i])
 		if q.Provider == "Favorites" {
 			q.Managed = true // Force managed flag in memory for UI consistency
 			queries = append(queries, q)
@@ -985,15 +1001,7 @@ func (c *Config) RemoveLocalFolderQuery(id string) error {
 
 // GetLocalFolderQueries returns a copy of the Local Folder queries in a thread-safe manner.
 func (c *Config) GetLocalFolderQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == LocalFolderProviderID {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider(LocalFolderProviderID)
 }
 
 // AddGooglePhotosQuery adds a new Google Photos query.
@@ -1018,15 +1026,7 @@ func (c *Config) DisableGooglePhotosQuery(id string) error {
 
 // GetGooglePhotosQueries returns a copy of the Google Photos queries in a thread-safe manner.
 func (c *Config) GetGooglePhotosQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "GooglePhotos" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("GooglePhotos")
 }
 
 // SetChgImgOnStart returns the change image on start preference.
@@ -1132,6 +1132,35 @@ func (c *Config) GetAssetManager() *asset.Manager {
 	return c.assetMgr
 }
 
+// GetTuning returns a thread-safe value snapshot of the active engine tuning configuration.
+func (c *Config) GetTuning() TuningConfig {
+	if c == nil {
+		return DefaultTuningConfig()
+	}
+	c.mu.RLock()
+	t := c.Tuning
+	c.mu.RUnlock()
+	return t
+}
+
+// ReloadTuning refreshes c.Tuning from DefaultTuningConfig() overlaid with any optional tuning.json
+// in Spice's working directory.
+func (c *Config) ReloadTuning() {
+	c.ReloadTuningFromDir(config.GetWorkingDir())
+}
+
+// ReloadTuningFromDir refreshes c.Tuning from DefaultTuningConfig() overlaid with any optional
+// <dir>/tuning.json file.
+func (c *Config) ReloadTuningFromDir(dir string) {
+	if c == nil {
+		return
+	}
+	loaded := LoadTuningConfig(dir)
+	c.mu.Lock()
+	c.Tuning = loaded
+	c.mu.Unlock()
+}
+
 // SetUnlockAspectRatio sets the unlock aspect ratio flag.
 func (c *Config) SetUnlockAspectRatio(enabled bool) {
 	c.mu.Lock()
@@ -1180,15 +1209,22 @@ func (c *Config) GetUnlockAspectRatio() bool {
 	return c.BoolWithFallback("UnlockAspectRatio", false)
 }
 
+// Save acquires c.mu and persists the current configuration to preferences.
+func (c *Config) Save() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.save()
+}
+
 // Save saves the current configuration to the user's config file
 func (c *Config) save() {
+	c.queryFilterEpoch.Add(1)
 	// Don't lock the mutex here because we're already holding it in all calling functions
 	// However, we MUST NOT block the calling functions (and Fyne's RLock polling) for the duration
 	// of a massive JSON marshal. So we build a serialization object while under the current lock,
 	// and then marshal that object.
 
 	clone := &Config{
-		Tuning:                 c.Tuning,
 		VirtualFramingFallback: c.VirtualFramingFallback,
 		VirtualFramingMode:     c.VirtualFramingMode,
 		VirtualFramingModeSet:  c.VirtualFramingModeSet,
@@ -1207,18 +1243,15 @@ func (c *Config) save() {
 
 	// Deep copy slices to avoid data races when marshaling in the background
 	if c.Queries != nil {
-		clone.Queries = make([]ImageQuery, len(c.Queries))
-		copy(clone.Queries, c.Queries)
+		clone.Queries = cloneImageQueries(c.Queries)
 	}
 
 	if c.ImageQueries != nil {
-		clone.ImageQueries = make([]ImageQuery, len(c.ImageQueries))
-		copy(clone.ImageQueries, c.ImageQueries)
+		clone.ImageQueries = cloneImageQueries(c.ImageQueries)
 	}
 
 	if c.PexelsQueries != nil {
-		clone.PexelsQueries = make([]ImageQuery, len(c.PexelsQueries))
-		copy(clone.PexelsQueries, c.PexelsQueries)
+		clone.PexelsQueries = cloneImageQueries(c.PexelsQueries)
 	}
 
 	// Deep copy MonitorPauseStates map
@@ -1226,6 +1259,14 @@ func (c *Config) save() {
 		clone.MonitorPauseStates = make(map[string]bool)
 		for k, v := range c.MonitorPauseStates {
 			clone.MonitorPauseStates[k] = v
+		}
+	}
+
+	// Deep copy KnownMonitors map
+	if len(c.KnownMonitors) > 0 {
+		clone.KnownMonitors = make(map[string]string, len(c.KnownMonitors))
+		for k, v := range c.KnownMonitors {
+			clone.KnownMonitors[k] = v
 		}
 	}
 
@@ -1276,52 +1317,38 @@ func (c *Config) SetMonitorPaused(devicePath string, paused bool) {
 	c.save()
 }
 
-// GetImageQueries returns a copy of the Wallhaven queries in a thread-safe manner.
-func (c *Config) GetImageQueries() []ImageQuery {
+func (c *Config) getQueriesByProvider(providerID string) []ImageQuery {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	var queries []ImageQuery
 	for _, q := range c.Queries {
-		if q.Provider == "Wallhaven" {
-			queries = append(queries, q)
+		if q.Provider == providerID {
+			queries = append(queries, cloneImageQuery(q))
 		}
 	}
 	return queries
+}
+
+// GetImageQueries returns a copy of the Wallhaven queries in a thread-safe manner.
+func (c *Config) GetImageQueries() []ImageQuery {
+	return c.getQueriesByProvider("Wallhaven")
 }
 
 // GetPexelsQueries returns a copy of the Pexels queries in a thread-safe manner.
 func (c *Config) GetPexelsQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "Pexels" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("Pexels")
 }
 
 // GetWikimediaQueries returns a copy of the Wikimedia queries in a thread-safe manner.
 func (c *Config) GetWikimediaQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "Wikimedia" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("Wikimedia")
 }
 
 // GetQueries returns a copy of all queries in a thread-safe manner.
 func (c *Config) GetQueries() []ImageQuery {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	queries := make([]ImageQuery, len(c.Queries))
-	copy(queries, c.Queries)
-	return queries
+	return cloneImageQueries(c.Queries)
 }
 
 // GetActiveQueries returns a copy of all active queries in a thread-safe manner.
@@ -1331,7 +1358,7 @@ func (c *Config) GetActiveQueries() []ImageQuery {
 	var active []ImageQuery
 	for _, q := range c.Queries {
 		if q.Active {
-			active = append(active, q)
+			active = append(active, cloneImageQuery(q))
 		}
 	}
 	return active
@@ -1359,15 +1386,7 @@ func (c *Config) DisableMetMuseumQuery(id string) error {
 
 // GetMetMuseumQueries returns a copy of the Met Museum queries.
 func (c *Config) GetMetMuseumQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "MetMuseum" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("MetMuseum")
 }
 
 // AddArtInstituteChicagoQuery adds a new AIC query.
@@ -1387,15 +1406,7 @@ func (c *Config) DisableArtInstituteChicagoQuery(id string) error {
 
 // GetArtInstituteChicagoQueries returns a copy of the AIC queries.
 func (c *Config) GetArtInstituteChicagoQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "ArtInstituteChicago" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("ArtInstituteChicago")
 }
 
 // AddStatensMuseumForKunstQuery adds a new SMK query.
@@ -1415,15 +1426,7 @@ func (c *Config) DisableStatensMuseumForKunstQuery(id string) error {
 
 // GetStatensMuseumForKunstQueries returns a copy of the SMK queries.
 func (c *Config) GetStatensMuseumForKunstQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "StatensMuseumForKunst" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("StatensMuseumForKunst")
 }
 
 // AddRijksmuseumQuery adds a new Rijksmuseum query.
@@ -1443,15 +1446,7 @@ func (c *Config) DisableRijksmuseumQuery(id string) error {
 
 // GetRijksmuseumQueries returns a copy of the Rijksmuseum queries.
 func (c *Config) GetRijksmuseumQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "Rijksmuseum" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("Rijksmuseum")
 }
 
 // AddClevelandMuseumQuery adds a new Cleveland Museum query.
@@ -1471,15 +1466,7 @@ func (c *Config) DisableClevelandMuseumQuery(id string) error {
 
 // GetClevelandMuseumQueries returns a copy of the Cleveland Museum queries.
 func (c *Config) GetClevelandMuseumQueries() []ImageQuery {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	var queries []ImageQuery
-	for _, q := range c.Queries {
-		if q.Provider == "ClevelandMuseum" {
-			queries = append(queries, q)
-		}
-	}
-	return queries
+	return c.getQueriesByProvider("ClevelandMuseum")
 }
 
 // SetWallhavenSyncEnabled sets whether Wallhaven sync is enabled.
@@ -1591,15 +1578,56 @@ func (c *Config) SetVirtualFramingMode(mode VirtualFramingMode) {
 	c.save()
 }
 
+func (c *Config) GetVirtualWallColor() VirtualWallMode {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.VirtualWallColor
+}
+
+func (c *Config) SetVirtualWallColor(mode VirtualWallMode) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.VirtualWallColor = mode
+	c.save()
+}
+
+func (c *Config) GetVirtualPaperMatting() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.VirtualPaperMatting
+}
+
+func (c *Config) SetVirtualPaperMatting(enabled bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.VirtualPaperMatting = enabled
+	c.save()
+}
+
+func (c *Config) GetVirtualFrameSize() float64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.VirtualFrameSize <= 0 {
+		return 0.85
+	}
+	return c.VirtualFrameSize
+}
+
+func (c *Config) SetVirtualFrameSize(size float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.VirtualFrameSize = size
+	c.save()
+}
+
 // BuildProcessingFlags constructs the canonical processing-mode flag map shared by
 // ProcessImageJob (downloader.go) and syncStoreWithConfig (wallpaper.go).
 func (c *Config) BuildProcessingFlags() map[string]bool {
 	mode := c.GetSmartFitMode()
 	framingMode := c.GetVirtualFramingMode()
-	frameSize := c.VirtualFrameSize
-	if frameSize <= 0 {
-		frameSize = 0.85
-	}
+	frameSize := c.GetVirtualFrameSize()
+	wallColor := c.GetVirtualWallColor()
+	matting := c.GetVirtualPaperMatting()
 
 	flags := map[string]bool{
 		"SmartFit":                               c.GetSmartFit(),
@@ -1608,14 +1636,32 @@ func (c *Config) BuildProcessingFlags() map[string]bool {
 		"FaceCrop":                               c.GetFaceCropEnabled(),
 		"FaceBoost":                              c.GetFaceBoostEnabled(),
 		"FrameFallback":                          framingMode != FramingOff,
+		"FrameMiter3D":                           framingMode != FramingOff,
 		"FrameBalanced":                          framingMode == FramingBalanced,
 		"FrameAggressive":                        framingMode == FramingAggressive,
-		"WallNeutral":                            c.VirtualWallColor == WallNeutral,
-		"Matting":                                c.VirtualPaperMatting,
+		"WallNeutral":                            wallColor == WallNeutral,
+		"Matting":                                matting,
 		fmt.Sprintf("FrameSize_%.2f", frameSize): true,
 	}
 
+	defTuning := DefaultTuningConfig()
 	c.mu.RLock()
+	t := c.Tuning
+	if t.effectiveMaxQualityCropLoss() != defTuning.MaxQualityCropLoss ||
+		t.effectiveFlexibilityAbsoluteMaxLoss() != defTuning.FlexibilityAbsoluteMaxLoss {
+		flags[fmt.Sprintf("TuningCrop_%.3f_%.3f",
+			t.effectiveMaxQualityCropLoss(),
+			t.effectiveFlexibilityAbsoluteMaxLoss())] = true
+	}
+	if t.effectiveBalancedFramingMinShapeFit() != defTuning.BalancedFramingMinShapeFit ||
+		t.effectiveAggressiveFramingMinShapeFit() != defTuning.AggressiveFramingMinShapeFit {
+		flags[fmt.Sprintf("TuningFrame_%.3f_%.3f",
+			t.effectiveBalancedFramingMinShapeFit(),
+			t.effectiveAggressiveFramingMinShapeFit())] = true
+	}
+	if t.effectiveFaceDetectConfidence() != defTuning.FaceDetectConfidence {
+		flags[fmt.Sprintf("TuningFace_%.1f", t.effectiveFaceDetectConfidence())] = true
+	}
 	for provID, enabled := range c.MuseumFraming {
 		if enabled {
 			flags["MuseumFraming:"+provID] = true
@@ -1839,4 +1885,311 @@ func (c *Config) SetGateGraceMinutes(mins int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.SetInt(GateGraceMinutesPrefKey, mins)
+}
+
+// -------------------------------------------------------------------------
+//  Per-Display Query & Collection Targeting (v2.9)
+// -------------------------------------------------------------------------
+
+func cloneImageQuery(q ImageQuery) ImageQuery {
+	if len(q.TargetMonitors) > 0 {
+		cp := make([]string, len(q.TargetMonitors))
+		copy(cp, q.TargetMonitors)
+		q.TargetMonitors = cp
+	} else {
+		q.TargetMonitors = nil
+	}
+	return q
+}
+
+func cloneImageQueries(src []ImageQuery) []ImageQuery {
+	out := make([]ImageQuery, len(src))
+	for i, q := range src {
+		out[i] = cloneImageQuery(q)
+	}
+	return out
+}
+
+// normalizeTargetMonitors trims, removes blanks, deduplicates, and sorts monitor keys.
+// An empty result returns nil (representing "All Displays").
+func normalizeTargetMonitors(monitors []string) []string {
+	if len(monitors) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(monitors))
+	var out []string
+	for _, raw := range monitors {
+		m := strings.TrimSpace(raw)
+		if m == "" || seen[m] {
+			continue
+		}
+		seen[m] = true
+		out = append(out, m)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
+}
+
+// GetQueryFilterEpoch returns the current query-filter generation counter.
+// MonitorControllers compare this lock-free atomic value to avoid unnecessary
+// shuffle deck reconciliations during steady-state wallpaper rotations.
+func (c *Config) GetQueryFilterEpoch() uint64 {
+	return c.queryFilterEpoch.Load()
+}
+
+// DisallowedQueriesForMonitor evaluates all configured queries under a single RLock
+// and returns whether any query has per-display scoping enabled, plus the set of
+// query IDs explicitly excluded from monitorKey. When scoped is false, disallowed is nil.
+func (c *Config) DisallowedQueriesForMonitor(monitorKey string) (bool, map[string]bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	monitorKey = strings.TrimSpace(monitorKey)
+	scoped := false
+	var disallowed map[string]bool
+	for _, q := range c.Queries {
+		if len(q.TargetMonitors) == 0 {
+			continue
+		}
+		scoped = true
+		allowed := false
+		if monitorKey != "" {
+			for _, t := range q.TargetMonitors {
+				if t == monitorKey {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed {
+			if disallowed == nil {
+				disallowed = make(map[string]bool, 4)
+			}
+			disallowed[q.ID] = true
+		}
+	}
+	return scoped, disallowed
+}
+
+// HasMonitorScopedQueries reports whether at least one configured query has
+// a non-empty TargetMonitors filter. Fast O(Q) check with zero allocations.
+func (c *Config) HasMonitorScopedQueries() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, q := range c.Queries {
+		if len(q.TargetMonitors) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// GetQueryTargetMonitors returns a defensive copy of the target monitor keys for queryID.
+// Nil or empty slice means "All Displays".
+func (c *Config) GetQueryTargetMonitors(queryID string) []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	idx, err := c.findQueryIndex(queryID)
+	if err != nil {
+		return nil
+	}
+	return cloneImageQuery(c.Queries[idx]).TargetMonitors
+}
+
+// SetQueryTargetMonitors updates and persists the target monitor keys for queryID.
+// Passing nil or an empty slice resets the query to "All Displays".
+func (c *Config) SetQueryTargetMonitors(queryID string, targetMonitors []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idx, err := c.findQueryIndex(queryID)
+	if err != nil {
+		return err
+	}
+	c.Queries[idx].TargetMonitors = normalizeTargetMonitors(targetMonitors)
+	c.save()
+	return nil
+}
+
+// SetOrCreateCuratedQueryActive enables or disables a curated museum entry by (providerID, urlKey),
+// creating it if needed while preserving any pre-configured TargetMonitors.
+func (c *Config) SetOrCreateCuratedQueryActive(description, urlKey, providerID string, active bool) (string, error) {
+	c.mu.Lock()
+	var fireEnabled, fireDisabled string
+	var resultID string
+
+	found := false
+	for i := range c.Queries {
+		if c.Queries[i].Provider == providerID && c.Queries[i].URL == urlKey {
+			found = true
+			resultID = c.Queries[i].ID
+			if c.Queries[i].Active != active {
+				c.Queries[i].Active = active
+				c.save()
+				if active {
+					fireEnabled = resultID
+				} else {
+					fireDisabled = resultID
+				}
+			}
+			break
+		}
+	}
+
+	if !found && active {
+		id := GenerateQueryID(providerID + ":" + urlKey)
+		newQ := ImageQuery{
+			ID:          id,
+			Description: description,
+			URL:         urlKey,
+			Active:      true,
+			Provider:    providerID,
+			Managed:     false,
+		}
+		c.Queries = append([]ImageQuery{newQ}, c.Queries...)
+		c.save()
+		resultID = id
+		fireEnabled = id
+	}
+
+	enabledCB := c.QueryEnabledCallback
+	disabledCB := c.QueryDisabledCallback
+	c.mu.Unlock()
+
+	if fireEnabled != "" && enabledCB != nil {
+		go enabledCB(fireEnabled)
+	}
+	if fireDisabled != "" && disabledCB != nil {
+		go disabledCB(fireDisabled)
+	}
+	return resultID, nil
+}
+
+// SetOrCreateCuratedQueryTargets updates TargetMonitors for a curated museum entry by (providerID, urlKey).
+// If the entry has not been enabled yet and targetMonitors is non-empty, it creates an inactive query
+// record so the display assignment is persisted without activating the collection.
+func (c *Config) SetOrCreateCuratedQueryTargets(description, urlKey, providerID string, targetMonitors []string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	normalized := normalizeTargetMonitors(targetMonitors)
+	for i := range c.Queries {
+		if c.Queries[i].Provider == providerID && c.Queries[i].URL == urlKey {
+			c.Queries[i].TargetMonitors = normalized
+			c.save()
+			return c.Queries[i].ID, nil
+		}
+	}
+
+	if len(normalized) == 0 {
+		return "", nil
+	}
+
+	id := GenerateQueryID(providerID + ":" + urlKey)
+	newQ := ImageQuery{
+		ID:             id,
+		Description:    description,
+		URL:            urlKey,
+		Active:         false,
+		Provider:       providerID,
+		Managed:        false,
+		TargetMonitors: normalized,
+	}
+	c.Queries = append([]ImageQuery{newQ}, c.Queries...)
+	c.save()
+	return id, nil
+}
+
+// IsQueryAllowedOnMonitor reports whether images from queryID are eligible to appear on monitorKey.
+// Empty queryID, unknown queryID, or empty TargetMonitors means allowed on all monitors ("All Displays").
+func (c *Config) IsQueryAllowedOnMonitor(queryID, monitorKey string) bool {
+	if queryID == "" {
+		return true
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	idx, err := c.findQueryIndex(queryID)
+	if err != nil {
+		return true
+	}
+	targets := c.Queries[idx].TargetMonitors
+	if len(targets) == 0 {
+		return true
+	}
+	monitorKey = strings.TrimSpace(monitorKey)
+	if monitorKey == "" {
+		return false
+	}
+	for _, t := range targets {
+		if t == monitorKey {
+			return true
+		}
+	}
+	return false
+}
+
+// RecordKnownMonitors caches user-friendly labels for detected monitors and migrates
+// any legacy name-keyed MonitorPauseStates to stable DevicePath keys when unambiguous.
+func (c *Config) RecordKnownMonitors(monitors []Monitor) {
+	if len(monitors) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.KnownMonitors == nil {
+		c.KnownMonitors = make(map[string]string)
+	}
+
+	nameCounts := make(map[string]int, len(monitors))
+	for _, m := range monitors {
+		if name := strings.TrimSpace(m.Name); name != "" {
+			nameCounts[name]++
+		}
+	}
+
+	dirty := false
+	for _, m := range monitors {
+		key := m.DeviceKey()
+		if key == "" {
+			continue
+		}
+		label := m.DisplayLabel()
+		if w, h := m.Rect.Dx(), m.Rect.Dy(); w > 0 && h > 0 {
+			label = fmt.Sprintf("%s (%dx%d)", label, w, h)
+		}
+		if c.KnownMonitors[key] != label {
+			c.KnownMonitors[key] = label
+			dirty = true
+		}
+
+		// Migrate legacy localizedName pause states (e.g. macOS pre-v2.9) when unambiguous
+		name := strings.TrimSpace(m.Name)
+		if name != "" && name != key && nameCounts[name] == 1 && c.MonitorPauseStates != nil {
+			if paused, exists := c.MonitorPauseStates[name]; exists {
+				if _, alreadyNew := c.MonitorPauseStates[key]; !alreadyNew {
+					c.MonitorPauseStates[key] = paused
+				}
+				delete(c.MonitorPauseStates, name)
+				dirty = true
+			}
+		}
+	}
+
+	if dirty {
+		c.save()
+	}
+}
+
+// GetKnownMonitors returns a defensive copy of cached monitor key -> label mappings.
+func (c *Config) GetKnownMonitors() map[string]string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make(map[string]string, len(c.KnownMonitors))
+	for k, v := range c.KnownMonitors {
+		out[k] = v
+	}
+	return out
 }

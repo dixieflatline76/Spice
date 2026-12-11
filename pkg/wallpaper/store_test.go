@@ -9,6 +9,7 @@ import (
 
 	"github.com/dixieflatline76/Spice/v2/pkg/provider"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStorePersistence(t *testing.T) {
@@ -2472,4 +2473,154 @@ func TestMarkSeen_IndexesAllMonitorDerivativePaths(t *testing.T) {
 	migStore.Close()
 	store.Close()
 	store2.Close()
+}
+
+func TestMarkSeen_AlreadySeenUsesRLockFastPath(t *testing.T) {
+	store := NewImageStore()
+	defer store.Close()
+
+	derivPath := "/fitted/3440x1440/already_seen.jpg"
+	require.True(t, store.Add(provider.Image{
+		ID:              "Wallhaven_seen1",
+		Provider:        "Wallhaven",
+		FilePath:        derivPath,
+		DerivativePaths: map[string]string{"3440x1440": derivPath},
+	}))
+
+	// First MarkSeen transitions Seen false -> true under write lock
+	store.MarkSeen(derivPath)
+	got, ok := store.GetByID("Wallhaven_seen1")
+	require.True(t, ok)
+	require.True(t, got.Seen)
+
+	// Hold an RLock on a reader goroutine to prove a repeat MarkSeen on an already-Seen
+	// path uses an RLock fast-path instead of blocking on an exclusive s.mu.Lock().
+	store.mu.RLock()
+	done := make(chan struct{})
+	go func() {
+		store.MarkSeen(derivPath)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		store.mu.RUnlock()
+	case <-time.After(250 * time.Millisecond):
+		store.mu.RUnlock()
+		<-done
+		t.Fatal("MarkSeen on an already-Seen image acquired exclusive s.mu.Lock() instead of returning via RLock fast-path")
+	}
+}
+
+func TestStoreSync_ScopedFramingFlagsPreserveProbedUnframedFullBleedDerivatives(t *testing.T) {
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	cfg.SetSmartFitMode(SmartFitNormal)
+	cfg.SetVirtualFramingMode(FramingBalanced)
+	cfg.VirtualWallColor = WallAlgorithmic
+	cfg.VirtualPaperMatting = true
+	cfg.VirtualFrameSize = 0.80
+
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+	store.SetFileManager(fm, filepath.Join(tmpDir, "cache.json"))
+	defer store.Close()
+
+	// Wire realistic compatibility check:
+	// - 3840x2160 fits 3440x1440 full-bleed, fails 1600x2560 (2160 < 2560 never-upscale)
+	// - 3811x3049 (5:4) fits 3440x1440 only when VirtualFraming != Off, fails 1600x2560 in Balanced
+	store.SetDerivativeCompatibleFunc(func(img provider.Image, resW, resH int) bool {
+		if img.Width < resW || img.Height < resH {
+			return false
+		}
+		if img.ID == "Wallhaven_4K" {
+			return resW == 3440 && resH == 1440
+		}
+		if img.ID == "MetMuseum_Framed" {
+			if resW == 3440 && resH == 1440 {
+				return cfg.GetVirtualFramingMode() != FramingOff
+			}
+			if resW == 1600 && resH == 2560 {
+				return cfg.GetVirtualFramingMode() == FramingAggressive
+			}
+		}
+		return true
+	})
+
+	fullBleedPath := filepath.Join(tmpDir, "fitted", "3440x1440", "Wallhaven_4K.jpg")
+	framedPath := filepath.Join(tmpDir, "fitted", "3440x1440", "MetMuseum_Framed.jpg")
+	require.NoError(t, os.MkdirAll(filepath.Dir(fullBleedPath), 0755))
+	require.NoError(t, os.WriteFile(fullBleedPath, []byte("full-bleed-4k"), 0644))
+	require.NoError(t, os.WriteFile(framedPath, []byte("framed-3d"), 0644))
+
+	baseFlags := cfg.BuildProcessingFlags()
+	whFlags := make(map[string]bool, len(baseFlags)+1)
+	for k, v := range baseFlags {
+		if !isOtherProviderMuseumFlag(k, "Wallhaven") {
+			whFlags[k] = v
+		}
+	}
+	whFlags["incompatible:1600x2560"] = true
+
+	metFlags := make(map[string]bool, len(baseFlags)+2)
+	for k, v := range baseFlags {
+		if !isOtherProviderMuseumFlag(k, "MetMuseum") {
+			metFlags[k] = v
+		}
+	}
+	metFlags["VirtualFramed:3440x1440"] = true
+	metFlags["incompatible:1600x2560"] = true
+
+	createMasterFile(t, fm, "Wallhaven_4K")
+	createMasterFile(t, fm, "MetMuseum_Framed")
+	require.True(t, store.Add(provider.Image{
+		ID:              "Wallhaven_4K",
+		Provider:        "Wallhaven",
+		SourceQueryID:   "q1",
+		Width:           3840,
+		Height:          2160,
+		FilePath:        fullBleedPath,
+		ProcessingFlags: whFlags,
+		DerivativePaths: map[string]string{"3440x1440": fullBleedPath},
+	}))
+	require.True(t, store.Add(provider.Image{
+		ID:              "MetMuseum_Framed",
+		Provider:        "MetMuseum",
+		SourceQueryID:   "q1",
+		Width:           3811,
+		Height:          3049,
+		FilePath:        framedPath,
+		ProcessingFlags: metFlags,
+		DerivativePaths: map[string]string{"3440x1440": framedPath},
+	}))
+
+	// 1. Change Frame Appearance (WallAlgorithmic -> WallNeutral and Matting true -> false):
+	//    - MetMuseum_Framed MUST be invalidated so its gallery wall re-renders
+	//    - Wallhaven_4K MUST NOT be invalidated (full-bleed crop pixels are identical, even with incompatible:1600x2560!)
+	cfg.VirtualWallColor = WallNeutral
+	cfg.VirtualPaperMatting = false
+	store.Sync(100, cfg.BuildProcessingFlags(), map[string]bool{"q1": true})
+	require.True(t, store.WaitTimeout(5*time.Second))
+
+	gotWH, ok := store.GetByID("Wallhaven_4K")
+	require.True(t, ok)
+	assert.Equal(t, fullBleedPath, gotWH.DerivativePaths["3440x1440"], "Probed unframed full-bleed crop must NOT be wiped when frame wall color changes")
+	assert.FileExists(t, fullBleedPath)
+	assert.True(t, gotWH.ProcessingFlags["WallNeutral"], "Synced framing flags must be updated in-place on preserved full-bleed records")
+
+	gotMet, ok := store.GetByID("MetMuseum_Framed")
+	require.True(t, ok)
+	assert.Empty(t, gotMet.DerivativePaths, "VirtualFramed artwork must be invalidated when wall color changes")
+
+	// 2. Change actual SmartFit crop mode (Quality -> Flexibility):
+	//    - Now Wallhaven_4K MUST be invalidated because crop/face flags changed!
+	cfg.SetSmartFitMode(SmartFitAggressive)
+	store.Sync(100, cfg.BuildProcessingFlags(), map[string]bool{"q1": true})
+	require.True(t, store.WaitTimeout(5*time.Second))
+
+	gotWHAfterCropChange, ok := store.GetByID("Wallhaven_4K")
+	require.True(t, ok)
+	assert.Empty(t, gotWHAfterCropChange.DerivativePaths, "Changing SmartFit crop mode must still invalidate full-bleed crops")
 }

@@ -267,6 +267,9 @@ type wikimediaResponse struct {
 }
 
 func (p *Provider) WithResolution(query string, width, height int) string {
+	if strings.Contains(query, "filew:") || strings.Contains(query, "fileh:") {
+		return query
+	}
 	constraint := fmt.Sprintf(" filew:>%d fileh:>%d", width, height)
 	if strings.HasPrefix(query, "search:") {
 		return query + constraint
@@ -579,11 +582,12 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 							for _, q := range queries {
 								if q.Provider == p.ID() {
 									abstracts = append(abstracts, schema.Query{
-										ID:          q.ID,
-										URL:         q.URL,
-										Description: q.Description,
-										Active:      q.Active,
-										Managed:     q.Managed,
+										ID:             q.ID,
+										URL:            q.URL,
+										Description:    q.Description,
+										Active:         q.Active,
+										Managed:        q.Managed,
+										TargetMonitors: q.TargetMonitors,
 									})
 								}
 							}

@@ -196,9 +196,10 @@ type OAuthPickerItem struct {
 	Help  string
 
 	// Pure Domain Core Logic
-	CheckAuthStatus func() (isAuth bool, isExpired bool)
-	OnAuthorize     func() error
-	OnDisconnect    func() error
+	CheckAuthStatus    func() (isAuth bool, isExpired bool)
+	OnAuthorize        func() error
+	OnAuthorizeContext func(ctx context.Context) error
+	OnDisconnect       func() error
 
 	// Async Polling & Download (Takes a pure string callback for UI stream updates)
 	OnLaunchPicker func(ctx context.Context, updateStatus func(string)) (itemCount int, guid string, err error)
@@ -243,13 +244,36 @@ type AppPickerItem struct {
 
 func (AppPickerItem) isItemSchema() {}
 
+// DisplayOption represents a selectable physical monitor (connected or previously known)
+// for per-query display targeting.
+type DisplayOption struct {
+	ID        string // Stable monitor key (Monitor.DeviceKey())
+	Label     string // Compact badge label, e.g. "Display 1"
+	Detail    string // Detailed modal checkbox label, e.g. "Display 1 (U34G2G1) (3440x1440, Primary)"
+	Connected bool   // True if currently plugged in; false if remembered from KnownMonitors
+}
+
+// DisplayTargetItem represents a compact button + modal dialog for assigning
+// a source/collection to All Displays or specific monitors, staged via Apply Changes.
+type DisplayTargetItem struct {
+	Name         string
+	SourceTitle  string
+	InitialValue []string
+	GetDisplays  func() []DisplayOption
+	ApplyFunc    func([]string)
+	NeedsRefresh bool
+}
+
+func (DisplayTargetItem) isItemSchema() {}
+
 // Query represents a generic abstract query data record to break dependency chains.
 type Query struct {
-	ID          string
-	URL         string
-	Description string
-	Active      bool
-	Managed     bool // Whether this query is managed by sync (cannot be deleted)
+	ID             string
+	URL            string
+	Description    string
+	Active         bool
+	Managed        bool     // Whether this query is managed by sync (cannot be deleted)
+	TargetMonitors []string // Nil/empty = All Displays
 }
 
 // QueryListItem represents the abstraction for the list of queries/collections.
@@ -259,6 +283,9 @@ type QueryListItem struct {
 	EnableQuery          func(id string) error
 	DisableQuery         func(id string) error
 	RemoveQuery          func(id string) error
+	GetDisplays          func() []DisplayOption
+	GetTargetMonitors    func(id string) []string
+	SetTargetMonitors    func(id string, targets []string) error
 	GetDisplayText       func(Query) string // Optional: converts a query to its display label
 	GetDisplayURL        func(Query) *url.URL
 	DeleteLabel          string // Text for the action button. Default is "Delete".

@@ -693,11 +693,12 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 							res := make([]schema.Query, len(queries))
 							for i, q := range queries {
 								res[i] = schema.Query{
-									ID:          q.ID,
-									URL:         q.URL,
-									Description: q.Description,
-									Active:      q.Active,
-									Managed:     q.Managed,
+									ID:             q.ID,
+									URL:            q.URL,
+									Description:    q.Description,
+									Active:         q.Active,
+									Managed:        q.Managed,
+									TargetMonitors: q.TargetMonitors,
 								}
 							}
 							return res

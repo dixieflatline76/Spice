@@ -3,6 +3,7 @@ package wallpaper
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ type ImageStore struct {
 	mu       sync.RWMutex
 	images   []provider.Image
 	idSet    map[string]bool
+	idIndex  map[string]int // imageID -> index in s.images for O(1) GetByID and query filtering
 	pathSet  map[string]int // filePath -> index for O(1) MarkSeen
 	avoidSet map[string]bool
 
@@ -43,12 +45,17 @@ type ImageStore struct {
 
 	// QueryActiveFunc checks if a given source query ID is still active in the configuration.
 	QueryActiveFunc func(string) bool
+
+	// DerivativeCompatibleFunc optionally validates whether a cached "WxH" derivative remains
+	// geometrically compatible with the active engine configuration during Store.Sync.
+	DerivativeCompatibleFunc func(img provider.Image, resW, resH int) bool
 }
 
 func NewImageStore() *ImageStore {
 	store := &ImageStore{
 		images:            make([]provider.Image, 0),
 		idSet:             make(map[string]bool),
+		idIndex:           make(map[string]int),
 		pathSet:           make(map[string]int),
 		avoidSet:          make(map[string]bool),
 		asyncSave:         true,
@@ -70,6 +77,14 @@ func (s *ImageStore) SetQueryActiveFunc(fn func(string) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.QueryActiveFunc = fn
+}
+
+// SetDerivativeCompatibleFunc registers an optional validator used during Store.Sync to self-heal
+// stale per-resolution derivatives that no longer satisfy active fit/framing compatibility rules.
+func (s *ImageStore) SetDerivativeCompatibleFunc(fn func(img provider.Image, resW, resH int) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.DerivativeCompatibleFunc = fn
 }
 
 // SetOS sets the OS interface for filesystem operations.
@@ -133,6 +148,22 @@ func cloneImages(src []provider.Image) []provider.Image {
 	return dst
 }
 
+func (s *ImageStore) lookupIndexLocked(id string) int {
+	if idx, ok := s.idIndex[id]; ok && idx >= 0 && idx < len(s.images) && s.images[idx].ID == id {
+		return idx
+	}
+	for i, existing := range s.images {
+		if existing.ID == id {
+			if s.idIndex == nil {
+				s.idIndex = make(map[string]int, len(s.images))
+			}
+			s.idIndex[id] = i
+			return i
+		}
+	}
+	return -1
+}
+
 // replace performs a full struct replacement for an existing image.
 // This is unexported because full replacement is dangerous — callers who only
 // need to change one field should use SetFavorited, SetTuningOptions, or ClearDerivatives.
@@ -143,41 +174,54 @@ func (s *ImageStore) replace(img provider.Image) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for i, existing := range s.images {
-		if existing.ID == img.ID {
-			// Diagnostic: Log when DerivativePaths are being cleared.
-			// This is legitimate when files are missing (applyImage stale detection),
-			// but suspicious if it happens during pipeline processing.
-			if len(img.DerivativePaths) == 0 && len(existing.DerivativePaths) > 0 {
-				log.Debugf("[Store] WARNING: replace() clearing DerivativePaths for %s (had %d paths)", img.ID, len(existing.DerivativePaths))
+	i := s.lookupIndexLocked(img.ID)
+	if i < 0 {
+		return false
+	}
+	existing := s.images[i]
+	// Diagnostic: Log when DerivativePaths are being cleared.
+	// This is legitimate when files are missing (applyImage stale detection),
+	// but suspicious if it happens during pipeline processing.
+	if len(img.DerivativePaths) == 0 && len(existing.DerivativePaths) > 0 {
+		log.Debugf("[Store] WARNING: replace() clearing DerivativePaths for %s (had %d paths)", img.ID, len(existing.DerivativePaths))
+	}
+	// Preserve user-set Tuning - the store is authoritative for user metadata.
+	// The pipeline never writes Tuning, so existing store values always win.
+	// The else branch ensures that if the user removed all tuning
+	// while the pipeline was in-flight, stale tuning from MergeExistingMetadata
+	// are not resurrected.
+	if len(existing.Tuning) > 0 {
+		img.Tuning = make(map[string]provider.TuningOptions, len(existing.Tuning))
+		for k, v := range existing.Tuning {
+			img.Tuning[k] = v
+		}
+	} else {
+		img.Tuning = nil
+	}
+	// Preserve VirtualFramed:<WxH> metadata when an overlapping pipeline job reused an
+	// already-rendered derivative file on disk without re-running generateMissingDerivatives.
+	for resKey, newPath := range img.DerivativePaths {
+		if resKey == "primary" || resKey == "thumbnail" || newPath == "" {
+			continue
+		}
+		if existing.DerivativePaths[resKey] == newPath && existing.ProcessingFlags["VirtualFramed:"+resKey] {
+			if img.ProcessingFlags == nil {
+				img.ProcessingFlags = make(map[string]bool)
 			}
-			// Preserve user-set Tuning - the store is authoritative for user metadata.
-			// The pipeline never writes Tuning, so existing store values always win.
-			// The else branch ensures that if the user removed all tuning
-			// while the pipeline was in-flight, stale tuning from MergeExistingMetadata
-			// are not resurrected.
-			if len(existing.Tuning) > 0 {
-				img.Tuning = make(map[string]provider.TuningOptions, len(existing.Tuning))
-				for k, v := range existing.Tuning {
-					img.Tuning[k] = v
-				}
-			} else {
-				img.Tuning = nil
-			}
-			// Incremental path & bucket update: remove old entries, add new ones
-			s.unindexImagePathsLocked(existing)
-			s.removeFromBucketsLocked(existing.ID, existing.DerivativePaths)
-			s.images[i] = img
-			s.indexImagePathsLocked(i, img)
-			s.addToBucketsLocked(img.ID, img.DerivativePaths)
-			s.scheduleSaveLocked()
-			if len(img.DerivativePaths) > 0 || len(existing.DerivativePaths) > 0 {
-				s.notifyUpdateLocked()
-			}
-			return true
+			img.ProcessingFlags["VirtualFramed:"+resKey] = true
 		}
 	}
-	return false
+	// Incremental path & bucket update: remove old entries, add new ones
+	s.unindexImagePathsLocked(existing)
+	s.removeFromBucketsLocked(existing.ID, existing.DerivativePaths)
+	s.images[i] = img
+	s.indexImagePathsLocked(i, img)
+	s.addToBucketsLocked(img.ID, img.DerivativePaths)
+	s.scheduleSaveLocked()
+	if len(img.DerivativePaths) > 0 || len(existing.DerivativePaths) > 0 {
+		s.notifyUpdateLocked()
+	}
+	return true
 }
 
 // SetFavorited updates only the IsFavorited flag for an image.
@@ -322,7 +366,6 @@ func (s *ImageStore) scheduleSaveLocked() {
 
 // Add adds a new image to the store. Returns true if added, false if it was already present or blocked.
 func (s *ImageStore) Add(img provider.Image) bool {
-	img = cloneImage(img)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -335,68 +378,70 @@ func (s *ImageStore) Add(img provider.Image) bool {
 		// async (queues a job), but RequestFetch fires immediately after — the
 		// fetch can race with the metadata.json write, arriving with empty fields.
 		if img.SourceQueryID == FavoritesQueryID {
-			for i, existing := range s.images {
-				if existing.ID == img.ID {
-					// Provider-authoritative fields: always update
-					s.images[i].Provider = img.Provider
-					s.images[i].SourceQueryID = img.SourceQueryID
-					s.images[i].IsFavorited = true
+			img = cloneImage(img)
+			if i := s.lookupIndexLocked(img.ID); i >= 0 {
+				existing := s.images[i]
+				// Provider-authoritative fields: always update
+				s.images[i].Provider = img.Provider
+				s.images[i].SourceQueryID = img.SourceQueryID
+				s.images[i].IsFavorited = true
 
-					// Download URL: always update (Favorites provider serves via local API)
-					if img.Path != "" {
-						s.images[i].Path = img.Path
-					}
-
-					// Non-empty-wins: preserve existing if incoming is empty (race protection)
-					if img.Attribution != "" {
-						s.images[i].Attribution = img.Attribution
-					}
-					if img.ViewURL != "" {
-						s.images[i].ViewURL = img.ViewURL
-					}
-
-					// Seen: preserve if already seen
-					if existing.Seen && !img.Seen {
-						s.images[i].Seen = true
-					}
-
-					s.unindexImagePathsLocked(existing)
-					if img.FilePath != "" {
-						s.images[i].FilePath = img.FilePath
-					}
-
-					// Non-empty-wins for pipeline-generated fields so healed Favorites entries
-					// persist regenerated DerivativePaths/ProcessingFlags while raw provider
-					// upserts (which omit these fields) still preserve existing store metadata.
-					if img.Width > 0 && img.Height > 0 {
-						s.images[i].Width = img.Width
-						s.images[i].Height = img.Height
-					}
-					if len(img.ProcessingFlags) > 0 {
-						s.images[i].ProcessingFlags = img.ProcessingFlags
-					}
-					if len(img.Tuning) > 0 {
-						s.images[i].Tuning = img.Tuning
-					}
-					derivativesUpdated := false
-					if len(img.DerivativePaths) > 0 {
-						s.removeFromBucketsLocked(img.ID, existing.DerivativePaths)
-						s.images[i].DerivativePaths = img.DerivativePaths
-						s.addToBucketsLocked(img.ID, img.DerivativePaths)
-						derivativesUpdated = true
-					}
-					s.indexImagePathsLocked(i, s.images[i])
-
-					s.scheduleSaveLocked()
-					if derivativesUpdated {
-						s.notifyUpdateLocked()
-					}
-					return true
+				// Download URL: always update (Favorites provider serves via local API)
+				if img.Path != "" {
+					s.images[i].Path = img.Path
 				}
+
+				// Non-empty-wins: preserve existing if incoming is empty (race protection)
+				if img.Attribution != "" {
+					s.images[i].Attribution = img.Attribution
+				}
+				if img.ViewURL != "" {
+					s.images[i].ViewURL = img.ViewURL
+				}
+
+				// Seen: preserve if already seen
+				if existing.Seen && !img.Seen {
+					s.images[i].Seen = true
+				}
+
+				s.unindexImagePathsLocked(existing)
+				if img.FilePath != "" {
+					s.images[i].FilePath = img.FilePath
+				}
+
+				// Non-empty-wins for pipeline-generated fields so healed Favorites entries
+				// persist regenerated DerivativePaths/ProcessingFlags while raw provider
+				// upserts (which omit these fields) still preserve existing store metadata.
+				if img.Width > 0 && img.Height > 0 {
+					s.images[i].Width = img.Width
+					s.images[i].Height = img.Height
+				}
+				if len(img.ProcessingFlags) > 0 {
+					s.images[i].ProcessingFlags = img.ProcessingFlags
+				}
+				if len(img.Tuning) > 0 {
+					s.images[i].Tuning = img.Tuning
+				}
+				derivativesUpdated := false
+				if len(img.DerivativePaths) > 0 {
+					s.removeFromBucketsLocked(img.ID, existing.DerivativePaths)
+					s.images[i].DerivativePaths = img.DerivativePaths
+					s.addToBucketsLocked(img.ID, img.DerivativePaths)
+					derivativesUpdated = true
+				}
+				s.indexImagePathsLocked(i, s.images[i])
+
+				s.scheduleSaveLocked()
+				if derivativesUpdated {
+					s.notifyUpdateLocked()
+				}
+				return true
 			}
 		}
 		return false
 	}
+
+	img = cloneImage(img)
 
 	// Active Query Check: Reject images from queries disabled mid-download
 	if s.QueryActiveFunc != nil && img.SourceQueryID != "" {
@@ -443,6 +488,9 @@ func (s *ImageStore) GetByID(id string) (provider.Image, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	if idx, ok := s.idIndex[id]; ok && idx >= 0 && idx < len(s.images) && s.images[idx].ID == id {
+		return cloneImage(s.images[idx]), true
+	}
 	for _, img := range s.images {
 		if img.ID == id {
 			return cloneImage(img), true
@@ -471,6 +519,20 @@ func (s *ImageStore) Count() int {
 	return len(s.images)
 }
 
+// hasDisplayableDerivative returns true if img has at least one local wallpaper file path
+// (ignoring remote catalog "thumbnail" entries pre-populated by providers like MetMuseum).
+func hasDisplayableDerivative(img provider.Image) bool {
+	if img.FilePath != "" {
+		return true
+	}
+	for k, v := range img.DerivativePaths {
+		if k != "thumbnail" && v != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // UsableCount returns the number of cached images that have at least one displayable file path
 // (excluding 0-file incompatible:* tombstones and unhealed placeholders).
 func (s *ImageStore) UsableCount() int {
@@ -478,7 +540,7 @@ func (s *ImageStore) UsableCount() int {
 	defer s.mu.RUnlock()
 	count := 0
 	for _, img := range s.images {
-		if len(img.DerivativePaths) > 0 || img.FilePath != "" {
+		if hasDisplayableDerivative(img) {
 			count++
 		}
 	}
@@ -486,6 +548,12 @@ func (s *ImageStore) UsableCount() int {
 }
 
 func (s *ImageStore) indexImagePathsLocked(idx int, img provider.Image) {
+	if s.idIndex == nil {
+		s.idIndex = make(map[string]int)
+	}
+	if img.ID != "" {
+		s.idIndex[img.ID] = idx
+	}
 	if img.FilePath != "" {
 		s.pathSet[img.FilePath] = idx
 	}
@@ -523,6 +591,16 @@ func (s *ImageStore) MarkSeen(filePath string) {
 	if filePath == "" {
 		return
 	}
+
+	// Fast-path under shared RLock: steady-state deck cycles through already-seen wallpapers,
+	// avoiding exclusive write-lock contention against background healing workers.
+	s.mu.RLock()
+	if idx, exists := s.pathSet[filePath]; exists && idx >= 0 && idx < len(s.images) && s.images[idx].Seen {
+		s.mu.RUnlock()
+		return
+	}
+	s.mu.RUnlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -575,6 +653,7 @@ func (s *ImageStore) Remove(id string) (provider.Image, bool) {
 	// Remove from slice
 	s.images = append(s.images[:idx], s.images[idx+1:]...)
 	delete(s.idSet, id)
+	delete(s.idIndex, id)
 	s.unindexImagePathsLocked(img)
 
 	// Rebuild pathSet indices for remaining (O(N) but Remove is rare)
@@ -606,6 +685,7 @@ func (s *ImageStore) Clear() {
 	defer s.mu.Unlock()
 	s.images = make([]provider.Image, 0)
 	s.idSet = make(map[string]bool)
+	s.idIndex = make(map[string]int)
 	s.pathSet = make(map[string]int)
 	s.resolutionBuckets = make(map[string][]string)
 	s.seenCount = 0
@@ -667,7 +747,8 @@ func (s *ImageStore) RemoveByQueryID(queryID string) {
 	s.images = remaining
 	s.seenCount = newSeenCount
 
-	// Re-index pathSet
+	// Re-index pathSet and idIndex
+	s.idIndex = make(map[string]int, len(s.images))
 	s.pathSet = make(map[string]int)
 	for i, img := range s.images {
 		s.indexImagePathsLocked(i, img)
@@ -722,8 +803,11 @@ func (s *ImageStore) LoadCache() error {
 		return decodeErr
 	}
 
-	// Namespacing Migration: Upgrade legacy IDs to namespaced format
+	// Namespacing Migration: Upgrade legacy IDs to namespaced format & collapse any colliding records
 	migrationOccurred := s.migrateLegacyIDsLocked()
+	if s.deduplicateImagesByIDLocked() {
+		migrationOccurred = true
+	}
 
 	if migrationOccurred {
 		log.Printf("Migration: Namespacing upgrade complete. Saving updated cache.")
@@ -788,6 +872,50 @@ func (s *ImageStore) GetIDsForResolution(resolution string) []string {
 	return res
 }
 
+// FilterIDsExcludingQueries returns the subset of ids whose SourceQueryID is not in disallowed,
+// performing O(1) index lookups under a single read lock with zero full-store map allocations.
+func (s *ImageStore) FilterIDsExcludingQueries(ids []string, disallowed map[string]bool) []string {
+	if len(ids) == 0 || len(disallowed) == 0 {
+		return ids
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if idx, ok := s.idIndex[id]; ok && idx >= 0 && idx < len(s.images) && s.images[idx].ID == id {
+			if disallowed[s.images[idx].SourceQueryID] {
+				continue
+			}
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+// FilterIDsByQuery filters candidate image IDs using their SourceQueryID under a single
+// read lock without cloning full image maps, releasing store.mu before invoking allow.
+func (s *ImageStore) FilterIDsByQuery(ids []string, allow func(queryID string) bool) []string {
+	if len(ids) == 0 || allow == nil {
+		return ids
+	}
+	s.mu.RLock()
+	queryByID := make(map[string]string, len(s.images))
+	for _, img := range s.images {
+		queryByID[img.ID] = img.SourceQueryID
+	}
+	s.mu.RUnlock()
+
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		qid, exists := queryByID[id]
+		if !exists || allow(qid) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // GetBucketSize returns the number of images available for a specific resolution.
 func (s *ImageStore) GetBucketSize(resolution string) int {
 	s.mu.RLock()
@@ -799,9 +927,10 @@ func (s *ImageStore) GetBucketSize(resolution string) int {
 type ImageSyncAction int
 
 const (
-	ImageActionKeep       ImageSyncAction = iota
-	ImageActionDelete                     // Prune: Delete everything (Master + Derivatives)
-	ImageActionInvalidate                 // Refresh: Delete only derivatives (Keep Master)
+	ImageActionKeep        ImageSyncAction = iota
+	ImageActionDelete                      // Prune: Delete everything (Master + Derivatives)
+	ImageActionInvalidate                  // Refresh: Delete only derivatives (Keep Master)
+	ImageActionUpdateFlags                 // Fast-sync: Preserve unaffected derivatives, update framing flags in-place
 )
 
 func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs map[string]bool) {
@@ -836,6 +965,24 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 	for _, img := range s.images {
 		action, exists := badIDs[img.ID]
 		if !exists || action == ImageActionKeep {
+			finalImages = append(finalImages, img)
+			continue
+		}
+
+		if action == ImageActionUpdateFlags {
+			updatedFlags := make(map[string]bool, len(targetFlags)+4)
+			for k, v := range img.ProcessingFlags {
+				if isProcessingMetadataFlag(k) && v {
+					updatedFlags[k] = true
+				}
+			}
+			for k, v := range targetFlags {
+				if isOtherProviderMuseumFlag(k, img.Provider) {
+					continue
+				}
+				updatedFlags[k] = v
+			}
+			img.ProcessingFlags = updatedFlags
 			finalImages = append(finalImages, img)
 			continue
 		}
@@ -922,7 +1069,7 @@ func isProtectedImage(img provider.Image) bool {
 }
 
 func (s *ImageStore) isIncompatibleTombstone(img provider.Image) bool {
-	return len(img.DerivativePaths) == 0 && img.FilePath == "" && s.hasIncompatibleFlags(img)
+	return !hasDisplayableDerivative(img) && s.hasIncompatibleFlags(img)
 }
 
 // determineSyncAction decides what to do with an image during sync.
@@ -946,22 +1093,107 @@ func (s *ImageStore) determineSyncAction(img provider.Image, activeQueryIDs map[
 
 	// Master File Check
 	if !s.masterFileExists(img.ID) {
-		// If it's a known incompatible image, keep it in the DB (as a zombie)
-		// so we don't forget its processing flags and redownload it over and over!
-		if s.hasIncompatibleFlags(img) {
+		// Keep 0-file incompatible:* tombstones ONLY while their stamped processing-mode flags
+		// match the active configuration AND none of the rejected resolutions have become compatible
+		// under updated geometric rules (e.g. after loosening compiled crop-loss defaults on upgrade).
+		if s.hasIncompatibleFlags(img) &&
+			(len(targetFlags) == 0 || s.flagsMatch(img, targetFlags)) &&
+			!s.hasNowCompatibleRejectionTag(img) {
 			return ImageActionKeep
 		}
 		return ImageActionDelete
 	}
 
+	// Never-Upscale Self-Healing Check: evict stale derivatives whose target resolution
+	// exceeds the recorded master dimensions when SmartFit is active.
+	if img.ProcessingFlags["SmartFit"] && hasUpscaledDerivative(img) {
+		log.Debugf("[Sync] Invalidating stale upscaled derivative(s) for %s (%dx%d).", img.ID, img.Width, img.Height)
+		return ImageActionInvalidate
+	}
+
+	// Geometric Compatibility Self-Healing Check: evict stale derivatives that no longer satisfy
+	// active SmartFit / VirtualFraming shapeFit rules, or clear stale incompatible:* tags on cached
+	// masters when a previously rejected display is now eligible.
+	if s.hasIncompatibleDerivative(img) || s.hasNowCompatibleRejectionTag(img) {
+		log.Debugf("[Sync] Invalidating stale geometrically incompatible derivative(s)/tag(s) for %s (%dx%d).", img.ID, img.Width, img.Height)
+		return ImageActionInvalidate
+	}
+
 	// Flag Mismatch Check
 	if len(targetFlags) > 0 {
 		if !s.flagsMatch(img, targetFlags) {
+			if s.canSyncFramingFlagsInPlace(img, targetFlags) {
+				return ImageActionUpdateFlags
+			}
 			return ImageActionInvalidate
 		}
 	}
 
 	return ImageActionKeep
+}
+
+func (s *ImageStore) hasNowCompatibleRejectionTag(img provider.Image) bool {
+	if s.DerivativeCompatibleFunc == nil || img.Width <= 0 || img.Height <= 0 || len(img.ProcessingFlags) == 0 {
+		return false
+	}
+	for k, v := range img.ProcessingFlags {
+		if !v || !strings.HasPrefix(k, "incompatible:") {
+			continue
+		}
+		resKey := strings.TrimPrefix(k, "incompatible:")
+		wStr, hStr, ok := strings.Cut(resKey, "x")
+		if !ok {
+			continue
+		}
+		resW, errW := strconv.Atoi(wStr)
+		resH, errH := strconv.Atoi(hStr)
+		if errW == nil && errH == nil && resW > 0 && resH > 0 {
+			if s.DerivativeCompatibleFunc(img, resW, resH) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *ImageStore) hasIncompatibleDerivative(img provider.Image) bool {
+	if s.DerivativeCompatibleFunc == nil || img.Width <= 0 || img.Height <= 0 || len(img.DerivativePaths) == 0 {
+		return false
+	}
+	for resKey := range img.DerivativePaths {
+		wStr, hStr, ok := strings.Cut(resKey, "x")
+		if !ok {
+			continue
+		}
+		resW, errW := strconv.Atoi(wStr)
+		resH, errH := strconv.Atoi(hStr)
+		if errW == nil && errH == nil && resW > 0 && resH > 0 {
+			if !s.DerivativeCompatibleFunc(img, resW, resH) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasUpscaledDerivative(img provider.Image) bool {
+	if img.Width <= 0 || img.Height <= 0 || len(img.DerivativePaths) == 0 {
+		return false
+	}
+	for resKey := range img.DerivativePaths {
+		wStr, hStr, ok := strings.Cut(resKey, "x")
+		if !ok {
+			continue
+		}
+		resW, errW := strconv.Atoi(wStr)
+		resH, errH := strconv.Atoi(hStr)
+		if errW == nil && errH == nil && resW > 0 && resH > 0 {
+			if img.Width < resW || img.Height < resH {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *ImageStore) hasIncompatibleFlags(img provider.Image) bool {
@@ -1011,6 +1243,84 @@ func isOtherProviderMuseumFlag(key, imgProvider string) bool {
 	return strings.HasPrefix(key, "MuseumFraming:") && key != "MuseumFraming:"+imgProvider
 }
 
+func isFrameAppearanceFlag(key string) bool {
+	return key == "WallNeutral" ||
+		key == "Matting" ||
+		key == "PaperMatting" ||
+		key == "FrameMiter3D" ||
+		strings.HasPrefix(key, "FrameSize_")
+}
+
+func isFrameEligibilityFlag(key string) bool {
+	return key == "FrameFallback" ||
+		key == "FrameBalanced" ||
+		key == "FrameAggressive" ||
+		strings.HasPrefix(key, "TuningFrame_") ||
+		strings.HasPrefix(key, "MuseumFraming:")
+}
+
+func hasVirtualFramedDerivative(img provider.Image) bool {
+	for k, v := range img.ProcessingFlags {
+		if v && strings.HasPrefix(k, "VirtualFramed:") {
+			return true
+		}
+	}
+	for _, opts := range img.Tuning {
+		if opts.FrameOverride == provider.FrameOverrideForceOn {
+			return true
+		}
+	}
+	return false
+}
+
+// canSyncFramingFlagsInPlace returns true when an image has probed ground-truth dimensions,
+// already passed live geometric compatibility checks (no evicted or newly rescued displays),
+// and ONLY virtual-framing flags changed in ways that cannot alter its existing derivative pixels
+// (e.g., full-bleed unframed crops when any framing setting changes, or already-framed works
+// when only Balanced <-> Aggressive eligibility changed without altering frame appearance).
+func (s *ImageStore) canSyncFramingFlagsInPlace(img provider.Image, target map[string]bool) bool {
+	if s.DerivativeCompatibleFunc == nil || img.Width <= 0 || img.Height <= 0 || !hasDisplayableDerivative(img) {
+		return false
+	}
+
+	appearanceDiffers := false
+	for k, v := range target {
+		if isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
+		if img.ProcessingFlags[k] != v {
+			if isFrameAppearanceFlag(k) {
+				appearanceDiffers = true
+				continue
+			}
+			if isFrameEligibilityFlag(k) {
+				continue
+			}
+			return false
+		}
+	}
+	for k, v := range img.ProcessingFlags {
+		if isProcessingMetadataFlag(k) || isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
+		if target[k] != v {
+			if isFrameAppearanceFlag(k) {
+				appearanceDiffers = true
+				continue
+			}
+			if isFrameEligibilityFlag(k) {
+				continue
+			}
+			return false
+		}
+	}
+
+	if appearanceDiffers && hasVirtualFramedDerivative(img) {
+		return false
+	}
+	return true
+}
+
 func (s *ImageStore) flagsMatch(img provider.Image, target map[string]bool) bool {
 	// Compare only the processing-mode keys from `target` that apply to this image.
 	// img.ProcessingFlags may also contain per-resolution metadata tags
@@ -1038,7 +1348,8 @@ func (s *ImageStore) flagsMatch(img provider.Image, target map[string]bool) bool
 }
 
 func (s *ImageStore) rebuildInternalStateLocked() {
-	s.idSet = make(map[string]bool)
+	s.idSet = make(map[string]bool, len(s.images))
+	s.idIndex = make(map[string]int, len(s.images))
 	s.pathSet = make(map[string]int)
 	s.resolutionBuckets = make(map[string][]string)
 	s.seenCount = 0
@@ -1126,4 +1437,80 @@ func (s *ImageStore) migrateLegacyIDsLocked() bool {
 		}
 	}
 	return migrationOccurred
+}
+
+// deduplicateImagesByIDLocked collapses duplicate ID entries in s.images (such as legacy unprefixed
+// GooglePhotos LocalFolder_* entries that collided with already-migrated GooglePhotos_LocalFolder_*
+// entries across restarts), preserving active DerivativePaths and user flags.
+// CALLER MUST HOLD s.mu.Lock()
+func (s *ImageStore) deduplicateImagesByIDLocked() bool {
+	if len(s.images) <= 1 {
+		return false
+	}
+	seenIdx := make(map[string]int, len(s.images))
+	deduped := make([]provider.Image, 0, len(s.images))
+	changed := false
+
+	for _, img := range s.images {
+		if idx, exists := seenIdx[img.ID]; exists {
+			deduped[idx] = mergeDuplicateImages(deduped[idx], img)
+			changed = true
+			continue
+		}
+		seenIdx[img.ID] = len(deduped)
+		deduped = append(deduped, img)
+	}
+
+	if changed {
+		s.images = deduped
+		log.Printf("Migration: Deduplicated colliding image cache records down to %d unique entries.", len(s.images))
+	}
+	return changed
+}
+
+func mergeDuplicateImages(a, b provider.Image) provider.Image {
+	primary, secondary := a, b
+	if countDisplayableDerivatives(b) > countDisplayableDerivatives(a) {
+		primary, secondary = b, a
+	}
+
+	primary.IsFavorited = a.IsFavorited || b.IsFavorited
+	primary.Seen = a.Seen || b.Seen
+	if primary.Width <= 0 && secondary.Width > 0 {
+		primary.Width = secondary.Width
+		primary.Height = secondary.Height
+	}
+	if primary.SourceQueryID == "" && secondary.SourceQueryID != "" {
+		primary.SourceQueryID = secondary.SourceQueryID
+	}
+	if len(secondary.Tuning) > 0 {
+		if primary.Tuning == nil {
+			primary.Tuning = make(map[string]provider.TuningOptions, len(secondary.Tuning))
+		}
+		for k, v := range secondary.Tuning {
+			if _, exists := primary.Tuning[k]; !exists {
+				primary.Tuning[k] = v
+			}
+		}
+	}
+	if len(primary.ProcessingFlags) == 0 && len(secondary.ProcessingFlags) > 0 {
+		primary.ProcessingFlags = make(map[string]bool, len(secondary.ProcessingFlags))
+		for k, v := range secondary.ProcessingFlags {
+			primary.ProcessingFlags[k] = v
+		}
+	}
+	return primary
+}
+
+func countDisplayableDerivatives(img provider.Image) int {
+	cnt := 0
+	for k, p := range img.DerivativePaths {
+		if k != "thumbnail" && p != "" {
+			cnt++
+		}
+	}
+	if cnt == 0 && img.FilePath != "" {
+		cnt = 1
+	}
+	return cnt
 }

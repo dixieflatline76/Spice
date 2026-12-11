@@ -299,7 +299,7 @@ func TestVirtualFraming_EndToEndRefreshHealsCachedMastersWithoutNetwork(t *testi
 
 	portraitMaster, err := fm.GetMasterPath(portraitID, ".jpg")
 	require.NoError(t, err)
-	require.NoError(t, imaging.Save(imaging.New(1200, 1800, color.NRGBA{R: 180, G: 60, B: 60, A: 255}), portraitMaster))
+	require.NoError(t, imaging.Save(imaging.New(2000, 3000, color.NRGBA{R: 180, G: 60, B: 60, A: 255}), portraitMaster))
 
 	landscapeMaster, err := fm.GetMasterPath(landscapeID, ".jpg")
 	require.NoError(t, err)
@@ -476,7 +476,7 @@ func TestVirtualFraming_AsyncSaveAndHealConcurrentMapRace(t *testing.T) {
 		id := filepath.Base(filepath.Join("x", "NationalPalaceMuseum_"+string(rune('A'+i))))
 		masterPath, err := fm.GetMasterPath(id, ".jpg")
 		require.NoError(t, err)
-		require.NoError(t, imaging.Save(imaging.New(400, 600, color.NRGBA{R: 120, G: 90, B: 60, A: 255}), masterPath))
+		require.NoError(t, imaging.Save(imaging.New(700, 900, color.NRGBA{R: 120, G: 90, B: 60, A: 255}), masterPath))
 
 		store.Add(provider.Image{
 			ID:              id,
@@ -532,12 +532,13 @@ func TestVirtualFraming_PerMuseumFramingDoesNotLeakMismatchedCropsToOtherProvide
 	require.NoError(t, fm.EnsureDirs())
 
 	mockOS := new(MockOS)
+	// 1/5 scale of 3440x1440 (688x288) and 1600x2560 (320x512): identical aspect ratios, 25x faster under -race
 	monitors := []Monitor{
-		{ID: 0, Name: "Ultrawide", Rect: image.Rect(0, 0, 3440, 1440), Primary: true},
-		{ID: 1, Name: "Portrait", Rect: image.Rect(0, 0, 1600, 2560)},
+		{ID: 0, Name: "Ultrawide", Rect: image.Rect(0, 0, 688, 288), Primary: true},
+		{ID: 1, Name: "Portrait", Rect: image.Rect(0, 0, 320, 512)},
 	}
 	mockOS.On("GetMonitors").Return(monitors, nil)
-	mockOS.On("GetDesktopDimension").Return(3440, 1440, nil).Maybe()
+	mockOS.On("GetDesktopDimension").Return(688, 288, nil).Maybe()
 
 	baseProc := NewSmartImageProcessor(mockOS, cfg, nil)
 	framer := NewVirtualFramer(baseProc, cfg)
@@ -554,29 +555,29 @@ func TestVirtualFraming_PerMuseumFramingDoesNotLeakMismatchedCropsToOtherProvide
 
 	npmMaster, err := fm.GetMasterPath("NationalPalaceMuseum_1831", ".jpg")
 	require.NoError(t, err)
-	require.NoError(t, imaging.Save(imaging.New(1200, 1800, color.NRGBA{R: 150, G: 110, B: 70, A: 255}), npmMaster))
+	require.NoError(t, imaging.Save(imaging.New(720, 1080, color.NRGBA{R: 150, G: 110, B: 70, A: 255}), npmMaster))
 
 	metMaster, err := fm.GetMasterPath("MetMuseum_50799", ".jpg")
 	require.NoError(t, err)
-	require.NoError(t, imaging.Save(imaging.New(1200, 1500, color.NRGBA{R: 180, G: 140, B: 50, A: 255}), metMaster))
+	require.NoError(t, imaging.Save(imaging.New(720, 900, color.NRGBA{R: 180, G: 140, B: 50, A: 255}), metMaster))
 
 	npmRes, err := wp.ProcessImageJob(context.Background(), DownloadJob{
 		Ctx:   context.Background(),
 		Image: provider.Image{ID: "NationalPalaceMuseum_1831", Provider: "NationalPalaceMuseum"},
 	})
 	require.NoError(t, err)
-	assert.Contains(t, npmRes.DerivativePaths, "3440x1440", "NPM portrait should be framed onto 3440x1440")
-	assert.Contains(t, npmRes.DerivativePaths, "1600x2560", "NPM portrait should be framed onto 1600x2560")
-	assert.True(t, npmRes.ProcessingFlags["VirtualFramed:3440x1440"])
+	assert.Contains(t, npmRes.DerivativePaths, "688x288", "NPM portrait should be framed onto 688x288")
+	assert.Contains(t, npmRes.DerivativePaths, "320x512", "NPM portrait should be framed onto 320x512")
+	assert.True(t, npmRes.ProcessingFlags["VirtualFramed:688x288"])
 
 	metRes, err := wp.ProcessImageJob(context.Background(), DownloadJob{
 		Ctx:   context.Background(),
 		Image: provider.Image{ID: "MetMuseum_50799", Provider: "MetMuseum"},
 	})
 	require.NoError(t, err)
-	assert.Contains(t, metRes.DerivativePaths, "1600x2560", "Met portrait should naturally fit 1600x2560 portrait monitor")
-	assert.NotContains(t, metRes.DerivativePaths, "3440x1440", "Met portrait MUST NOT get cropped onto 3440x1440 ultrawide")
-	assert.True(t, metRes.ProcessingFlags["incompatible:3440x1440"], "Met portrait must be tagged incompatible:3440x1440")
+	assert.Contains(t, metRes.DerivativePaths, "320x512", "Met portrait should naturally fit 320x512 portrait monitor")
+	assert.NotContains(t, metRes.DerivativePaths, "688x288", "Met portrait MUST NOT get cropped onto 688x288 ultrawide")
+	assert.True(t, metRes.ProcessingFlags["incompatible:688x288"], "Met portrait must be tagged incompatible:688x288")
 }
 
 func TestVirtualFramingMode_BalancedVsAggressiveGeometryAndPersistence(t *testing.T) {
@@ -618,9 +619,10 @@ func TestVirtualFramingMode_BalancedVsAggressiveGeometryAndPersistence(t *testin
 	assert.Equal(t, FramingOff, GetConfig(legacyPrefsFalse).GetVirtualFramingMode())
 
 	// 2. Geometry checks on Dual Monitor: 3440x1440 (21:9 ultrawide) + 1600x2560 (10:16 portrait)
-	assert.False(t, canRescueWithFraming(FramingBalanced, 0, 100, 3440, 1440))
-	assert.False(t, canRescueWithFraming(VirtualFramingMode(99), 2000, 2000, 3440, 1440))
-	assert.False(t, canRescueWithFraming(FramingBalanced, 4000, 400, 1920, 1080), "Extreme 10:1 ribbon (<35% fill) should be skipped in Balanced")
+	defTuning := DefaultTuningConfig()
+	assert.False(t, canRescueWithFraming(FramingBalanced, defTuning, 0, 100, 3440, 1440))
+	assert.False(t, canRescueWithFraming(VirtualFramingMode(99), defTuning, 2000, 2000, 3440, 1440))
+	assert.False(t, canRescueWithFraming(FramingBalanced, defTuning, 4000, 400, 1920, 1080), "Extreme 10:1 ribbon (<52% fill) should be skipped in Balanced")
 
 	ResetConfig()
 	dualCfg := GetConfig(NewMockPreferences())
@@ -640,26 +642,33 @@ func TestVirtualFramingMode_BalancedVsAggressiveGeometryAndPersistence(t *testin
 	framer := NewVirtualFramer(baseProc, dualCfg)
 	wp := &Plugin{cfg: dualCfg, os: mockOS, imgProcessor: framer}
 
-	// A. 4:3 Landscape (2400x1800): Balanced frames on Ultrawide, rejects on Portrait!
-	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 2400, 1800, 3440, 1440))
-	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 2400, 1800, 1600, 2560))
+	// A. 4:3 Landscape (3600x2700): Balanced frames on Ultrawide, rejects on Portrait!
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 2700, 3440, 1440))
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 2700, 1600, 2560))
 
-	// B. Panorama Favorite (3400x1581): Balanced fits/frames on Ultrawide, rejects on Portrait!
-	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 3400, 1581, 3440, 1440))
-	assert.Error(t, wp.isCompatibleWithMonitor("Favorites", 3400, 1581, 1600, 2560))
+	// B. Panorama Favorite (5600x2604): Balanced fits/frames on Ultrawide, rejects on Portrait!
+	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 5600, 2604, 3440, 1440))
+	assert.Error(t, wp.isCompatibleWithMonitor("Favorites", 5600, 2604, 1600, 2560))
 
-	// C. Near-Square (2000x2020): Balanced frames on BOTH Ultrawide and Portrait!
-	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 2000, 2020, 3440, 1440))
-	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 2000, 2020, 1600, 2560))
+	// C. Near-Square (3600x3636, shapeFit=0.414 on 21.5:9, 0.557 on 16:9, 0.631 on 10:16):
+	// Balanced rejects on 21.5:9 ultrawide (<0.52), frames on 16:9 (>=0.52), and fits Portrait!
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 2560, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 1600, 2560))
 
-	// D. Vertical Scroll (1200x3000): Balanced rejects on Ultrawide, frames on Portrait!
-	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 1200, 3000, 3440, 1440))
-	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 1200, 3000, 1600, 2560))
+	// D. Vertical Scroll (3500x8750, 1:2.5): Balanced rejects on Ultrawide, fits Portrait!
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 3500, 8750, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3500, 8750, 1600, 2560))
 
-	// E. Aggressive mode rescues both opposite-orientation pairs!
+	// E. Aggressive mode loosens shapeFit to 0.28 (rescuing squares & 3:4 portraits on ultrawide and panoramas on portrait,
+	// while blocking extreme <0.28 1:2.5 vertical scroll ribbons on ultrawide)!
 	dualCfg.SetVirtualFramingMode(FramingAggressive)
-	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 3400, 1581, 1600, 2560))
-	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 1200, 3000, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 5600, 2604, 1600, 2560))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 4500, 6000, 3440, 1440))
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 3500, 8750, 3440, 1440), "Extreme 1:2.5 vertical scroll (shapeFit 0.167 < 0.28) must not render as a postage-stamp ribbon on ultrawide")
+	// Undersized images are NEVER rescued even in Aggressive mode!
+	assert.Error(t, wp.isCompatibleWithMonitor("StatensMuseumForKunst", 1600, 1072, 3440, 1440))
 
 	// F. Explicit FrameOverrideForceOn / FrameOverrideForceOff in FitImage
 	sample := imaging.New(800, 600, color.NRGBA{R: 120, G: 80, B: 60, A: 255})

@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -45,19 +46,23 @@ import (
 // SpiceApp represents the application
 type SpiceApp struct {
 	fyne.App
-	assetMgr     *asset.Manager
-	trayMenu     *fyne.Menu
-	splash       fyne.Window   // Splash window for initial setup
-	notifiers    []ui.Notifier // List of notifiers to activate
-	plugins      []ui.Plugin   // List of plugins to activate
-	os           OS            // Operating system interface
-	appConfig    *config.AppConfig
-	prefsWindow  fyne.Window        // Singleton preferences window
-	prefsTabs    *container.AppTabs // Reference to the main tabs in preferences
-	tabItems     map[string]*container.TabItem
-	trayMu       sync.Mutex
-	trayDebounce *time.Timer
-	trayIconSet  bool
+	assetMgr          *asset.Manager
+	trayMenu          *fyne.Menu
+	splash            fyne.Window   // Splash window for initial setup
+	notifiers         []ui.Notifier // List of notifiers to activate
+	plugins           []ui.Plugin   // List of plugins to activate
+	os                OS            // Operating system interface
+	appConfig         *config.AppConfig
+	prefsWindow       fyne.Window        // Singleton preferences window
+	prefsTabs         *container.AppTabs // Reference to the main tabs in preferences
+	tabItems          map[string]*container.TabItem
+	trayMu            sync.Mutex
+	trayDebounce      *time.Timer
+	trayIconSet       bool
+	lazyTraySync      atomic.Bool
+	trayDirty         atomic.Bool
+	trayLocked        atomic.Bool
+	pendingUpdateItem *fyne.MenuItem
 }
 
 // OS interface defines methods for transforming the application state
@@ -242,6 +247,8 @@ func (sa *SpiceApp) CreateTrayMenu() {
 	if !ok {
 		return
 	}
+	sa.trayLocked.Store(false)
+	sa.trayDirty.Store(false)
 
 	items := []*fyne.MenuItem{}
 	for i, plugin := range sa.plugins {
@@ -271,6 +278,17 @@ func (sa *SpiceApp) CreateTrayMenu() {
 			_ = sa.OpenURL(u)
 		}
 	}, "help.png"))
+	sa.trayMu.Lock()
+	updItem := sa.pendingUpdateItem
+	sa.trayMu.Unlock()
+	if updItem != nil {
+		items = append(items, updItem)
+	}
+	if config.IsStoreDistribution() {
+		items = append(items, sa.CreateMenuItem(i18n.T("Rate Spice"), func() {
+			sa.openManualStoreReview()
+		}, "rate.png"))
+	}
 	items = append(items, sa.CreateMenuItem(i18n.T("About Spice"), func() {
 		sa.CreateAboutSplash()
 	}, "tray.png"))
@@ -311,9 +329,10 @@ func (sa *SpiceApp) CreateTrayMenu() {
 			utilLog.Debug("Skipping desk.SetSystemTrayIcon (icon is nil)")
 		}
 	} else {
+		trayStart := time.Now()
 		utilLog.Debug("Calling desk.SetSystemTrayMenu...")
 		desk.SetSystemTrayMenu(sa.trayMenu)
-		utilLog.Debug("desk.SetSystemTrayMenu finished.")
+		utilLog.Debugf("desk.SetSystemTrayMenu finished in %dms.", time.Since(trayStart).Milliseconds())
 	}
 	utilLog.Debug("System Tray Menu and Icon setup process completed.")
 }
@@ -383,6 +402,17 @@ func (sa *SpiceApp) LockTrayMenu(activeWindow fyne.Window) {
 			_ = sa.OpenURL(u)
 		}
 	}, "help.png"))
+	sa.trayMu.Lock()
+	updItem := sa.pendingUpdateItem
+	sa.trayMu.Unlock()
+	if updItem != nil {
+		items = append(items, updItem)
+	}
+	if config.IsStoreDistribution() {
+		items = append(items, sa.CreateMenuItem(i18n.T("Rate Spice"), func() {
+			sa.openManualStoreReview()
+		}, "rate.png"))
+	}
 	items = append(items, sa.CreateMenuItem(i18n.T("About Spice"), func() {
 		sa.CreateAboutSplash()
 	}, "tray.png"))
@@ -397,8 +427,39 @@ func (sa *SpiceApp) LockTrayMenu(activeWindow fyne.Window) {
 	quitItem.IsQuit = true
 	items = append(items, fyne.NewMenuItemSeparator(), quitItem)
 
+	sa.trayMu.Lock()
+	if sa.trayDebounce != nil {
+		sa.trayDebounce.Stop()
+		sa.trayDebounce = nil
+	}
+	sa.trayMu.Unlock()
+	sa.trayLocked.Store(true)
+
 	menu := fyne.NewMenu("", items...)
 	desk.SetSystemTrayMenu(menu)
+}
+
+func (sa *SpiceApp) enableLazyTraySync() {
+	sa.lazyTraySync.Store(true)
+}
+
+func (sa *SpiceApp) flushLazyTrayMenu() {
+	if sa.trayLocked.Load() {
+		return
+	}
+	if sa.trayDirty.CompareAndSwap(true, false) {
+		sa.CreateTrayMenu()
+	}
+}
+
+// UnlockTrayMenu clears any active tuning lock and restores the live tray menu.
+func (sa *SpiceApp) UnlockTrayMenu() {
+	sa.trayLocked.Store(false)
+	if sa.lazyTraySync.Load() && sa.trayIconSet {
+		sa.trayDirty.Store(true)
+		return
+	}
+	sa.CreateTrayMenu()
 }
 
 // DeactivateAllPlugins deactivates all plugins in the application
@@ -598,6 +659,10 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		centerWindowOnMonitor(sa.prefsWindow, monBounds)
 		sa.prefsWindow.Show()
 		sa.prefsWindow.RequestFocus()
+		if initialTab == "" {
+			pw := sa.prefsWindow
+			sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
+		}
 		return
 	}
 
@@ -701,6 +766,10 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		if sm != nil {
 			sm.showQueuedDialogs()
 		}
+		if initialTab == "" {
+			pw := prefsWindow
+			sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
+		}
 	}()
 }
 
@@ -718,10 +787,12 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 		return nil
 	}
 
-	sm := NewSettingsManager(sa.prefsWindow)
+	pw := sa.prefsWindow
+	sm := NewSettingsManager(pw)
 	sm.(*SettingsManager).queueDialogs = queueDialogs
 	sm.RegisterOnSettingsSaved(func() {
 		sa.RebuildTrayMenu()
+		sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
 	})
 
 	// --- General Tab ---
@@ -1118,39 +1189,14 @@ func (sa *SpiceApp) updateTrayMenu(info *util.CheckForUpdatesResult) {
 			"download.png",
 		)
 
-		// Find the insertion index (just before the separator above "About Spice").
-		insertIndex := -1
-		for i, item := range sa.trayMenu.Items {
-			if item.Label == i18n.T("About Spice") {
-				if i > 0 && sa.trayMenu.Items[i-1].IsSeparator {
-					insertIndex = i - 1
-				} else {
-					insertIndex = i
-				}
-				break
-			}
-		}
-
-		// Insert the new item at the correct position.
-		if insertIndex != -1 {
-			sa.trayMenu.Items = append(sa.trayMenu.Items[:insertIndex], append([]*fyne.MenuItem{updateItem}, sa.trayMenu.Items[insertIndex:]...)...)
-		} else {
-			// Fallback: add before the Quit button's separator if "About" isn't found.
-			for i, item := range sa.trayMenu.Items {
-				if item.Label == i18n.T("Quit") {
-					insertIndex = i - 1
-					break
-				}
-			}
-			if insertIndex != -1 {
-				sa.trayMenu.Items = append(sa.trayMenu.Items[:insertIndex], append([]*fyne.MenuItem{updateItem}, sa.trayMenu.Items[insertIndex:]...)...)
-			}
-		}
+		sa.trayMu.Lock()
+		sa.pendingUpdateItem = updateItem
+		sa.trayMu.Unlock()
 
 		// Notify user of new version available
 		sa.NotifyUser(i18n.T("Spice: Update Available"), i18n.Tf("Click the tray icon to download version {{.Version}}.", map[string]any{"Version": info.LatestVersion}))
 
-		sa.trayMenu.Refresh()
+		sa.RefreshTrayMenu()
 	})
 }
 
@@ -1165,17 +1211,35 @@ func (sa *SpiceApp) RefreshTrayMenu() {
 // RebuildTrayMenu rebuilds the tray menu list from scratch with debouncing.
 func (sa *SpiceApp) RebuildTrayMenu() {
 	sa.trayMu.Lock()
-	defer sa.trayMu.Unlock()
-
 	if sa.trayDebounce != nil {
 		sa.trayDebounce.Stop()
+		sa.trayDebounce = nil
+	}
+	if sa.trayLocked.Load() {
+		sa.trayDirty.Store(true)
+		sa.trayMu.Unlock()
+		return
+	}
+	if sa.lazyTraySync.Load() && sa.trayIconSet {
+		sa.trayDirty.Store(true)
+		sa.trayMu.Unlock()
+		return
 	}
 
 	sa.trayDebounce = time.AfterFunc(300*time.Millisecond, func() {
+		if sa.trayLocked.Load() {
+			sa.trayDirty.Store(true)
+			return
+		}
 		fyne.Do(func() {
+			if sa.trayLocked.Load() {
+				sa.trayDirty.Store(true)
+				return
+			}
 			sa.CreateTrayMenu()
 		})
 	})
+	sa.trayMu.Unlock()
 }
 
 // RebuildTrayMenuImmediate cancels any pending debounced rebuild and rebuilds now.
@@ -1188,7 +1252,17 @@ func (sa *SpiceApp) RebuildTrayMenuImmediate() {
 		sa.trayDebounce = nil
 	}
 	sa.trayMu.Unlock()
-	fyne.Do(sa.CreateTrayMenu)
+	if sa.trayLocked.Load() {
+		sa.trayDirty.Store(true)
+		return
+	}
+	fyne.Do(func() {
+		if sa.trayLocked.Load() {
+			sa.trayDirty.Store(true)
+			return
+		}
+		sa.CreateTrayMenu()
+	})
 }
 
 // decodeGifToFrames decodes a GIF and pre-renders each frame onto a canvas
@@ -1646,6 +1720,8 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 	// -- Shared state --
 	activeOpts := effectiveOpts
 	processing := false
+	var tuneOpen atomic.Bool
+	tuneOpen.Store(true)
 
 	// -- Mutable content container (swapped between grid and overlay) --
 	contentStack := container.NewStack()
@@ -1716,6 +1792,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 					fyne.Do(func() {
 						buildContent()
 					})
+					sa.scheduleStoreReviewForWindow(w, tuneOpen.Load)
 				})
 			})
 			gridContainer.Add(cell)
@@ -1770,6 +1847,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 				fyne.Do(func() {
 					buildContent()
 				})
+				sa.scheduleStoreReviewForWindow(w, tuneOpen.Load)
 			})
 		}, autoBtn)
 
@@ -1812,6 +1890,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 			onSelect(activeOpts, func() {
 				processing = false
 				fyne.Do(func() { buildContent() })
+				sa.scheduleStoreReviewForWindow(w, tuneOpen.Load)
 			})
 		}
 
@@ -1951,11 +2030,12 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 	centerWindowOnMonitor(w, monitorBounds)
 
 	w.SetOnClosed(func() {
+		tuneOpen.Store(false)
 		sa.os.TransformToBackground()
 		if onClose != nil {
 			onClose()
 		}
-		sa.CreateTrayMenu()
+		sa.UnlockTrayMenu()
 	})
 
 	w.Show()

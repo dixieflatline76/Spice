@@ -175,23 +175,6 @@ func (p *Provider) HomeURL() string {
 	return "https://www.artic.edu"
 }
 
-// WithResolution implements ResolutionAwareProvider to dynamically scale IIIF images.
-func (p *Provider) WithResolution(apiURL string, width, height int) string {
-	// If it's a IIIF URL, we can adjust the size parameter
-	// Format: .../full/!1920,1080/0/default.jpg -> .../full/!W,H/0/default.jpg
-	if strings.Contains(apiURL, "/iiif/2/") && strings.Contains(apiURL, "/full/!") {
-		// Replace the size part
-		parts := strings.Split(apiURL, "/full/!")
-		if len(parts) == 2 {
-			subParts := strings.Split(parts[1], "/0/default.jpg")
-			if len(subParts) == 2 {
-				return fmt.Sprintf("%s/full/!%d,%d/0/default.jpg", parts[0], width, height)
-			}
-		}
-	}
-	return apiURL
-}
-
 // ParseURL transforms a web URL into an internal identifier.
 func (p *Provider) ParseURL(webURL string) (string, error) {
 	matches := ObjectURLRegex.FindStringSubmatch(webURL)
@@ -335,10 +318,9 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.I
 		return nil, nil // No image available
 	}
 
-	// Use IIIF for high-res image
-	// We use 4K (4096x4096) as our "Ultra-Premium" target to ensure it looks great on all monitors.
-	// The downloader can further refine this via WithResolution if a specific screen size is known.
-	imgURL := getIIIFURL(result.Data.ImageID, 4096, 4096)
+	// Use AIC's highest public IIIF allowlisted width tier (3000,). Requests using !4096,4096
+	// or widths > 3000 are rejected by www.artic.edu/iiif/2 with HTTP 403 ("Request blocked by IIIF allowlist policy.").
+	imgURL := getIIIFWidthURL(result.Data.ImageID, AICMasterIIIFWidth)
 
 	return &provider.Image{
 		ID:          fmt.Sprintf("%d", result.Data.ID),
@@ -410,11 +392,16 @@ func (p *Provider) searchArtworkIDs(ctx context.Context, query string) ([]int, e
 	return ids, nil
 }
 
-// getIIIFURL constructs a dynamic resizing URL using the IIIF Image API.
-func getIIIFURL(imageID string, width, height int) string {
-	// Format: {scheme}://{server}{/prefix}/{identifier}/{region}/{size}/{rotation}/{quality}.{format}
-	// We use full region, and !w,h for "fit within"
-	return fmt.Sprintf("https://www.artic.edu/iiif/2/%s/full/!%d,%d/0/default.jpg", imageID, width, height)
+const (
+	// AICMasterIIIFWidth is the highest public width permitted by Art Institute of Chicago's IIIF allowlist.
+	AICMasterIIIFWidth = 3000
+	// AICThumbnailIIIFWidth is AIC's standard allowlisted web display thumbnail width.
+	AICThumbnailIIIFWidth = 843
+)
+
+// getIIIFWidthURL constructs an allowlist-compliant width-scaled IIIF Image API URL ("{width},").
+func getIIIFWidthURL(imageID string, width int) string {
+	return fmt.Sprintf("https://www.artic.edu/iiif/2/%s/full/%d,/0/default.jpg", imageID, width)
 }
 
 // FetchThumbnails implements provider.ThumbnailProvider.
@@ -440,7 +427,7 @@ func (p *Provider) FetchThumbnails(ctx context.Context, ids []string) ([]provide
 			if img != nil && img.Path != "" {
 				thumbnails[index] = provider.Thumbnail{
 					ID:      artworkID,
-					URL:     p.WithResolution(img.Path, 800, 800),
+					URL:     scaleIIIFThumbnail(img.Path, AICThumbnailIIIFWidth),
 					ViewURL: img.ViewURL,
 					Title:   img.Title,
 					Artist:  img.Artist,
@@ -458,6 +445,16 @@ func (p *Provider) FetchThumbnails(ctx context.Context, ids []string) ([]provide
 		}
 	}
 	return validThumbnails, nil
+}
+
+func scaleIIIFThumbnail(apiURL string, width int) string {
+	if strings.Contains(apiURL, "/iiif/2/") && strings.Contains(apiURL, "/full/") {
+		parts := strings.SplitN(apiURL, "/full/", 2)
+		if len(parts) == 2 {
+			return fmt.Sprintf("%s/full/%d,/0/default.jpg", parts[0], width)
+		}
+	}
+	return apiURL
 }
 
 // --- UI Implementation (Pure Go) ---

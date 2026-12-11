@@ -46,15 +46,10 @@ func TestFitImage_Protection_Strategies(t *testing.T) {
 		assert.Equal(t, img, out, "Should return original image object when Off")
 	})
 
-	t.Run("Strategy_Quality_RejectsBadAspect", func(t *testing.T) {
+	t.Run("Strategy_Quality_AllowsManualTuningCropInFitImage", func(t *testing.T) {
 		cfg.SetSmartFitMode(SmartFitNormal)
-		cfg.Tuning.AspectThreshold = 0.1 // Strict threshold
 
-		// Target: 100x100 (1.0)
-		// Input: 120x100 (1.2) -> Diff 0.2.
-		// Compass Check: Diff 0.2 < 0.5 (Orientation OK).
-		// Fit Check: Used to reject, but FitImage no longer gatekeeps aspect ratio to allow manual tuning.
-		// So it should successfully crop the image.
+		// FitImage itself does not gatekeep aspect ratio (CheckCompatibility does), allowing manual tuning overrides.
 		img := createSolidImage(120, 100, color.White)
 
 		out, err := processor.FitImage(context.Background(), img, 100, 100, provider.TuningOptions{})

@@ -16,6 +16,7 @@ import (
 func init() {
 	// Determine the log directory based on the centralized config
 	logDir := config.GetAppDir()
+	initCrashOutput(logDir)
 
 	// Construct the log file path
 	logFilePath := filepath.Join(logDir, config.AppName+config.LogExt)
@@ -32,7 +33,7 @@ func init() {
 	// Wrap os.Stdout in a safe writer that ignores errors (e.g. in GUI mode)
 	safeStdout := &safeWriter{w: os.Stdout}
 	log.SetOutput(io.MultiWriter(safeStdout, fileLogger))
-	log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
+	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds | log.Lshortfile)
 
 	// Dev builds: enable debug logging by default
 	SetDebugEnabled(true)

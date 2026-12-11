@@ -184,10 +184,21 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 
 		var providerAction func()
 		if isInitialized {
-			providerAction = func() {
-				wp.focusProviderName = currentImage.Provider
+			providerAction = b.follow(func(id int) {
+				provName := currentImage.Provider
+				wp.monMu.RLock()
+				mc, ok := wp.Monitors[id]
+				wp.monMu.RUnlock()
+				if ok && mc != nil {
+					mc.mu.RLock()
+					if mc.State != nil && mc.State.CurrentImage.Provider != "" {
+						provName = mc.State.CurrentImage.Provider
+					}
+					mc.mu.RUnlock()
+				}
+				wp.focusProviderName = provName
 				wp.manager.OpenPreferences("Wallpaper")
-			}
+			})
 		}
 
 		providerMenuItem := schema.MenuItemSchema{

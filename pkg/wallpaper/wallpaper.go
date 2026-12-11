@@ -114,9 +114,11 @@ type Plugin struct {
 	queryCancelFuncs map[string]context.CancelFunc
 	queryCancelMu    sync.Mutex
 
-	// Rate limiters for PacedProviders
-	apiLimiters     sync.Map // string (providerID) -> *rate.Limiter
-	processLimiters sync.Map // string (providerID) -> *rate.Limiter
+	// Rate limiters & Engine-level circuit breakers for providers
+	apiLimiters       sync.Map // string (providerID) -> *rate.Limiter
+	processLimiters   sync.Map // string (providerID) -> *rate.Limiter
+	cooldownOnce      sync.Once
+	providerCooldowns *ProviderCooldownTracker
 
 	// Context tracking for the overarching fetch loop
 	globalFetchCtx    context.Context
@@ -406,6 +408,9 @@ func (wp *Plugin) Init(manager ui.PluginManager) {
 		activeQs := wp.cfg.GetActiveQueryIDs()
 		return activeQs[queryID]
 	})
+	if imgStore, ok := wp.store.(*ImageStore); ok {
+		wp.wireStoreCompatibilityCheck(imgStore)
+	}
 
 	wp.loadQueryPages()
 
@@ -433,6 +438,23 @@ func (wp *Plugin) Name() string {
 	return i18n.T("Wallpaper")
 }
 
+// ClaimStoreRatingPrompt implements ui.StoreRatingAdvisor, suppressing prompts whenever
+// ActivityGate has paused background activity (fullscreen app, game, or battery saver).
+func (wp *Plugin) ClaimStoreRatingPrompt(appVersion string, now time.Time) bool {
+	if wp == nil || wp.cfg == nil || wp.IsGateSuppressed() {
+		return false
+	}
+	return wp.cfg.ClaimStoreRatingPrompt(appVersion, now)
+}
+
+// CompleteStoreRatingPrompt implements ui.StoreRatingAdvisor.
+func (wp *Plugin) CompleteStoreRatingPrompt(appVersion string, now time.Time, shownOrDismissed bool) {
+	if wp == nil || wp.cfg == nil {
+		return
+	}
+	wp.cfg.CompleteStoreRatingPrompt(appVersion, now, shownOrDismissed)
+}
+
 func (wp *Plugin) stopAllWorkers() {
 	log.Print("Stopping all workers...")
 	wp.interrupt.Set(true)
@@ -451,6 +473,31 @@ func (wp *Plugin) stopAllWorkers() {
 	}
 }
 
+// defaultPipelineWorkers computes the default background image-processing worker count
+// from runtime.NumCPU() (OS logical processors / hardware threads).
+// Caps at min(numCPU/2, 8) with a floor of 2 (or 1 on single-vCPU hosts) so SMT desktops
+// and laptops stay responsive and quiet without manual tuning.
+func defaultPipelineWorkers(numCPU int) int {
+	if numCPU <= 1 {
+		return 1
+	}
+	return min(max(2, numCPU/2), 8)
+}
+
+func resolvePipelineWorkers(cfg *Config, numCPU int) int {
+	if cfg != nil {
+		if cfg.MaxConcurrentProcessors > 0 {
+			return cfg.MaxConcurrentProcessors
+		}
+		if cfg.Preferences != nil {
+			if prefMax := cfg.GetMaxConcurrentProcessors(); prefMax > 0 {
+				return prefMax
+			}
+		}
+	}
+	return defaultPipelineWorkers(numCPU)
+}
+
 // Activate starts the wallpaper rotation.
 func (wp *Plugin) Activate() {
 	if wp.cancel != nil {
@@ -459,12 +506,17 @@ func (wp *Plugin) Activate() {
 	// Create a new context for this activation cycle
 	wp.ctx, wp.cancel = context.WithCancel(context.Background())
 	pipeline := NewPipeline(wp.ctx, wp.cfg, wp.store.(*ImageStore), wp.ProcessImageJob, wp.getAPILimiter, wp.getProcessLimiter)
+	pipeline.SetThrottleCheck(wp.isProviderThrottled)
 	// Publish the pipeline/submitter under the same lock used by the fetch goroutines that
 	// read wp.jobSubmitter, so the pre-Activate nil guard is race-free.
 	wp.downloadMutex.Lock()
 	wp.pipeline = pipeline
 	wp.jobSubmitter = pipeline
 	wp.downloadMutex.Unlock()
+
+	if wp.cfg != nil {
+		wp.cfg.EnsureStoreRatingInstallRecorded(time.Now())
+	}
 
 	if err := wp.fm.EnsureDirs(); err != nil {
 		log.Printf("Warning: Error ensuring directories: %v. Some features may be limited.", err)
@@ -504,7 +556,12 @@ func (wp *Plugin) Activate() {
 		// Create actor for each monitor
 		mc := NewMonitorController(m.ID, m, wp.store, wp.fm, wp.os, wp.cfg, wp.imgProcessor)
 		mc.OnWallpaperChanged = func(img provider.Image, monitorID int) {
-			go wp.updateTrayMenuUI(img, monitorID)
+			go func() {
+				if wp.cfg != nil {
+					wp.cfg.RecordStoreRatingRotation()
+				}
+				wp.updateTrayMenuUI(img, monitorID)
+			}()
 		}
 		mc.OnFavoriteRequest = func(img provider.Image) {
 			go wp.ToggleFavorite(img) // Defensive: ensure never called under mc.mu
@@ -543,10 +600,7 @@ func (wp *Plugin) Activate() {
 	wp.syncStoreWithConfig()
 	wp.store.LoadAvoidSet(wp.cfg.GetAvoidSet())
 
-	workers := runtime.NumCPU()
-	if wp.cfg != nil && wp.cfg.MaxConcurrentProcessors > 0 {
-		workers = wp.cfg.MaxConcurrentProcessors
-	}
+	workers := resolvePipelineWorkers(wp.cfg, runtime.NumCPU())
 	// Start Pipeline
 	wp.pipeline.Start(workers)
 
@@ -681,10 +735,15 @@ func (wp *Plugin) SetNextWallpaper(monitorID int, forceImmediate bool) {
 	freq := wp.cfg.GetWallpaperChangeFrequency()
 	duration := freq.Duration()
 
+	cmd := CmdNextAuto
+	if forceImmediate {
+		cmd = CmdNext
+	}
+
 	for _, id := range ids {
 		if id == 0 {
 			// Primary always immediate
-			wp.dispatch(id, CmdNextAuto)
+			wp.dispatch(id, cmd)
 			continue
 		}
 
@@ -703,7 +762,7 @@ func (wp *Plugin) SetNextWallpaper(monitorID int, forceImmediate bool) {
 			})
 		} else {
 			log.Debugf("[Stagger] Executing IMMEDIATE update for monitor %d (Force: %v, StaggerCfg: %v)", id, forceImmediate, stagger)
-			wp.dispatch(id, CmdNextAuto)
+			wp.dispatch(id, cmd)
 		}
 	}
 }
@@ -804,15 +863,18 @@ func (wp *Plugin) TogglePauseMonitorAction(monitorID int) {
 }
 
 // IsMonitorPaused returns the current pause state of a specific monitor.
-// NOTE: State.Paused is written by the MC actor goroutine (single writer).
-// This read is safe for UI display purposes; exact timing is not critical.
 func (wp *Plugin) IsMonitorPaused(monitorID int) bool {
 	wp.monMu.RLock()
-	defer wp.monMu.RUnlock()
-	if mc, ok := wp.Monitors[monitorID]; ok {
-		return mc.State.Paused
+	mc, ok := wp.Monitors[monitorID]
+	if !ok {
+		wp.monMu.RUnlock()
+		return false
 	}
-	return false
+	mc.mu.RLock()
+	paused := mc.State.Paused
+	mc.mu.RUnlock()
+	wp.monMu.RUnlock()
+	return paused
 }
 
 // GetShortcutsDisabled returns whether hotkeys are disabled.
@@ -955,13 +1017,18 @@ func (wp *Plugin) TriggerOpenSettings() {
 }
 
 func (wp *Plugin) ViewCurrentImageOnWeb(monitorID int) {
+	var viewURL string
 	wp.monMu.RLock()
-	defer wp.monMu.RUnlock()
 	if mc, ok := wp.Monitors[monitorID]; ok {
-		if mc.State.CurrentImage.ViewURL != "" {
-			if u, err := url.Parse(mc.State.CurrentImage.ViewURL); err == nil && wp.manager != nil {
-				_ = wp.manager.OpenURL(u)
-			}
+		mc.mu.RLock()
+		viewURL = mc.State.CurrentImage.ViewURL
+		mc.mu.RUnlock()
+	}
+	wp.monMu.RUnlock()
+
+	if viewURL != "" {
+		if u, err := url.Parse(viewURL); err == nil && wp.manager != nil {
+			_ = wp.manager.OpenURL(u)
 		}
 	}
 }
@@ -1017,6 +1084,9 @@ func (wp *Plugin) ToggleFavorite(img provider.Image) {
 		}
 		img.IsFavorited = true
 		wp.store.SetFavorited(img.ID, true)
+		if wp.cfg != nil {
+			wp.cfg.RecordStoreRatingFavorite()
+		}
 
 		// Responsiveness Fix: Reset Favorites page counter so the new file is detected immediately
 		wp.downloadMutex.Lock()
@@ -1160,6 +1230,9 @@ func (wp *Plugin) SyncMonitors(force bool) {
 		log.Printf("[ERROR] DynamicSync: Failed to get monitors: %v", err)
 		return
 	}
+	if wp.cfg != nil {
+		wp.cfg.RecordKnownMonitors(current)
+	}
 
 	// Policy Decision Phase
 	// We do a quick check under lock to see if we even need to proceed,
@@ -1177,12 +1250,14 @@ func (wp *Plugin) SyncMonitors(force bool) {
 	log.Printf("[Sync] Display setup analysis complete. Actions: %d", len(actions))
 
 	changed := false
+	needsFetch := false
 
 	for _, action := range actions {
 		switch action.Type {
 		case SyncActionCreate:
 			wp.createMonitorControllerLocked(action.Monitor, force)
 			changed = true
+			needsFetch = true
 
 		case SyncActionUpdate:
 			m := action.Monitor
@@ -1192,6 +1267,7 @@ func (wp *Plugin) SyncMonitors(force bool) {
 				mc.Monitor = m
 				mc.mu.Unlock()
 				changed = true
+				needsFetch = true
 				go wp.SetNextWallpaper(m.ID, force)
 			}
 
@@ -1213,6 +1289,7 @@ func (wp *Plugin) SyncMonitors(force bool) {
 			}
 			wp.createMonitorControllerLocked(m, force)
 			changed = true
+			needsFetch = true
 
 		case SyncActionRemove:
 			id := action.MonitorID
@@ -1222,6 +1299,10 @@ func (wp *Plugin) SyncMonitors(force bool) {
 				changed = true
 			}
 		}
+	}
+
+	if needsFetch {
+		go wp.RequestFetch()
 	}
 
 	// Always Refresh UI for active monitors if anything changed or forced
@@ -1358,6 +1439,60 @@ func (wp *Plugin) MonitorDisplayLabel(monitorID int) string {
 	wp.monMu.RUnlock()
 	mon.ID = monitorID
 	return mon.DisplayLabel()
+}
+
+// getConnectedMonitorsSnapshot returns a sorted snapshot of currently connected monitors,
+// preferring live MonitorControllers when active and falling back to wp.os.GetMonitors().
+func (wp *Plugin) getConnectedMonitorsSnapshot() []Monitor {
+	wp.monMu.RLock()
+	if len(wp.Monitors) > 0 {
+		out := make([]Monitor, 0, len(wp.Monitors))
+		for _, mc := range wp.Monitors {
+			out = append(out, mc.Monitor)
+		}
+		wp.monMu.RUnlock()
+		sort.Slice(out, func(i, j int) bool {
+			return out[i].ID < out[j].ID
+		})
+		return out
+	}
+	wp.monMu.RUnlock()
+
+	if wp.os == nil {
+		return nil
+	}
+	monitors, err := wp.os.GetMonitors()
+	if err != nil {
+		return nil
+	}
+	if wp.cfg != nil && len(monitors) > 0 {
+		wp.cfg.RecordKnownMonitors(monitors)
+	}
+	return monitors
+}
+
+// hasConnectedTargetMonitor reports whether at least one connected monitor matches targetMonitors.
+// Empty targetMonitors ("All Displays") always returns true.
+func (wp *Plugin) hasConnectedTargetMonitor(targetMonitors []string) bool {
+	if len(targetMonitors) == 0 {
+		return true
+	}
+	connected := wp.getConnectedMonitorsSnapshot()
+	if len(connected) == 0 {
+		return false
+	}
+	targetSet := make(map[string]bool, len(targetMonitors))
+	for _, t := range targetMonitors {
+		if s := strings.TrimSpace(t); s != "" {
+			targetSet[s] = true
+		}
+	}
+	for _, m := range connected {
+		if targetSet[m.DeviceKey()] {
+			return true
+		}
+	}
+	return false
 }
 
 // requestMissResync triggers SyncMonitors (at most every 5s) when the cursor is
@@ -1510,6 +1645,19 @@ func (wp *Plugin) ResetFavorites() {
 
 // syncStoreWithConfig reconciles the image store with the current configuration.
 // It handles query activation, cache sizing, and derivative invalidation for processing modes.
+func (wp *Plugin) wireStoreCompatibilityCheck(imgStore *ImageStore) {
+	if imgStore == nil {
+		return
+	}
+	imgStore.SetDerivativeCompatibleFunc(func(img provider.Image, resW, resH int) bool {
+		resKey := fmt.Sprintf("%dx%d", resW, resH)
+		if img.GetTuning(resKey).FrameOverride != provider.FrameOverrideInherit {
+			return true
+		}
+		return wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, resW, resH) == nil
+	})
+}
+
 func (wp *Plugin) syncStoreWithConfig() {
 	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), wp.cfg.BuildProcessingFlags(), wp.cfg.GetActiveQueryIDs())
 }

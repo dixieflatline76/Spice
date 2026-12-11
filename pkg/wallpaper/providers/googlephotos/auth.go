@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
@@ -31,6 +32,15 @@ func NewAuthenticator(cfg *wallpaper.Config, client *http.Client) *Authenticator
 
 // StartOAuthFlow initiates the OAuth flow using PKCE.
 func (a *Authenticator) StartOAuthFlow(openURLFunc func(*url.URL) error) error {
+	return a.StartOAuthFlowWithContext(context.Background(), openURLFunc)
+}
+
+// StartOAuthFlowWithContext initiates the OAuth flow using PKCE and supports user cancellation.
+func (a *Authenticator) StartOAuthFlowWithContext(ctx context.Context, openURLFunc func(*url.URL) error) error {
+	if strings.TrimSpace(GoogleClientID) == "" {
+		return fmt.Errorf("google photos OAuth client ID is not configured in this build")
+	}
+
 	// 1. Generate PKCE Verifier and Challenge
 	verifier, err := generateRandomString(32)
 	if err != nil {
@@ -43,9 +53,9 @@ func (a *Authenticator) StartOAuthFlow(openURLFunc func(*url.URL) error) error {
 		return fmt.Errorf("failed to generate state: %w", err)
 	}
 
-	// 2. Setup Local Server for Callback
-	codeChan := make(chan string)
-	errChan := make(chan error)
+	// 2. Setup Local Server for Callback (buffered channels prevent handler goroutine leaks on timeout/cancel)
+	codeChan := make(chan string, 1)
+	errChan := make(chan error, 1)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
@@ -198,13 +208,18 @@ func (a *Authenticator) StartOAuthFlow(openURLFunc func(*url.URL) error) error {
 
 	// 5. Wait for Code
 	var code string
+	timer := time.NewTimer(2 * time.Minute)
+	defer timer.Stop()
 	select {
 	case code = <-codeChan:
 	case err := <-errChan:
-		server.Close()
+		_ = server.Close()
 		return err
-	case <-time.After(2 * time.Minute):
-		server.Close()
+	case <-ctx.Done():
+		_ = server.Close()
+		return ctx.Err()
+	case <-timer.C:
+		_ = server.Close()
 		return fmt.Errorf("authentication timed out")
 	}
 

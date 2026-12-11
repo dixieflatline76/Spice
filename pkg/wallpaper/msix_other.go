@@ -12,5 +12,6 @@ var (
 	msixDocumentStaging   string
 )
 
-func resolveMSIXPicturePath(p string) string  { return p }
-func resolveMSIXDocumentPath(p string) string { return p }
+func resolveMSIXPicturePath(p string) string              { return p }
+func resolveMSIXWallpaperPath(p string, _ int) string     { return p }
+func resolveMSIXDocumentPath(p string) string             { return p }

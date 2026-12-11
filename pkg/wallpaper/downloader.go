@@ -16,6 +16,8 @@ import (
 	"github.com/dixieflatline76/Spice/v2/util/log"
 )
 
+var errTargetMonitorOffline = errors.New("target monitor disconnected")
+
 // ProcessImageJob processes a single image download job.
 // It implements the Source + Derivative architecture:
 // 1. Ensure Master (Raw) exists.
@@ -47,6 +49,11 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 
 	// 0. Early Filtering (Optimization)
 	if err := wp.checkImageCompatibility(&img); err != nil {
+		if !errors.Is(err, errTargetMonitorOffline) {
+			wp.stampProcessingModeFlags(&img)
+			img.DerivativePaths = nil
+			img.FilePath = ""
+		}
 		return img, err
 	}
 
@@ -71,21 +78,32 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 		return provider.Image{}, fmt.Errorf("failed to ensure master (%s): %w", providerName, err)
 	}
 
-	// 2.5 Resolution Probing & Persistence (Fixes "Ghost Dimensions")
-	if img.Width == 0 || img.Height == 0 {
-		w, h, err := wp.probeDimensions(masterPath)
-		if err == nil {
-			img.Width = w
-			img.Height = h
-			log.Debugf("Probed dimensions for %s: %dx%d.", img.ID, w, h)
-		} else {
-			log.Printf("Warning: Failed to probe dimensions for %s: %v", img.ID, err)
+	// 2.5 Ground-Truth Resolution Probing & Persistence:
+	// Always decode the 32-byte local image header so img.Width/img.Height reflect the actual
+	// file on disk rather than untrusted remote API metadata hints.
+	prevW, prevH := img.Width, img.Height
+	if w, h, probeErr := wp.probeDimensions(masterPath); probeErr == nil {
+		if prevW > 0 && prevH > 0 && (w != prevW || h != prevH) {
+			log.Debugf("Ground-truth dimensions for %s (%dx%d) differ from API metadata (%dx%d); re-evaluating compatibility.", img.ID, w, h, prevW, prevH)
+			for k := range img.ProcessingFlags {
+				if strings.HasPrefix(k, "incompatible:") {
+					delete(img.ProcessingFlags, k)
+				}
+			}
 		}
+		img.Width = w
+		img.Height = h
+		log.Debugf("Probed dimensions for %s: %dx%d.", img.ID, w, h)
+	} else if img.Width == 0 || img.Height == 0 {
+		log.Printf("Warning: Failed to probe dimensions for %s: %v", img.ID, probeErr)
 	}
 
 	// 2.7 Multi-Monitor Compatibility & Rejection Tagging
 	// We check again now that we have REAL dimensions (either from API or Probing)
-	resolutions := wp.getResolutionsForDerivatives()
+	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
+	if hasTargetFilter && len(resolutions) == 0 {
+		return img, errTargetMonitorOffline
+	}
 	incompatibleCount := 0
 	for _, res := range resolutions {
 		resKey := fmt.Sprintf("%dx%d", res.Width, res.Height)
@@ -112,26 +130,14 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	// lands in the store via stateManagerLoop (Add or Update fallback).
 
 	if incompatibleCount == len(resolutions) && len(resolutions) > 0 {
+		wp.stampProcessingModeFlags(&img)
+		img.DerivativePaths = nil
+		img.FilePath = ""
 		return img, fmt.Errorf("incompatible image skipped (fits zero monitors)")
 	}
 
 	// 3. Ensure Derivative (Processed Image)
-	if img.ProcessingFlags == nil {
-		img.ProcessingFlags = make(map[string]bool)
-	}
-
-	// Refresh processing-mode flags from Config while preserving per-resolution metadata tags.
-	for k := range img.ProcessingFlags {
-		if !isProcessingMetadataFlag(k) {
-			delete(img.ProcessingFlags, k)
-		}
-	}
-	for k, v := range wp.cfg.BuildProcessingFlags() {
-		if isOtherProviderMuseumFlag(k, img.Provider) {
-			continue
-		}
-		img.ProcessingFlags[k] = v
-	}
+	wp.stampProcessingModeFlags(&img)
 
 	derivativePaths, err := wp.ensureDerivative(ctx, img, masterPath)
 	if err != nil {
@@ -197,7 +203,7 @@ func shouldDeepDeleteOnFailure(err error, hadExistingMaster bool) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errTargetMonitorOffline) {
 		return false
 	}
 	if !hadExistingMaster {
@@ -217,7 +223,7 @@ func (wp *Plugin) isCompatibleWithMonitor(providerID string, imgWidth, imgHeight
 		// Verify this specific image is eligible either via per-museum framing or VirtualFramingMode.
 		if wp.cfg != nil {
 			hasProviderFraming := providerID != "" && wp.cfg.GetMuseumFraming(providerID)
-			if !hasProviderFraming && !canRescueWithFraming(wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight) {
+			if !hasProviderFraming && !canRescueWithFraming(wp.cfg.GetVirtualFramingMode(), wp.cfg.GetTuning(), imgWidth, imgHeight, targetWidth, targetHeight) {
 				return fmt.Errorf("incompatible aspect ratio (virtual framing mode %v rejected %dx%d for %dx%d, provider=%s)",
 					wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight, providerID)
 			}
@@ -228,20 +234,18 @@ func (wp *Plugin) isCompatibleWithMonitor(providerID string, imgWidth, imgHeight
 }
 
 func (wp *Plugin) checkImageCompatibility(img *provider.Image) error {
+	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
+	if hasTargetFilter && len(resolutions) == 0 {
+		return errTargetMonitorOffline
+	}
 	if img.Width <= 0 || img.Height <= 0 {
 		return nil // Cannot check without dimensions
 	}
 
-	var resolutions []Resolution
-	monitors, err := wp.os.GetMonitors()
-	if err == nil && len(monitors) > 0 {
-		resolutions = GetUniqueResolutions(monitors)
-	}
-
-	// Fallback to primary if Sync is OFF or GetMonitors failed
-	if len(resolutions) == 0 {
+	// Fallback to primary desktop dimensions if unscoped and GetMonitors returned nothing
+	if len(resolutions) == 0 && wp.os != nil {
 		w, h, err := wp.os.GetDesktopDimension()
-		if err == nil {
+		if err == nil && w > 0 && h > 0 {
 			resolutions = append(resolutions, Resolution{Width: w, Height: h})
 		}
 	}
@@ -368,17 +372,7 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 		client = cp.GetClient()
 	}
 
-	reqUrl := img.Path
-	if rap, ok := imgProvider.(provider.ResolutionAwareProvider); ok {
-		// Attempt to get screen resolution to request a perfectly sized image
-		prefs := wp.manager.GetPreferences()
-		w, h := prefs.Int("screen_width"), prefs.Int("screen_height")
-		if w > 0 && h > 0 {
-			reqUrl = rap.WithResolution(reqUrl, w, h)
-		}
-	}
-
-	return wp.downloadMasterFile(ctx, client, reqUrl, masterPath, imgProvider)
+	return wp.downloadMasterFile(ctx, client, img.Path, masterPath, imgProvider)
 }
 
 func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, reqUrl, masterPath string, imgProvider provider.ImageProvider) (string, error) {
@@ -399,11 +393,13 @@ func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, r
 
 	resp, err := client.Do(req)
 	if err != nil {
+		wp.recordProviderError(imgProvider, ctx, err)
 		return "", err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		wp.recordProviderHTTPStatus(imgProvider, resp.StatusCode, resp.Header.Get("Retry-After"))
 		providerName := "Unknown"
 		if imgProvider != nil {
 			providerName = imgProvider.ID()
@@ -437,6 +433,7 @@ func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, r
 		return "", err
 	}
 
+	wp.recordProviderSuccess(imgProvider)
 	return masterPath, nil
 }
 
@@ -469,6 +466,30 @@ func (wp *Plugin) getBaseDerivativeDir() string {
 	return filepath.Join(FittedRootDir, modeDir, typeDir)
 }
 
+// stampProcessingModeFlags refreshes processing-mode flags from Config on img while preserving
+// per-resolution metadata tags ("incompatible:<WxH>", "VirtualFramed:<WxH>"). Stamping rejected
+// 0-monitor tombstones as well as valid derivatives ensures Store.Sync evicts stale tombstones
+// whenever fit, framing, or tuning.json settings change.
+func (wp *Plugin) stampProcessingModeFlags(img *provider.Image) {
+	if img.ProcessingFlags == nil {
+		img.ProcessingFlags = make(map[string]bool)
+	}
+	for k := range img.ProcessingFlags {
+		if !isProcessingMetadataFlag(k) {
+			delete(img.ProcessingFlags, k)
+		}
+	}
+	if wp.cfg == nil {
+		return
+	}
+	for k, v := range wp.cfg.BuildProcessingFlags() {
+		if isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
+		img.ProcessingFlags[k] = v
+	}
+}
+
 // ensureDerivative ensures the processed image exists for all detected monitor resolutions.
 // Returns a map of resolution "WxH" -> absolute path.
 func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, masterPath string) (map[string]string, error) {
@@ -478,10 +499,14 @@ func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, mast
 	}
 
 	ext := filepath.Ext(masterPath)
-	resolutions := wp.getResolutionsForDerivatives()
+	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
+	if hasTargetFilter && len(resolutions) == 0 {
+		return nil, errTargetMonitorOffline
+	}
 
 	// 1. Check if all exist
 	paths, allExist := wp.checkExistingDerivatives(img.ID, ext, derivativeDir, resolutions)
+	wp.preserveReusedDerivativeFlags(&img, paths)
 	if allExist && len(paths) > 0 {
 		return wp.ensurePrimaryPath(paths), nil
 	}
@@ -498,13 +523,98 @@ func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, mast
 	return wp.ensurePrimaryPath(paths), nil
 }
 
+func (wp *Plugin) preserveReusedDerivativeFlags(img *provider.Image, reusedPaths map[string]string) {
+	if wp.store == nil || len(reusedPaths) == 0 {
+		return
+	}
+	existing, ok := wp.store.GetByID(img.ID)
+	if !ok || len(existing.ProcessingFlags) == 0 {
+		return
+	}
+	if img.ProcessingFlags == nil {
+		img.ProcessingFlags = make(map[string]bool)
+	}
+	for resKey, path := range reusedPaths {
+		if resKey == "primary" || path == "" {
+			continue
+		}
+		if existing.DerivativePaths[resKey] == path && existing.ProcessingFlags["VirtualFramed:"+resKey] {
+			img.ProcessingFlags["VirtualFramed:"+resKey] = true
+		}
+	}
+}
+
 func (wp *Plugin) getResolutionsForDerivatives() []Resolution {
-	monitors, err := wp.os.GetMonitors()
-	if err != nil || len(monitors) == 0 {
-		log.Printf("Warning: No monitors found (or error: %v). Using Safe Fallback (1920x1080).", err)
+	monitors := wp.getConnectedMonitorsSnapshot()
+	if len(monitors) == 0 {
+		log.Printf("Warning: No monitors found. Using Safe Fallback (1920x1080).")
 		monitors = []Monitor{{ID: 0, Name: "Fallback", Rect: image.Rect(0, 0, 1920, 1080)}}
 	}
 	return GetUniqueResolutions(monitors)
+}
+
+// getResolutionsForQuery returns the unique target resolutions for queryID and whether
+// queryID carries an explicit TargetMonitors filter. When hasFilter is true and no
+// targeted monitor is currently connected, it returns (nil, true) so callers keep
+// the query dormant without falling back to untargeted screens.
+func (wp *Plugin) getResolutionsForQuery(queryID string) (resolutions []Resolution, hasFilter bool) {
+	if wp.cfg == nil || queryID == "" {
+		return wp.getResolutionsForDerivatives(), false
+	}
+	targets := wp.cfg.GetQueryTargetMonitors(queryID)
+	if len(targets) == 0 {
+		return wp.getResolutionsForDerivatives(), false
+	}
+	connected := wp.getConnectedMonitorsSnapshot()
+	if len(connected) == 0 {
+		return nil, true
+	}
+	targetSet := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		if s := strings.TrimSpace(t); s != "" {
+			targetSet[s] = true
+		}
+	}
+	var matched []Monitor
+	for _, m := range connected {
+		if targetSet[m.DeviceKey()] {
+			matched = append(matched, m)
+		}
+	}
+	if len(matched) == 0 {
+		return nil, true
+	}
+	return GetUniqueResolutions(matched), true
+}
+
+// queryResolutionFloor returns the component-wise minimum (width, height) across all connected
+// displays targeted by queryID. For mixed-orientation setups (e.g., 3440x1440 + 1600x2560),
+// returning (1600, 1440) filters out universally undersized candidates at the search API without
+// starving portrait displays of 2160x3840 wallpapers, while Gate 0 enforces exact per-display
+// (imgW >= monW && imgH >= monH) pairs prior to downloading.
+func (wp *Plugin) queryResolutionFloor(queryID string) (int, int) {
+	resolutions, hasFilter := wp.getResolutionsForQuery(queryID)
+	if hasFilter && len(resolutions) == 0 {
+		return 0, 0
+	}
+	if len(resolutions) == 0 && wp.os != nil {
+		if w, h, err := wp.os.GetDesktopDimension(); err == nil && w > 0 && h > 0 {
+			return w, h
+		}
+	}
+	if len(resolutions) == 0 {
+		return 0, 0
+	}
+	minW, minH := resolutions[0].Width, resolutions[0].Height
+	for _, r := range resolutions[1:] {
+		if r.Width > 0 && r.Width < minW {
+			minW = r.Width
+		}
+		if r.Height > 0 && r.Height < minH {
+			minH = r.Height
+		}
+	}
+	return minW, minH
 }
 
 func (wp *Plugin) checkExistingDerivatives(imgID, ext, derivativeDir string, resolutions []Resolution) (map[string]string, bool) {

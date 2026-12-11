@@ -10,7 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/dixieflatline76/Spice/v2/config"
@@ -33,7 +36,11 @@ var msixPackageFamilyName string
 var (
 	msixPictureStaging  string // %USERPROFILE%\Pictures\SpiceWallpapers
 	msixDocumentStaging string // %USERPROFILE%\Documents\Spice
+	msixMonitorSlots    sync.Map
+	msixLegacySweepOnce sync.Once
 )
+
+var knownWallpaperExts = []string{".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 func init() {
 	msixPackageFamilyName = detectMSIXFamilyName()
@@ -86,6 +93,95 @@ func detectMSIXFamilyName() string {
 // outside the MSIX container by staging them into %USERPROFILE%\Pictures\SpiceWallpapers.
 func resolveMSIXPicturePath(imagePath string) string {
 	return resolveMSIXStagedPath(imagePath, msixPictureStaging, true)
+}
+
+// resolveMSIXWallpaperPath stages a wallpaper derivative into a fixed per-monitor
+// alternating A/B slot (monitor_<ID>_a.<ext> <-> monitor_<ID>_b.<ext>) so:
+//   - N monitors stage concurrently with zero cross-monitor lock or file collision,
+//   - Paused monitors retain their active slot untouched across thousands of rotations on other displays,
+//   - Staged paths remain ~55 chars (immune to Win32 MAX_PATH 260), and
+//   - Disk usage stays bounded at <= 2*N files forever without periodic directory scans.
+func resolveMSIXWallpaperPath(imagePath string, monitorID int) string {
+	if msixPackageFamilyName == "" || msixPictureStaging == "" {
+		return imagePath
+	}
+
+	if _, err := os.Stat(imagePath); err != nil {
+		log.Printf("MSIX: Source wallpaper does not exist: %s", imagePath)
+		return imagePath
+	}
+
+	if err := os.MkdirAll(msixPictureStaging, 0755); err != nil {
+		log.Printf("MSIX: Failed to create wallpaper staging dir %s: %v", msixPictureStaging, err)
+		return imagePath
+	}
+
+	stagingDir := msixPictureStaging
+	msixLegacySweepOnce.Do(func() {
+		go cleanupLegacyMSIXWallpapers(stagingDir)
+	})
+
+	actual, _ := msixMonitorSlots.LoadOrStore(monitorID, &atomic.Uint64{})
+	seq := actual.(*atomic.Uint64).Add(1)
+	slot := "b"
+	if seq&1 == 1 {
+		slot = "a"
+	}
+
+	ext := strings.ToLower(filepath.Ext(imagePath))
+	if ext == "" {
+		ext = ".jpg"
+	}
+	slotBase := fmt.Sprintf("monitor_%d_%s", monitorID, slot)
+	stagedPath := filepath.Join(stagingDir, slotBase+ext)
+
+	if err := copyFile(imagePath, stagedPath); err != nil {
+		log.Printf("MSIX: Failed to stage wallpaper %s -> %s: %v", imagePath, stagedPath, err)
+		return imagePath
+	}
+
+	// Remove any previous file on this exact (monitorID, slot) that had a different image extension.
+	for _, candidateExt := range knownWallpaperExts {
+		if candidateExt != ext {
+			_ = os.Remove(filepath.Join(stagingDir, slotBase+candidateExt))
+		}
+	}
+
+	return stagedPath
+}
+
+func cleanupLegacyMSIXWallpapers(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, "monitor_") && !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		if strings.HasPrefix(name, ".spice_stage_") {
+			if info, infoErr := e.Info(); infoErr == nil && now.Sub(info.ModTime()) < 5*time.Minute {
+				continue
+			}
+		}
+		if os.Remove(filepath.Join(dir, name)) == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		log.Printf("MSIX: Cleaned up %d legacy staged wallpaper file(s) from %s", removed, dir)
+	}
+}
+
+func resetMSIXStagingStateForTest() {
+	msixMonitorSlots = sync.Map{}
+	msixLegacySweepOnce = sync.Once{}
 }
 
 // resolveMSIXDocumentPath ensures HTML/document files are accessible by external applications (e.g. web browsers)
@@ -148,7 +244,7 @@ func resolveMSIXStagedPath(srcPath, baseStagingDir string, flat bool) string {
 	return stagedPath
 }
 
-// copyFile copies src to dst atomically using a temp file + rename.
+// copyFile copies src to dst atomically using a unique temp file + rename.
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
@@ -156,11 +252,11 @@ func copyFile(src, dst string) error {
 	}
 	defer in.Close()
 
-	tmp := dst + ".tmp"
-	out, err := os.Create(tmp)
+	out, err := os.CreateTemp(filepath.Dir(dst), ".spice_stage_*")
 	if err != nil {
 		return fmt.Errorf("create temp: %w", err)
 	}
+	tmp := out.Name()
 
 	_, err = io.Copy(out, in)
 	closeErr := out.Close()

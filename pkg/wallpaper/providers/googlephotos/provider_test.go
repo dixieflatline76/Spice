@@ -3,11 +3,14 @@ package googlephotos
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/dixieflatline76/Spice/v2/pkg/provider"
 	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestProvider_Basics(t *testing.T) {
@@ -72,4 +75,30 @@ func TestProvider_EnrichImage(t *testing.T) {
 	img, err := p.EnrichImage(context.Background(), provider.Image{}) // Mock helper? No, just provider.Image
 	assert.NoError(t, err)
 	assert.Empty(t, img.ID)
+}
+
+func TestProvider_FetchImages_NamespacesLocalListingIDsWithoutDoublePrefix(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/local/google_photos/album-guid-1/images", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"id": "LocalFolder_album-guid-1_001_PXL", "url": "http://127.0.0.1/a.jpg", "attribution": "Winter Cruise"},
+			{"id": "GooglePhotos_LocalFolder_album-guid-1_002_PXL", "url": "http://127.0.0.1/b.jpg", "attribution": "Winter Cruise"}
+		]`))
+	}))
+	defer srv.Close()
+
+	parsed, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+
+	p := NewProvider(&wallpaper.Config{}, srv.Client())
+	p.apiHost = parsed.Host
+
+	imgs, err := p.FetchImages(context.Background(), "googlephotos://album-guid-1", 1)
+	require.NoError(t, err)
+	require.Len(t, imgs, 2)
+	assert.Equal(t, "GooglePhotos_LocalFolder_album-guid-1_001_PXL", imgs[0].ID,
+		"GooglePhotos must namespace LocalFolder_* IDs with GooglePhotos_ so startup migration never creates duplicate IDs")
+	assert.Equal(t, "GooglePhotos_LocalFolder_album-guid-1_002_PXL", imgs[1].ID,
+		"Already-namespaced GooglePhotos_* IDs must not be double-prefixed")
 }

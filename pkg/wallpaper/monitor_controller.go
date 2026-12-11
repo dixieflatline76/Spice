@@ -127,27 +127,31 @@ type MonitorController struct {
 	// is set, it returns false (and records nothing) when another monitor is
 	// already showing imageID. An empty imageID clears the monitor's record.
 	// Nil disables cross-monitor de-duplication.
-	ClaimImage    func(monitorID int, imageID string, force bool) bool
-	pendingUpdate bool // Flag to indicate Store content has changed
+	ClaimImage           func(monitorID int, imageID string, force bool) bool
+	pendingUpdate        bool   // Flag to indicate Store content has changed
+	lastQueryFilterEpoch uint64 // Last observed Config.GetQueryFilterEpoch()
 }
 
 // NewMonitorController creates a new actor for managing a specific monitor's state.
 func NewMonitorController(id int, m Monitor, store StoreInterface, fm *FileManager, os OS, cfg *Config, processor ImageProcessor) *MonitorController {
 	paused := false
+	var initEpoch uint64
 	if cfg != nil {
 		paused = cfg.IsMonitorPaused(m.DevicePath)
+		initEpoch = cfg.GetQueryFilterEpoch()
 	}
 
 	return &MonitorController{
-		ID:         id,
-		Monitor:    m,
-		Commands:   make(chan Command, 50),
-		TuningChan: make(chan provider.TuningOptions, 50), // Buffer slightly more to prevent blocking during bursts
-		Store:      store,
-		fm:         fm,
-		os:         os,
-		cfg:        cfg,
-		processor:  processor,
+		ID:                   id,
+		Monitor:              m,
+		Commands:             make(chan Command, 50),
+		TuningChan:           make(chan provider.TuningOptions, 50), // Buffer slightly more to prevent blocking during bursts
+		Store:                store,
+		fm:                   fm,
+		os:                   os,
+		cfg:                  cfg,
+		processor:            processor,
+		lastQueryFilterEpoch: initEpoch,
 		State: &MonitorState{
 			CurrentID:  "",
 			History:    make([]string, 0),
@@ -184,8 +188,61 @@ func (mc *MonitorController) Run(ctx context.Context) {
 
 	// Initial update channel
 	updateCh := mc.Store.GetUpdateChannel()
+	var deferredCmd *Command
+	commandsOpen := true
+
+	processCmd := func(cmd Command) {
+		extraSkips := 0
+		if cmd == CmdNext && commandsOpen {
+		drainLoop:
+			for {
+				select {
+				case nextQueued, ok := <-mc.Commands:
+					if !ok {
+						commandsOpen = false
+						break drainLoop
+					}
+					if nextQueued == CmdNext {
+						extraSkips++
+					} else {
+						c := nextQueued
+						deferredCmd = &c
+						break drainLoop
+					}
+				default:
+					break drainLoop
+				}
+			}
+		}
+
+		mc.mu.Lock()
+		if extraSkips > 0 && len(mc.State.ShuffleIDs) > 0 {
+			mc.State.RandomPos = (mc.State.RandomPos + extraSkips) % len(mc.State.ShuffleIDs)
+			log.Debugf("[Monitor %d] Coalesced %d queued CmdNext burst presses", mc.ID, extraSkips)
+		}
+		mc.handleCommand(cmd)
+		mc.mu.Unlock()
+	}
+
+	var commandsCh <-chan Command = mc.Commands
 
 	for {
+		if !commandsOpen {
+			commandsCh = nil
+		}
+		if deferredCmd != nil {
+			select {
+			case <-ctx.Done():
+				log.Debugf("[Monitor %d] Stopping controller", mc.ID)
+				return
+			default:
+			}
+			cmd := *deferredCmd
+			deferredCmd = nil
+			processCmd(cmd)
+			continue
+		}
+
 		select {
 		case <-ctx.Done():
 			log.Debugf("[Monitor %d] Stopping controller", mc.ID)
@@ -206,11 +263,16 @@ func (mc *MonitorController) Run(ctx context.Context) {
 				mc.next(false)
 				mc.mu.Unlock()
 			}
-		case cmd := <-mc.Commands:
-			mc.mu.Lock()
-			mc.handleCommand(cmd)
-			mc.mu.Unlock()
-		case tuning := <-mc.TuningChan:
+		case cmd, ok := <-commandsCh:
+			if !ok {
+				log.Debugf("[Monitor %d] Commands channel closed; stopping controller", mc.ID)
+				return
+			}
+			processCmd(cmd)
+		case tuning, ok := <-mc.TuningChan:
+			if !ok {
+				return
+			}
 			mc.mu.Lock()
 			mc.reprocessWithTuning(tuning)
 			mc.mu.Unlock()
@@ -284,8 +346,8 @@ func (mc *MonitorController) next(manual bool) {
 	width, height := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
 	resKey := fmt.Sprintf("%dx%d", width, height)
 
-	// 1. Get/Refresh Bucket
-	bucketIDs := mc.Store.GetIDsForResolution(resKey)
+	// 1. Get/Refresh Bucket (filtered by per-display query targeting when configured)
+	bucketIDs := mc.getEligibleBucketIDs(resKey)
 	if len(bucketIDs) == 0 {
 		if mc.OnFetchRequest != nil {
 			mc.OnFetchRequest()
@@ -302,7 +364,14 @@ func (mc *MonitorController) next(manual bool) {
 	// Incremental strategy: when the pool grows or swaps entries at cache cap,
 	// scatter new images into the unplayed portion of the deck while preserving
 	// played items. Full rebuilds only happen on deck exhaustion or pure shrinkage.
-	if len(mc.State.ShuffleIDs) != len(bucketIDs) || mc.pendingUpdate {
+	var currentEpoch uint64
+	if mc.cfg != nil {
+		currentEpoch = mc.cfg.GetQueryFilterEpoch()
+	}
+	filterChanged := currentEpoch != mc.lastQueryFilterEpoch
+	mc.lastQueryFilterEpoch = currentEpoch
+
+	if len(mc.State.ShuffleIDs) != len(bucketIDs) || mc.pendingUpdate || filterChanged {
 		mc.reconcileShuffle(bucketIDs)
 	}
 	mc.pendingUpdate = false // Always consume the pending update
@@ -586,13 +655,38 @@ func (mc *MonitorController) growShuffle(bucketIDs []string) {
 		mc.ID, len(newIDs), mc.State.RandomPos, len(mc.State.ShuffleIDs))
 }
 
+func (mc *MonitorController) getEligibleBucketIDs(resKey string) []string {
+	rawIDs := mc.Store.GetIDsForResolution(resKey)
+	if len(rawIDs) == 0 || mc.cfg == nil {
+		return rawIDs
+	}
+	monKey := mc.Monitor.DeviceKey()
+	scoped, disallowed := mc.cfg.DisallowedQueriesForMonitor(monKey)
+	if !scoped || len(disallowed) == 0 {
+		return rawIDs
+	}
+	if qf, ok := mc.Store.(interface {
+		FilterIDsExcludingQueries(ids []string, disallowed map[string]bool) []string
+	}); ok {
+		return qf.FilterIDsExcludingQueries(rawIDs, disallowed)
+	}
+	eligible := make([]string, 0, len(rawIDs))
+	for _, id := range rawIDs {
+		img, ok := mc.Store.GetByID(id)
+		if !ok || !disallowed[img.SourceQueryID] {
+			eligible = append(eligible, id)
+		}
+	}
+	return eligible
+}
+
 func (mc *MonitorController) updateShuffle() {
 	log.Debugf("[Monitor %d] Updating shuffle state...", mc.ID)
 	width, height := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
 	resKey := fmt.Sprintf("%dx%d", width, height)
 
-	// Get current active bucket
-	bucketIDs := mc.Store.GetIDsForResolution(resKey)
+	// Get current active bucket (filtered by per-display query targeting)
+	bucketIDs := mc.getEligibleBucketIDs(resKey)
 
 	// Rebuild shuffle with new config state
 	mc.rebuildShuffle(bucketIDs)
@@ -726,6 +820,7 @@ func (mc *MonitorController) applyImage(img provider.Image) bool {
 	mc.State.CurrentImage = img
 	mc.State.CurrentImage.FilePath = path // Ensure state reflects actual file used
 
+	setStart := time.Now()
 	log.Printf("[Monitor %d] Setting wallpaper: %s", mc.ID, path)
 	if err := mc.os.SetWallpaper(path, mc.ID); err != nil {
 		log.Printf("[ERROR] [Monitor %d] Failed to set wallpaper: %v", mc.ID, err)
@@ -738,6 +833,7 @@ func (mc *MonitorController) applyImage(img provider.Image) bool {
 		}
 		return false
 	}
+	log.Debugf("[Monitor %d] OS SetWallpaper completed in %dms", mc.ID, time.Since(setStart).Milliseconds())
 	mc.Store.MarkSeen(path)
 
 	if mc.OnWallpaperChanged != nil {
