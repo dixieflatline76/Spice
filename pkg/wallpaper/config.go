@@ -57,20 +57,21 @@ type Config struct {
 	assetMgr          *asset.Manager  // Asset manager
 	AvoidSet          map[string]bool `json:"avoid_set"` // Set of image URLs to avoid
 	avoidMap          sync.Map        // Thread-safe map for InAvoidSet checks
-	userid           string
-	mu               sync.RWMutex  // Mutex for thread-safe access
-	queryFilterEpoch atomic.Uint64 // Monotonic epoch bumped whenever config/query filters change
+	userid            string
+	mu                sync.RWMutex  // Mutex for thread-safe access
+	queryFilterEpoch  atomic.Uint64 // Monotonic epoch bumped whenever config/query filters change
+	ratingRotations   atomic.Int64  // Lock-free rotation counter cached for O(1) Store rating milestone checks
 	// Advanced
-	LogLevel                string          `json:"-"`
-	MaxConcurrentProcessors int             `json:"-"`
+	LogLevel                string             `json:"-"`
+	MaxConcurrentProcessors int                `json:"-"`
 	VirtualFramingFallback  bool               `json:"virtual_framing_fallback"`
 	VirtualFramingMode      VirtualFramingMode `json:"virtual_framing_mode"`
 	VirtualFramingModeSet   bool               `json:"virtual_framing_mode_set,omitempty"`
 	MuseumFraming           map[string]bool    `json:"museum_framing"`
-	VirtualWallColor        VirtualWallMode `json:"virtual_wall_color"`
-	VirtualPaperMatting     bool            `json:"virtual_paper_matting"`
-	VirtualFrameSize        float64         `json:"virtual_frame_size"`
-	Tuning                  TuningConfig    `json:"-"`
+	VirtualWallColor        VirtualWallMode    `json:"virtual_wall_color"`
+	VirtualPaperMatting     bool               `json:"virtual_paper_matting"`
+	VirtualFrameSize        float64            `json:"virtual_frame_size"`
+	Tuning                  TuningConfig       `json:"-"`
 
 	// Callbacks
 	QueryRemovedCallback      func(queryID string) `json:"-"`
@@ -297,6 +298,7 @@ func (c *Config) loadFromPrefs() error {
 	for i := range c.Queries {
 		c.Queries[i].TargetMonitors = normalizeTargetMonitors(c.Queries[i].TargetMonitors)
 	}
+	c.ratingRotations.Store(int64(c.IntWithFallback(StoreRatingRotationsPrefKey, 0)))
 	c.queryFilterEpoch.Add(1)
 
 	return nil

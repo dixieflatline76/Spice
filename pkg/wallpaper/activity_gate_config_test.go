@@ -101,6 +101,12 @@ func TestConfig_ActivityGatePrefKeysUnique(t *testing.T) {
 		GameModePrefKey,
 		GateGameProcessesPrefKey,
 		GateGraceMinutesPrefKey,
+		StoreRatingInstallUnixPrefKey,
+		StoreRatingRotationsPrefKey,
+		StoreRatingFavoritesPrefKey,
+		StoreRatingPromptedVersionPrefKey,
+		StoreRatingLastPromptedUnixPrefKey,
+		StoreRatingLastAttemptUnixPrefKey,
 	}
 	seen := make(map[string]bool, len(keys))
 	for _, k := range keys {

@@ -438,6 +438,23 @@ func (wp *Plugin) Name() string {
 	return i18n.T("Wallpaper")
 }
 
+// ClaimStoreRatingPrompt implements ui.StoreRatingAdvisor, suppressing prompts whenever
+// ActivityGate has paused background activity (fullscreen app, game, or battery saver).
+func (wp *Plugin) ClaimStoreRatingPrompt(appVersion string, now time.Time) bool {
+	if wp == nil || wp.cfg == nil || wp.IsGateSuppressed() {
+		return false
+	}
+	return wp.cfg.ClaimStoreRatingPrompt(appVersion, now)
+}
+
+// CompleteStoreRatingPrompt implements ui.StoreRatingAdvisor.
+func (wp *Plugin) CompleteStoreRatingPrompt(appVersion string, now time.Time, shownOrDismissed bool) {
+	if wp == nil || wp.cfg == nil {
+		return
+	}
+	wp.cfg.CompleteStoreRatingPrompt(appVersion, now, shownOrDismissed)
+}
+
 func (wp *Plugin) stopAllWorkers() {
 	log.Print("Stopping all workers...")
 	wp.interrupt.Set(true)
@@ -456,6 +473,31 @@ func (wp *Plugin) stopAllWorkers() {
 	}
 }
 
+// defaultPipelineWorkers computes the default background image-processing worker count
+// from runtime.NumCPU() (OS logical processors / hardware threads).
+// Caps at min(numCPU/2, 8) with a floor of 2 (or 1 on single-vCPU hosts) so SMT desktops
+// and laptops stay responsive and quiet without manual tuning.
+func defaultPipelineWorkers(numCPU int) int {
+	if numCPU <= 1 {
+		return 1
+	}
+	return min(max(2, numCPU/2), 8)
+}
+
+func resolvePipelineWorkers(cfg *Config, numCPU int) int {
+	if cfg != nil {
+		if cfg.MaxConcurrentProcessors > 0 {
+			return cfg.MaxConcurrentProcessors
+		}
+		if cfg.Preferences != nil {
+			if prefMax := cfg.GetMaxConcurrentProcessors(); prefMax > 0 {
+				return prefMax
+			}
+		}
+	}
+	return defaultPipelineWorkers(numCPU)
+}
+
 // Activate starts the wallpaper rotation.
 func (wp *Plugin) Activate() {
 	if wp.cancel != nil {
@@ -471,6 +513,10 @@ func (wp *Plugin) Activate() {
 	wp.pipeline = pipeline
 	wp.jobSubmitter = pipeline
 	wp.downloadMutex.Unlock()
+
+	if wp.cfg != nil {
+		wp.cfg.EnsureStoreRatingInstallRecorded(time.Now())
+	}
 
 	if err := wp.fm.EnsureDirs(); err != nil {
 		log.Printf("Warning: Error ensuring directories: %v. Some features may be limited.", err)
@@ -510,7 +556,12 @@ func (wp *Plugin) Activate() {
 		// Create actor for each monitor
 		mc := NewMonitorController(m.ID, m, wp.store, wp.fm, wp.os, wp.cfg, wp.imgProcessor)
 		mc.OnWallpaperChanged = func(img provider.Image, monitorID int) {
-			go wp.updateTrayMenuUI(img, monitorID)
+			go func() {
+				if wp.cfg != nil {
+					wp.cfg.RecordStoreRatingRotation()
+				}
+				wp.updateTrayMenuUI(img, monitorID)
+			}()
 		}
 		mc.OnFavoriteRequest = func(img provider.Image) {
 			go wp.ToggleFavorite(img) // Defensive: ensure never called under mc.mu
@@ -549,10 +600,7 @@ func (wp *Plugin) Activate() {
 	wp.syncStoreWithConfig()
 	wp.store.LoadAvoidSet(wp.cfg.GetAvoidSet())
 
-	workers := runtime.NumCPU()
-	if wp.cfg != nil && wp.cfg.MaxConcurrentProcessors > 0 {
-		workers = wp.cfg.MaxConcurrentProcessors
-	}
+	workers := resolvePipelineWorkers(wp.cfg, runtime.NumCPU())
 	// Start Pipeline
 	wp.pipeline.Start(workers)
 
@@ -1036,6 +1084,9 @@ func (wp *Plugin) ToggleFavorite(img provider.Image) {
 		}
 		img.IsFavorited = true
 		wp.store.SetFavorited(img.ID, true)
+		if wp.cfg != nil {
+			wp.cfg.RecordStoreRatingFavorite()
+		}
 
 		// Responsiveness Fix: Reset Favorites page counter so the new file is detected immediately
 		wp.downloadMutex.Lock()

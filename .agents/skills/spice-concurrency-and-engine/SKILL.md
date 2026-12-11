@@ -130,5 +130,13 @@ Never duplicate bespoke `CircuitBreaker` structs inside individual providers. Sp
 3. **Layer 3 — Global Progressive Dry-Source Starvation Backoff (`RequestFetch` in `pkg/wallpaper/wallpaper.go`)**:
    - Untargeted background fetch triggers track `store.UsableCount()`; if a fetch cycle yields zero net new usable wallpapers, `dryFetchStreak` escalates the global retry cooldown progressively (`1m -> 5m -> 15m -> 60m`), resetting automatically whenever `UsableCount` grows or user query/settings mutations set `wp.starvationReset`.
 
+---
+
+## 7. Mandatory Pre-Completion Verification & `>= 90%` Coverage Gate
+
+Before declaring any engine, concurrency, or provider task complete, follow [`.agents/skills/spice-verification-and-coverage/SKILL.md`](../spice-verification-and-coverage/SKILL.md):
+- Format modified `.go` files first (`gofmt -w`), then run `make check-i18n`, `golangci-lint run --timeout=10m ./...`, `make security`, dead-proxy `make test`, `go test -race` on touched packages, and `make build-win-amd64` / `make build-msix` — with **zero** file edits after verification.
+- Verify via `go test -coverprofile` + `go tool cover -func` that all new/modified non-OS-syscall files and functions achieve **`>= 90%` statement coverage** and package coverage does not regress.
+
 
 

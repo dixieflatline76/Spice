@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
 	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
 )
@@ -14,6 +16,18 @@ type Plugin interface {
 	CreateTrayMenu() *schema.MenuSchema                           // Returns menu items to add to the tray.
 	CreatePrefsSchema(setting.SettingsManager) *schema.TabsSchema // Returns declarative preferences tabs.
 	Init(PluginManager)                                           // Injects the preferences.
+}
+
+// StoreRatingAdvisor is an optional capability interface implemented by plugins that track
+// user-engagement milestones for polite, non-intrusive App Store rating prompts.
+type StoreRatingAdvisor interface {
+	// ClaimStoreRatingPrompt checks whether the user has met engagement milestones and cooldowns,
+	// atomically reserving a prompt attempt so concurrent UI events cannot double-prompt.
+	ClaimStoreRatingPrompt(appVersion string, now time.Time) bool
+	// CompleteStoreRatingPrompt records the outcome of a native OS rating prompt.
+	// When shownOrDismissed is true, the user is marked prompted for appVersion;
+	// when false (e.g. transient network/window failure), only the 24h retry backoff applies.
+	CompleteStoreRatingPrompt(appVersion string, now time.Time, shownOrDismissed bool)
 }
 
 // Notifier is a function that notifies the user.

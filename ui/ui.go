@@ -46,16 +46,16 @@ import (
 // SpiceApp represents the application
 type SpiceApp struct {
 	fyne.App
-	assetMgr     *asset.Manager
-	trayMenu     *fyne.Menu
-	splash       fyne.Window   // Splash window for initial setup
-	notifiers    []ui.Notifier // List of notifiers to activate
-	plugins      []ui.Plugin   // List of plugins to activate
-	os           OS            // Operating system interface
-	appConfig    *config.AppConfig
-	prefsWindow  fyne.Window        // Singleton preferences window
-	prefsTabs    *container.AppTabs // Reference to the main tabs in preferences
-	tabItems     map[string]*container.TabItem
+	assetMgr          *asset.Manager
+	trayMenu          *fyne.Menu
+	splash            fyne.Window   // Splash window for initial setup
+	notifiers         []ui.Notifier // List of notifiers to activate
+	plugins           []ui.Plugin   // List of plugins to activate
+	os                OS            // Operating system interface
+	appConfig         *config.AppConfig
+	prefsWindow       fyne.Window        // Singleton preferences window
+	prefsTabs         *container.AppTabs // Reference to the main tabs in preferences
+	tabItems          map[string]*container.TabItem
 	trayMu            sync.Mutex
 	trayDebounce      *time.Timer
 	trayIconSet       bool
@@ -284,6 +284,11 @@ func (sa *SpiceApp) CreateTrayMenu() {
 	if updItem != nil {
 		items = append(items, updItem)
 	}
+	if config.IsStoreDistribution() {
+		items = append(items, sa.CreateMenuItem(i18n.T("Rate Spice"), func() {
+			sa.openManualStoreReview()
+		}, "rate.png"))
+	}
 	items = append(items, sa.CreateMenuItem(i18n.T("About Spice"), func() {
 		sa.CreateAboutSplash()
 	}, "tray.png"))
@@ -402,6 +407,11 @@ func (sa *SpiceApp) LockTrayMenu(activeWindow fyne.Window) {
 	sa.trayMu.Unlock()
 	if updItem != nil {
 		items = append(items, updItem)
+	}
+	if config.IsStoreDistribution() {
+		items = append(items, sa.CreateMenuItem(i18n.T("Rate Spice"), func() {
+			sa.openManualStoreReview()
+		}, "rate.png"))
 	}
 	items = append(items, sa.CreateMenuItem(i18n.T("About Spice"), func() {
 		sa.CreateAboutSplash()
@@ -649,6 +659,10 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		centerWindowOnMonitor(sa.prefsWindow, monBounds)
 		sa.prefsWindow.Show()
 		sa.prefsWindow.RequestFocus()
+		if initialTab == "" {
+			pw := sa.prefsWindow
+			sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
+		}
 		return
 	}
 
@@ -752,6 +766,10 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		if sm != nil {
 			sm.showQueuedDialogs()
 		}
+		if initialTab == "" {
+			pw := prefsWindow
+			sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
+		}
 	}()
 }
 
@@ -769,10 +787,12 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 		return nil
 	}
 
-	sm := NewSettingsManager(sa.prefsWindow)
+	pw := sa.prefsWindow
+	sm := NewSettingsManager(pw)
 	sm.(*SettingsManager).queueDialogs = queueDialogs
 	sm.RegisterOnSettingsSaved(func() {
 		sa.RebuildTrayMenu()
+		sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
 	})
 
 	// --- General Tab ---
@@ -1700,6 +1720,8 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 	// -- Shared state --
 	activeOpts := effectiveOpts
 	processing := false
+	var tuneOpen atomic.Bool
+	tuneOpen.Store(true)
 
 	// -- Mutable content container (swapped between grid and overlay) --
 	contentStack := container.NewStack()
@@ -1770,6 +1792,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 					fyne.Do(func() {
 						buildContent()
 					})
+					sa.scheduleStoreReviewForWindow(w, tuneOpen.Load)
 				})
 			})
 			gridContainer.Add(cell)
@@ -1824,6 +1847,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 				fyne.Do(func() {
 					buildContent()
 				})
+				sa.scheduleStoreReviewForWindow(w, tuneOpen.Load)
 			})
 		}, autoBtn)
 
@@ -1866,6 +1890,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 			onSelect(activeOpts, func() {
 				processing = false
 				fyne.Do(func() { buildContent() })
+				sa.scheduleStoreReviewForWindow(w, tuneOpen.Load)
 			})
 		}
 
@@ -2005,6 +2030,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 	centerWindowOnMonitor(w, monitorBounds)
 
 	w.SetOnClosed(func() {
+		tuneOpen.Store(false)
 		sa.os.TransformToBackground()
 		if onClose != nil {
 			onClose()

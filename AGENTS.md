@@ -100,7 +100,27 @@ wp.monMu -> mc.mu -> store.mu -> saveMu
    - To verify locally that no test leaks live network calls, run with a dead proxy (`HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost go test ./...`).
 
 4. **Keep Scratch Plans & Private Roadmaps Out of Git (`plans/`)**:
-   - Never commit AI task plans, risk assessments, brainstorming docs, or unreleased product roadmaps to the public repository. Store them in the conversation artifact/scratch directory or in the local gitignored `plans/` folder. Only polished user and contributor documentation for shipped features belongs in `docs/`.
+   - Never commit AI task plans, risk assessments, brainstorming docs, or unreleased product roadmaps to the public repository. Store them in the conversation artifact/scratch directory or in the local gitignored `plans/` folder (never place temporary `.go` files inside `<repo>/scratch/`, as `./...` lint/test targets walk all subdirectories). Only polished user and contributor documentation for shipped features belongs in `docs/`.
+
+---
+
+## 6. Mandatory Pre-Completion Full-Suite `make` & `>= 90%` Coverage Gate
+
+Never declare a coding task complete based only on targeted `go test` or `go build` commands. Before reporting completion on **any** code change (see `.agents/skills/spice-verification-and-coverage/SKILL.md`):
+
+1. **Format First — Zero Post-Verify Edits**:
+   - Format modified `.go` files (`gofmt -w <modified_files>`) **before** running verification. **Never** edit or run `gofmt -w` on any file after the final verification suite completes; if any file changes, re-run the suite.
+2. **Run the Actual `make` Verification Suite Sequentially** (never run parallel `golangci-lint` processes):
+   - `make check-i18n`
+   - `golangci-lint run --timeout=10m ./...`
+   - `make security` (`gosec`)
+   - Hermetic dead-proxy `make test` (`HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost make test`) + `go test -race` on all modified packages (including `-tags msstore` / `-tags appstore` when Store code is touched).
+   - Platform `make` builds (`make build-win-amd64` and `make build-msix` / `make build-msix-dev` on Windows; `make build-darwin-arm64` / `make build-darwin-appstore-arm64` on macOS).
+3. **Enforce the `>= 90%` Test Coverage Threshold**:
+   - Measure coverage with `go test -coverprofile` + `go tool cover -func` (saving `.out` files to `<artifactDir>/scratch/`, outside the repo).
+   - **New & Modified Code (`>= 90%`)**: Every newly added or modified non-OS-syscall Go file/function must achieve **`>= 90%` statement coverage** (keep Win32/WinRT/Cocoa CGO syscall shells thin around pure, hermetic Go logic).
+   - **Zero Package Coverage Regression**: Never let any `>= 90%` package drop below **`90.0%`**, and never regress package-level coverage on touched packages below their pre-change baseline.
+
 
 
 
