@@ -40,7 +40,7 @@ Acquire locks strictly in this order to prevent deadlocks:
 ```text
 wp.monMu -> mc.mu -> store.mu -> saveMu
 ```
-- `wp.downloadMutex`, `wp.globalFetchMu`, `wp.queryCancelMu`, `favProvider.mu`, and `gate.mu` are independent and must **never** be nested with `wp.monMu` or `mc.mu`.
+- `wp.downloadMutex`, `wp.globalFetchMu`, `wp.queryCancelMu`, `wp.providerCooldowns.mu`, `favProvider.mu`, and `gate.mu` are independent and must **never** be nested with `wp.monMu` or `mc.mu`.
 - `wp.shownMu` (guards `wp.shownImages`, the cross-monitor "image on screen" record used by `claimImage`) is a **leaf lock**: it may be taken while holding `wp.monMu` or `mc.mu`, but nothing else may be acquired while holding it.
 - **Never hold `wp.monMu` when calling into Fyne (`fyne.Do`, widget updates, or tray menu updates)**. Snapshot state under `monMu`, release the lock, and then invoke Fyne.
 - Window creation or UI mutation from background goroutines (e.g., HTTP API handlers or OS file picker goroutines) **must** use `fyne.Do(...)`.
@@ -73,6 +73,8 @@ wp.monMu -> mc.mu -> store.mu -> saveMu
    - API metadata `Width`/`Height` is an untrusted pre-download Gate 0 hint; `probeDimensions(masterPath)` (`image.DecodeConfig`) must **always** run on the Master file and overwrite `img.Width`/`img.Height` with on-disk ground truth before Gate 2.7.
 5. **Strict `O(1)` `Next` / `Prev` Rotation Hot Path (`monitor_controller.go`, `store.go`, `config.go`, `wallpaper.go`, `windows.go`)**:
    - Steady-state `Next`/`Prev` must remain `O(1)`: skip `reconcileShuffle` via atomic `Config.QueryFilterEpoch()` + `lastRawBucketCount`, use `ImageStore.idIndex` for `O(1)` `GetByID` / `FilterIDsExcludingQueries`, never acquire `Config.mu` inside per-image loops, dispatch manual `CmdNext` (not staggered `CmdNextAuto`) on `SetNextWallpaper(-1, true)`, coalesce rapid `CmdNext` bursts, and keep Win32 `monitorID -> DevicePath` cached.
+6. **Centralized Provider Pacing, Cooldown & Starvation Backoff (`dispatcher.go`, `provider_cooldown.go`, `wallpaper.go`, `pkg/provider/provider.go`)**:
+   - Never roll bespoke circuit breakers inside individual providers: use `PacedProvider` + fair-queuing `Dispatcher.pump`, the Engine's `ProviderCooldownTracker` (tunable in `tuning.json`, draining queued jobs on `429` or consecutive `401`/`403`/`5xx`/timeout failures), and `RequestFetch`'s `1m -> 5m -> 15m -> 60m` progressive starvation backoff (see `.agents/skills/spice-concurrency-and-engine/SKILL.md` §6).
 
 ---
 

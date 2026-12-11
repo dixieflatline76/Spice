@@ -341,7 +341,7 @@ func (w *windowsOS) SetWallpaper(imagePath string, monitorID int) error {
 
 	// Resolve MSIX-virtualized path so explorer.exe (outside the container)
 	// can find the file when setting it via IDesktopWallpaper COM API.
-	imagePath = resolveMSIXPicturePath(imagePath)
+	imagePath = resolveMSIXWallpaperPath(imagePath, monitorID)
 
 	imagePathUTF16, err := syscall.UTF16PtrFromString(imagePath)
 	if err != nil {

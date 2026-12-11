@@ -93,3 +93,22 @@ func TestMenuItem_Remove(t *testing.T) {
 	}
 	quit()
 }
+
+func TestSetBeforeMenuOpen(t *testing.T) {
+	defer SetBeforeMenuOpen(nil)
+
+	calls := 0
+	SetBeforeMenuOpen(func() {
+		calls++
+	})
+	runBeforeMenuOpen()
+	if calls != 1 {
+		t.Fatalf("expected 1 beforeMenuOpen invocation, got %d", calls)
+	}
+
+	SetBeforeMenuOpen(nil)
+	runBeforeMenuOpen()
+	if calls != 1 {
+		t.Fatalf("expected nil beforeMenuOpen to be a no-op, got %d", calls)
+	}
+}

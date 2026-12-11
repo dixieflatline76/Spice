@@ -17,6 +17,7 @@ type Dispatcher struct {
 
 	apiLimiterFunc     func(provider.ImageProvider) *rate.Limiter
 	processLimiterFunc func(provider.ImageProvider) *rate.Limiter
+	throttleCheckFunc  func(provider.ImageProvider) bool
 
 	mu        sync.Mutex
 	providers map[string]chan DownloadJob
@@ -39,6 +40,27 @@ func NewDispatcher(
 		providers:          make(map[string]chan DownloadJob),
 		wg:                 wg,
 	}
+}
+
+// SetThrottleCheck registers an Engine-level cooldown predicate checked by each provider pump
+// so queued jobs for a newly-throttled provider are drained immediately without occupying workers.
+func (d *Dispatcher) SetThrottleCheck(fn func(provider.ImageProvider) bool) {
+	d.mu.Lock()
+	d.throttleCheckFunc = fn
+	d.mu.Unlock()
+}
+
+func (d *Dispatcher) isProviderThrottled(pr provider.ImageProvider) bool {
+	if pr == nil {
+		return false
+	}
+	if tp, ok := pr.(provider.ThrottledProvider); ok && tp.IsThrottled() {
+		return true
+	}
+	d.mu.Lock()
+	fn := d.throttleCheckFunc
+	d.mu.Unlock()
+	return fn != nil && fn(pr)
 }
 
 // Submit enqueues a job into its provider-specific pump.
@@ -103,6 +125,11 @@ func (d *Dispatcher) pump(pr provider.ImageProvider, inChan <-chan DownloadJob) 
 				continue
 			}
 
+			// Short-circuit queued jobs immediately if the provider entered cooldown
+			if d.isProviderThrottled(pr) {
+				continue
+			}
+
 			// Natively pace the job emission into the downstream queue.
 			// This completely isolates any cooldown periods to this specific goroutine.
 			if apiLimiter != nil {
@@ -113,8 +140,8 @@ func (d *Dispatcher) pump(pr provider.ImageProvider, inChan <-chan DownloadJob) 
 				}
 			}
 
-			// Ensure context wasn't cancelled during the first wait
-			if job.Ctx != nil && job.Ctx.Err() != nil {
+			// Ensure context wasn't cancelled or provider throttled during the first wait
+			if (job.Ctx != nil && job.Ctx.Err() != nil) || d.isProviderThrottled(pr) {
 				continue
 			}
 
@@ -124,6 +151,10 @@ func (d *Dispatcher) pump(pr provider.ImageProvider, inChan <-chan DownloadJob) 
 				} else {
 					_ = processLimiter.Wait(d.ctx)
 				}
+			}
+
+			if (job.Ctx != nil && job.Ctx.Err() != nil) || d.isProviderThrottled(pr) {
+				continue
 			}
 
 			// Job is perfectly paced. Ready for instant generic execution.

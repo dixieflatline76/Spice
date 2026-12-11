@@ -49,6 +49,11 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 
 	// 0. Early Filtering (Optimization)
 	if err := wp.checkImageCompatibility(&img); err != nil {
+		if !errors.Is(err, errTargetMonitorOffline) {
+			wp.stampProcessingModeFlags(&img)
+			img.DerivativePaths = nil
+			img.FilePath = ""
+		}
 		return img, err
 	}
 
@@ -125,26 +130,14 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	// lands in the store via stateManagerLoop (Add or Update fallback).
 
 	if incompatibleCount == len(resolutions) && len(resolutions) > 0 {
+		wp.stampProcessingModeFlags(&img)
+		img.DerivativePaths = nil
+		img.FilePath = ""
 		return img, fmt.Errorf("incompatible image skipped (fits zero monitors)")
 	}
 
 	// 3. Ensure Derivative (Processed Image)
-	if img.ProcessingFlags == nil {
-		img.ProcessingFlags = make(map[string]bool)
-	}
-
-	// Refresh processing-mode flags from Config while preserving per-resolution metadata tags.
-	for k := range img.ProcessingFlags {
-		if !isProcessingMetadataFlag(k) {
-			delete(img.ProcessingFlags, k)
-		}
-	}
-	for k, v := range wp.cfg.BuildProcessingFlags() {
-		if isOtherProviderMuseumFlag(k, img.Provider) {
-			continue
-		}
-		img.ProcessingFlags[k] = v
-	}
+	wp.stampProcessingModeFlags(&img)
 
 	derivativePaths, err := wp.ensureDerivative(ctx, img, masterPath)
 	if err != nil {
@@ -230,7 +223,7 @@ func (wp *Plugin) isCompatibleWithMonitor(providerID string, imgWidth, imgHeight
 		// Verify this specific image is eligible either via per-museum framing or VirtualFramingMode.
 		if wp.cfg != nil {
 			hasProviderFraming := providerID != "" && wp.cfg.GetMuseumFraming(providerID)
-			if !hasProviderFraming && !canRescueWithFraming(wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight) {
+			if !hasProviderFraming && !canRescueWithFraming(wp.cfg.GetVirtualFramingMode(), wp.cfg.GetTuning(), imgWidth, imgHeight, targetWidth, targetHeight) {
 				return fmt.Errorf("incompatible aspect ratio (virtual framing mode %v rejected %dx%d for %dx%d, provider=%s)",
 					wp.cfg.GetVirtualFramingMode(), imgWidth, imgHeight, targetWidth, targetHeight, providerID)
 			}
@@ -400,11 +393,13 @@ func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, r
 
 	resp, err := client.Do(req)
 	if err != nil {
+		wp.recordProviderError(imgProvider, ctx, err)
 		return "", err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		wp.recordProviderHTTPStatus(imgProvider, resp.StatusCode, resp.Header.Get("Retry-After"))
 		providerName := "Unknown"
 		if imgProvider != nil {
 			providerName = imgProvider.ID()
@@ -438,6 +433,7 @@ func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, r
 		return "", err
 	}
 
+	wp.recordProviderSuccess(imgProvider)
 	return masterPath, nil
 }
 
@@ -470,6 +466,30 @@ func (wp *Plugin) getBaseDerivativeDir() string {
 	return filepath.Join(FittedRootDir, modeDir, typeDir)
 }
 
+// stampProcessingModeFlags refreshes processing-mode flags from Config on img while preserving
+// per-resolution metadata tags ("incompatible:<WxH>", "VirtualFramed:<WxH>"). Stamping rejected
+// 0-monitor tombstones as well as valid derivatives ensures Store.Sync evicts stale tombstones
+// whenever fit, framing, or tuning.json settings change.
+func (wp *Plugin) stampProcessingModeFlags(img *provider.Image) {
+	if img.ProcessingFlags == nil {
+		img.ProcessingFlags = make(map[string]bool)
+	}
+	for k := range img.ProcessingFlags {
+		if !isProcessingMetadataFlag(k) {
+			delete(img.ProcessingFlags, k)
+		}
+	}
+	if wp.cfg == nil {
+		return
+	}
+	for k, v := range wp.cfg.BuildProcessingFlags() {
+		if isOtherProviderMuseumFlag(k, img.Provider) {
+			continue
+		}
+		img.ProcessingFlags[k] = v
+	}
+}
+
 // ensureDerivative ensures the processed image exists for all detected monitor resolutions.
 // Returns a map of resolution "WxH" -> absolute path.
 func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, masterPath string) (map[string]string, error) {
@@ -486,6 +506,7 @@ func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, mast
 
 	// 1. Check if all exist
 	paths, allExist := wp.checkExistingDerivatives(img.ID, ext, derivativeDir, resolutions)
+	wp.preserveReusedDerivativeFlags(&img, paths)
 	if allExist && len(paths) > 0 {
 		return wp.ensurePrimaryPath(paths), nil
 	}
@@ -500,6 +521,27 @@ func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, mast
 	}
 
 	return wp.ensurePrimaryPath(paths), nil
+}
+
+func (wp *Plugin) preserveReusedDerivativeFlags(img *provider.Image, reusedPaths map[string]string) {
+	if wp.store == nil || len(reusedPaths) == 0 {
+		return
+	}
+	existing, ok := wp.store.GetByID(img.ID)
+	if !ok || len(existing.ProcessingFlags) == 0 {
+		return
+	}
+	if img.ProcessingFlags == nil {
+		img.ProcessingFlags = make(map[string]bool)
+	}
+	for resKey, path := range reusedPaths {
+		if resKey == "primary" || path == "" {
+			continue
+		}
+		if existing.DerivativePaths[resKey] == path && existing.ProcessingFlags["VirtualFramed:"+resKey] {
+			img.ProcessingFlags["VirtualFramed:"+resKey] = true
+		}
+	}
 }
 
 func (wp *Plugin) getResolutionsForDerivatives() []Resolution {

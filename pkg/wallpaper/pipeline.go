@@ -71,6 +71,13 @@ func NewPipeline(ctx context.Context, cfg *Config, store *ImageStore, processor 
 	return p
 }
 
+// SetThrottleCheck wires an Engine-level provider cooldown predicate into the Dispatcher.
+func (p *Pipeline) SetThrottleCheck(fn func(provider.ImageProvider) bool) {
+	if p != nil && p.dispatcher != nil {
+		p.dispatcher.SetThrottleCheck(fn)
+	}
+}
+
 // Start starts the worker pool.
 func (p *Pipeline) Start(workerCount int) {
 	log.Printf("Starting Pipeline with %d workers", workerCount)

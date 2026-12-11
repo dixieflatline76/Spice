@@ -1235,6 +1235,7 @@ func systrayLeftClick() {
 		return
 	}
 
+	runBeforeMenuOpen()
 	wt.showMenu()
 }
 
@@ -1244,5 +1245,6 @@ func systrayRightClick() {
 		return
 	}
 
+	runBeforeMenuOpen()
 	wt.showMenu()
 }

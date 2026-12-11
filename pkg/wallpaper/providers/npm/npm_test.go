@@ -3,7 +3,9 @@ package npm
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 )
 
@@ -150,5 +152,38 @@ func TestNPMProvider_ParseURL_RejectsArbitraryURLs(t *testing.T) {
 	p := NewProvider(nil, http.DefaultClient)
 	if _, err := p.ParseURL("https://wallhaven.cc/search?q=cyberpunk"); err == nil {
 		t.Fatal("expected ParseURL to return error for non-query curated museum provider")
+	}
+}
+
+type npmRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f npmRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNPMProvider_FetchImages_AbortsEarlyAndReturnsErrorOnConsecutive403(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	client := &http.Client{
+		Transport: npmRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u, _ := req.URL.Parse(srv.URL + req.URL.RequestURI())
+			req.URL = u
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+	p := NewProvider(nil, client)
+
+	imgs, err := p.FetchImages(context.Background(), "npm_masterpieces", 1)
+	if err == nil {
+		t.Fatal("expected non-nil error when upstream NPM returns consecutive 403 Forbidden responses")
+	}
+	if len(imgs) != 0 {
+		t.Fatalf("expected 0 images, got %d", len(imgs))
+	}
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("expected early abort after 3 consecutive 403s, got %d requests", got)
 	}
 }

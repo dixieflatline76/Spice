@@ -619,9 +619,10 @@ func TestVirtualFramingMode_BalancedVsAggressiveGeometryAndPersistence(t *testin
 	assert.Equal(t, FramingOff, GetConfig(legacyPrefsFalse).GetVirtualFramingMode())
 
 	// 2. Geometry checks on Dual Monitor: 3440x1440 (21:9 ultrawide) + 1600x2560 (10:16 portrait)
-	assert.False(t, canRescueWithFraming(FramingBalanced, 0, 100, 3440, 1440))
-	assert.False(t, canRescueWithFraming(VirtualFramingMode(99), 2000, 2000, 3440, 1440))
-	assert.False(t, canRescueWithFraming(FramingBalanced, 4000, 400, 1920, 1080), "Extreme 10:1 ribbon (<35% fill) should be skipped in Balanced")
+	defTuning := DefaultTuningConfig()
+	assert.False(t, canRescueWithFraming(FramingBalanced, defTuning, 0, 100, 3440, 1440))
+	assert.False(t, canRescueWithFraming(VirtualFramingMode(99), defTuning, 2000, 2000, 3440, 1440))
+	assert.False(t, canRescueWithFraming(FramingBalanced, defTuning, 4000, 400, 1920, 1080), "Extreme 10:1 ribbon (<52% fill) should be skipped in Balanced")
 
 	ResetConfig()
 	dualCfg := GetConfig(NewMockPreferences())
@@ -649,18 +650,23 @@ func TestVirtualFramingMode_BalancedVsAggressiveGeometryAndPersistence(t *testin
 	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 5600, 2604, 3440, 1440))
 	assert.Error(t, wp.isCompatibleWithMonitor("Favorites", 5600, 2604, 1600, 2560))
 
-	// C. Near-Square (3600x3636): Balanced frames on BOTH Ultrawide and Portrait!
-	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 3440, 1440))
+	// C. Near-Square (3600x3636, shapeFit=0.414 on 21.5:9, 0.557 on 16:9, 0.631 on 10:16):
+	// Balanced rejects on 21.5:9 ultrawide (<0.52), frames on 16:9 (>=0.52), and fits Portrait!
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 2560, 1440))
 	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 1600, 2560))
 
-	// D. Vertical Scroll (3500x8750): Balanced rejects on Ultrawide, frames on Portrait!
+	// D. Vertical Scroll (3500x8750, 1:2.5): Balanced rejects on Ultrawide, fits Portrait!
 	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 3500, 8750, 3440, 1440))
 	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3500, 8750, 1600, 2560))
 
-	// E. Aggressive mode rescues both opposite-orientation pairs (when >= display size)!
+	// E. Aggressive mode loosens shapeFit to 0.28 (rescuing squares & 3:4 portraits on ultrawide and panoramas on portrait,
+	// while blocking extreme <0.28 1:2.5 vertical scroll ribbons on ultrawide)!
 	dualCfg.SetVirtualFramingMode(FramingAggressive)
 	assert.NoError(t, wp.isCompatibleWithMonitor("Favorites", 5600, 2604, 1600, 2560))
-	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3500, 8750, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 3600, 3636, 3440, 1440))
+	assert.NoError(t, wp.isCompatibleWithMonitor("MetMuseum", 4500, 6000, 3440, 1440))
+	assert.Error(t, wp.isCompatibleWithMonitor("MetMuseum", 3500, 8750, 3440, 1440), "Extreme 1:2.5 vertical scroll (shapeFit 0.167 < 0.28) must not render as a postage-stamp ribbon on ultrawide")
 	// Undersized images are NEVER rescued even in Aggressive mode!
 	assert.Error(t, wp.isCompatibleWithMonitor("StatensMuseumForKunst", 1600, 1072, 3440, 1440))
 

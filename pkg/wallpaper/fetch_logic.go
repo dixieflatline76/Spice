@@ -112,12 +112,10 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 				go func(q ImageQuery, p provider.ImageProvider) {
 					defer wg.Done()
 
-					// Pattern: Early Exit (Circuit Breaker)
-					if tp, ok := p.(provider.ThrottledProvider); ok {
-						if tp.IsThrottled() {
-							log.Printf("Provider %s is currently throttled. Skipping fetch for query %s.", p.ID(), q.ID)
-							return
-						}
+					// Pattern: Early Exit (Engine Cooldown & Provider Circuit Breaker)
+					if wp.isProviderThrottled(p) {
+						log.Printf("Provider %s is currently throttled/in cooldown. Skipping fetch for query %s.", p.ID(), q.ID)
+						return
 					}
 
 					// Pattern: Pacing Penalty OUTSIDE of CPU semaphore
@@ -175,6 +173,9 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 // RefreshImagesAndPulse triggers a fetch and then updates the wallpaper.
 func (wp *Plugin) RefreshImagesAndPulse() {
 	go func() {
+		if wp.cfg != nil {
+			wp.cfg.ReloadTuning()
+		}
 		// Optimization: Removed Master Reset (Page 1) to prevent cache churn on Settings Apply.
 		// Pages are now persistent per session or until Nightly Refresh.
 
@@ -290,6 +291,7 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 
 	images, err := p.FetchImages(ctx, fetchURL, page)
 	if err != nil {
+		wp.recordProviderError(p, fetchCtx, err)
 		log.Printf("Provider %s fetch failed: %v", q.Provider, err)
 		return
 	}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dixieflatline76/Spice/v2/docs/collections"
+	"github.com/dixieflatline76/Spice/v2/pkg/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -87,20 +89,67 @@ func TestSMK_PolicyFreeAdapterLeavesRejectionToEngine(t *testing.T) {
 	assert.Equal(t, 1072, kms317.Height)
 	assert.Equal(t, "https://api.smk.dk/api/v1/thumbnail/394a0fb5-bfa0-4e19-b512-f3d54853da3e.jpg", kms317.Path)
 
-	// 2. KMS1 uses original ImageNative chain without rewriting URLs in the provider
+	// 2. KMS1 prefers direct unscaled IIIF master URL when image_iiif_id is present (bypassing slow /api/v1/download/ proxy)
 	kms1, err := p.fetchArtworkDetails(context.Background(), "KMS1")
 	require.NoError(t, err)
 	require.NotNil(t, kms1)
 	assert.Equal(t, 7174, kms1.Width)
 	assert.Equal(t, 5536, kms1.Height)
-	assert.Equal(t, "https://api.smk.dk/api/v1/download/native-url/KMS1.jpg", kms1.Path)
+	assert.Equal(t, "https://iip.smk.dk/iiif/jp2/9g54xm869_KMS1-cropped.tif.jp2/full/max/0/default.jpg", kms1.Path)
 
-	// 3. Curated smk.json retains KMS317 and DEP42 (no monitor-specific manifest pruning)
+	// 3. Provider implements PacedProvider so Dispatcher paces SMK requests fairly
+	var paced provider.PacedProvider = p
+	assert.Greater(t, paced.GetAPIPacing().Milliseconds(), int64(0))
+	assert.Greater(t, paced.GetProcessPacing().Milliseconds(), int64(0))
+
+	// 4. Curated smk.json retains KMS317 and DEP42 (no monitor-specific manifest pruning)
 	smkBytes, err := collections.FS.ReadFile("smk.json")
 	require.NoError(t, err)
 	rawSMK := string(smkBytes)
 	assert.Contains(t, rawSMK, `"KMS317"`)
 	assert.Contains(t, rawSMK, `"DEP42"`)
+}
+
+func TestSMK_FetchImages_PageBatchAndConsecutiveFailurePropagation(t *testing.T) {
+	var failHits atomic.Int32
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failHits.Add(1)
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	defer failSrv.Close()
+
+	failClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u, _ := req.URL.Parse(failSrv.URL + req.URL.RequestURI())
+			req.URL = u
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+	failProv := NewProvider(nil, failClient)
+	imgs, err := failProv.FetchImages(context.Background(), CollectionHighlights, 1)
+	require.Error(t, err, "SMK FetchImages must propagate upstream failure instead of returning (nil, nil)")
+	assert.Empty(t, imgs)
+	assert.Equal(t, int32(3), failHits.Load(), "SMK FetchImages must abort early after 3 consecutive upstream errors")
+
+	var okHits atomic.Int32
+	okSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		okHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"items":[{"titles":[{"title":"Work","language":"en"}],"artist":["Artist"],"image_width":4000,"image_height":3000,"image_iiif_id":"https://iip.smk.dk/iiif/jp2/work.tif.jp2"}]}`))
+	}))
+	defer okSrv.Close()
+
+	okClient := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u, _ := req.URL.Parse(okSrv.URL + req.URL.RequestURI())
+			req.URL = u
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+	okProv := NewProvider(nil, okClient)
+	page1, err := okProv.FetchImages(context.Background(), CollectionHighlights, 1)
+	require.NoError(t, err)
+	assert.Len(t, page1, 15, "SMK page size should be capped at 15 items per page")
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

@@ -53,15 +53,13 @@ func TestParseURL(t *testing.T) {
 	}
 }
 
-func TestGetIIIFURL(t *testing.T) {
-	// This tests the dynamic aspect ratio URL construction
+func TestGetIIIFURL_UsesAllowlistedWidthSyntax(t *testing.T) {
 	imageID := "e9667990-97ee-173f-29f9-55d9aff5d918"
 
-	// We want a high-res landscape URL
-	got := getIIIFURL(imageID, 1920, 1080)
-
-	// Expected format using the ! notation for "fit within"
-	expected := "https://www.artic.edu/iiif/2/e9667990-97ee-173f-29f9-55d9aff5d918/full/!1920,1080/0/default.jpg"
+	// AIC's Cantaloupe IIIF allowlist rejects !W,H bounding boxes (e.g. !4096,4096 -> HTTP 403)
+	// and serves width-only allowlisted tiers up to 3000,.
+	got := getIIIFWidthURL(imageID, AICMasterIIIFWidth)
+	expected := "https://www.artic.edu/iiif/2/e9667990-97ee-173f-29f9-55d9aff5d918/full/3000,/0/default.jpg"
 	assert.Equal(t, expected, got)
 }
 
@@ -105,10 +103,11 @@ func TestFetchImages_SequentialOrder(t *testing.T) {
 	// In artic_impressionism we have 30 IDs, so pageSize 10 will return 10
 	assert.Len(t, images, 10)
 
-	// Just check the first few to ensure sequential order is maintained
+	// Just check the first few to ensure sequential order is maintained and allowlisted 3000, URLs are used
 	expectedPrefix := []string{"28560", "20684", "14655"}
 	for i, exp := range expectedPrefix {
 		assert.Equal(t, exp, images[i].ID)
+		assert.Equal(t, fmt.Sprintf("https://www.artic.edu/iiif/2/img-%s/full/3000,/0/default.jpg", exp), images[i].Path)
 	}
 }
 
@@ -125,10 +124,10 @@ func TestFetchThumbnails_TDD(t *testing.T) {
 
 	assert.Len(t, thumbnails, 2)
 	assert.Equal(t, "123", thumbnails[0].ID)
-	assert.Equal(t, "https://www.artic.edu/iiif/2/img-123/full/!800,800/0/default.jpg", thumbnails[0].URL)
+	assert.Equal(t, "https://www.artic.edu/iiif/2/img-123/full/843,/0/default.jpg", thumbnails[0].URL)
 	assert.Equal(t, "https://www.artic.edu/artworks/123", thumbnails[0].ViewURL)
 
 	assert.Equal(t, "456", thumbnails[1].ID)
-	assert.Equal(t, "https://www.artic.edu/iiif/2/img-456/full/!800,800/0/default.jpg", thumbnails[1].URL)
+	assert.Equal(t, "https://www.artic.edu/iiif/2/img-456/full/843,/0/default.jpg", thumbnails[1].URL)
 	assert.Equal(t, "https://www.artic.edu/artworks/456", thumbnails[1].ViewURL)
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/dixieflatline76/Spice/v2/pkg/curation"
 	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
@@ -95,6 +96,16 @@ func (p *Provider) SupportsUserQueries() bool {
 	return false
 }
 
+// GetAPIPacing implements provider.PacedProvider so Dispatcher spaces SMK metadata calls.
+func (p *Provider) GetAPIPacing() time.Duration {
+	return 300 * time.Millisecond
+}
+
+// GetProcessPacing implements provider.PacedProvider so Dispatcher spaces SMK IIIF image downloads.
+func (p *Provider) GetProcessPacing() time.Duration {
+	return 750 * time.Millisecond
+}
+
 func (p *Provider) ParseURL(webURL string) (string, error) {
 	return "", fmt.Errorf("user queries not supported for SMK")
 }
@@ -105,13 +116,13 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 		return nil, err
 	}
 
-	// Calculate slice bounds
-	start := (page - 1) * 50
+	const pageSize = 15
+	start := (page - 1) * pageSize
 	if start >= len(ids) {
 		return nil, nil // No more images
 	}
 
-	end := start + 50
+	end := start + pageSize
 	if end > len(ids) {
 		end = len(ids)
 	}
@@ -119,16 +130,36 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 	batch := ids[start:end]
 
 	var images []provider.Image
+	var firstErr error
+	consecutiveErrs := 0
 
 	for _, id := range batch {
+		if ctx.Err() != nil {
+			if len(images) == 0 {
+				return nil, ctx.Err()
+			}
+			break
+		}
 		img, err := p.fetchArtworkDetails(ctx, id)
 		if err != nil {
 			log.Printf("SMK: Error fetching artwork %s: %v", id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			consecutiveErrs++
+			if consecutiveErrs >= 3 {
+				break
+			}
 			continue
 		}
+		consecutiveErrs = 0
 		if img != nil {
 			images = append(images, *img)
 		}
+	}
+
+	if len(images) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 
 	return images, nil
@@ -173,6 +204,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 			Artist         []string `json:"artist"`
 			ImageThumbnail string   `json:"image_thumbnail"`
 			ImageNative    string   `json:"image_native"`
+			ImageIIIFID    string   `json:"image_iiif_id"`
 			ImageWidth     int      `json:"image_width"`
 			ImageHeight    int      `json:"image_height"`
 			FrontendURL    string   `json:"frontend_url"`
@@ -190,14 +222,19 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 
 	item := result.Items[0]
 
-	if item.ImageNative == "" && item.ImageThumbnail == "" {
-		return nil, nil // No image available
-	}
-
-	// Prefer native resolution, fallback to thumbnail URL.
-	imgURL := item.ImageNative
-	if imgURL == "" {
+	// Policy-free URL resolution: prefer direct unscaled IIIF master URL when SMK provides an IIIF ID
+	// (avoiding SMK's slow /api/v1/download/ export proxy), falling back unconditionally to ImageNative
+	// or ImageThumbnail without resolution or URL-substring filtering.
+	imgURL := ""
+	if item.ImageIIIFID != "" {
+		imgURL = fmt.Sprintf("%s/full/max/0/default.jpg", strings.TrimRight(item.ImageIIIFID, "/"))
+	} else if item.ImageNative != "" {
+		imgURL = item.ImageNative
+	} else if item.ImageThumbnail != "" {
 		imgURL = item.ImageThumbnail
+	}
+	if imgURL == "" {
+		return nil, nil // No image available
 	}
 
 	title := "Unknown"

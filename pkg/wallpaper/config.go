@@ -70,7 +70,7 @@ type Config struct {
 	VirtualWallColor        VirtualWallMode `json:"virtual_wall_color"`
 	VirtualPaperMatting     bool            `json:"virtual_paper_matting"`
 	VirtualFrameSize        float64         `json:"virtual_frame_size"`
-	Tuning                  TuningConfig    `json:"tuning"`
+	Tuning                  TuningConfig    `json:"-"`
 
 	// Callbacks
 	QueryRemovedCallback      func(queryID string) `json:"-"`
@@ -212,7 +212,7 @@ func GetConfig(p Preferences) *Config {
 			KnownMonitors:      make(map[string]string),
 			GameProcesses:      make([]string, 0),
 			userid:             u.Uid,
-			Tuning:             DefaultTuningConfig(),
+			Tuning:             LoadTuningConfig(config.GetWorkingDir()),
 		}
 		// Load config from file
 		if err := cfgInstance.loadFromPrefs(); err != nil {
@@ -1130,6 +1130,35 @@ func (c *Config) GetAssetManager() *asset.Manager {
 	return c.assetMgr
 }
 
+// GetTuning returns a thread-safe value snapshot of the active engine tuning configuration.
+func (c *Config) GetTuning() TuningConfig {
+	if c == nil {
+		return DefaultTuningConfig()
+	}
+	c.mu.RLock()
+	t := c.Tuning
+	c.mu.RUnlock()
+	return t
+}
+
+// ReloadTuning refreshes c.Tuning from DefaultTuningConfig() overlaid with any optional tuning.json
+// in Spice's working directory.
+func (c *Config) ReloadTuning() {
+	c.ReloadTuningFromDir(config.GetWorkingDir())
+}
+
+// ReloadTuningFromDir refreshes c.Tuning from DefaultTuningConfig() overlaid with any optional
+// <dir>/tuning.json file.
+func (c *Config) ReloadTuningFromDir(dir string) {
+	if c == nil {
+		return
+	}
+	loaded := LoadTuningConfig(dir)
+	c.mu.Lock()
+	c.Tuning = loaded
+	c.mu.Unlock()
+}
+
 // SetUnlockAspectRatio sets the unlock aspect ratio flag.
 func (c *Config) SetUnlockAspectRatio(enabled bool) {
 	c.mu.Lock()
@@ -1194,7 +1223,6 @@ func (c *Config) save() {
 	// and then marshal that object.
 
 	clone := &Config{
-		Tuning:                 c.Tuning,
 		VirtualFramingFallback: c.VirtualFramingFallback,
 		VirtualFramingMode:     c.VirtualFramingMode,
 		VirtualFramingModeSet:  c.VirtualFramingModeSet,
@@ -1606,6 +1634,7 @@ func (c *Config) BuildProcessingFlags() map[string]bool {
 		"FaceCrop":                               c.GetFaceCropEnabled(),
 		"FaceBoost":                              c.GetFaceBoostEnabled(),
 		"FrameFallback":                          framingMode != FramingOff,
+		"FrameMiter3D":                           framingMode != FramingOff,
 		"FrameBalanced":                          framingMode == FramingBalanced,
 		"FrameAggressive":                        framingMode == FramingAggressive,
 		"WallNeutral":                            wallColor == WallNeutral,
@@ -1613,7 +1642,24 @@ func (c *Config) BuildProcessingFlags() map[string]bool {
 		fmt.Sprintf("FrameSize_%.2f", frameSize): true,
 	}
 
+	defTuning := DefaultTuningConfig()
 	c.mu.RLock()
+	t := c.Tuning
+	if t.effectiveMaxQualityCropLoss() != defTuning.MaxQualityCropLoss ||
+		t.effectiveFlexibilityAbsoluteMaxLoss() != defTuning.FlexibilityAbsoluteMaxLoss {
+		flags[fmt.Sprintf("TuningCrop_%.3f_%.3f",
+			t.effectiveMaxQualityCropLoss(),
+			t.effectiveFlexibilityAbsoluteMaxLoss())] = true
+	}
+	if t.effectiveBalancedFramingMinShapeFit() != defTuning.BalancedFramingMinShapeFit ||
+		t.effectiveAggressiveFramingMinShapeFit() != defTuning.AggressiveFramingMinShapeFit {
+		flags[fmt.Sprintf("TuningFrame_%.3f_%.3f",
+			t.effectiveBalancedFramingMinShapeFit(),
+			t.effectiveAggressiveFramingMinShapeFit())] = true
+	}
+	if t.effectiveFaceDetectConfidence() != defTuning.FaceDetectConfidence {
+		flags[fmt.Sprintf("TuningFace_%.1f", t.effectiveFaceDetectConfidence())] = true
+	}
 	for provID, enabled := range c.MuseumFraming {
 		if enabled {
 			flags["MuseumFraming:"+provID] = true

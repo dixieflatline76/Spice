@@ -12,6 +12,8 @@ import (
 var (
 	systrayReady, systrayExit func()
 	tappedLeft, tappedRight   func()
+	beforeMenuOpenMu          sync.RWMutex
+	beforeMenuOpen            func()
 	systrayExitCalled         bool
 	menuItems                 = make(map[uint32]*MenuItem)
 	menuItemsLock             sync.RWMutex
@@ -184,6 +186,23 @@ func SetOnTapped(f func()) {
 
 func SetOnSecondaryTapped(f func()) {
 	tappedRight = f
+}
+
+// SetBeforeMenuOpen registers a hook invoked synchronously right before the native
+// popup menu is displayed on platforms that open menus on demand (e.g. Windows).
+func SetBeforeMenuOpen(f func()) {
+	beforeMenuOpenMu.Lock()
+	beforeMenuOpen = f
+	beforeMenuOpenMu.Unlock()
+}
+
+func runBeforeMenuOpen() {
+	beforeMenuOpenMu.RLock()
+	fn := beforeMenuOpen
+	beforeMenuOpenMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 // AddMenuItem adds a menu item with the designated title and tooltip.

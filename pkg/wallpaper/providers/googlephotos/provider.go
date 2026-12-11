@@ -152,14 +152,19 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 		return nil, err
 	}
 
+	prefix := p.ID() + "_"
 	var images []provider.Image
 	for _, item := range items {
 		viewURL := item.ProductURL
 		if viewURL == "" {
 			viewURL = item.URL
 		}
+		imgID := item.ID
+		if imgID != "" && !strings.HasPrefix(imgID, prefix) {
+			imgID = prefix + imgID
+		}
 		images = append(images, provider.Image{
-			ID:          item.ID,
+			ID:          imgID,
 			Path:        item.URL,
 			ViewURL:     viewURL,
 			Attribution: item.Attribution,

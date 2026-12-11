@@ -114,9 +114,11 @@ type Plugin struct {
 	queryCancelFuncs map[string]context.CancelFunc
 	queryCancelMu    sync.Mutex
 
-	// Rate limiters for PacedProviders
-	apiLimiters     sync.Map // string (providerID) -> *rate.Limiter
-	processLimiters sync.Map // string (providerID) -> *rate.Limiter
+	// Rate limiters & Engine-level circuit breakers for providers
+	apiLimiters       sync.Map // string (providerID) -> *rate.Limiter
+	processLimiters   sync.Map // string (providerID) -> *rate.Limiter
+	cooldownOnce      sync.Once
+	providerCooldowns *ProviderCooldownTracker
 
 	// Context tracking for the overarching fetch loop
 	globalFetchCtx    context.Context
@@ -406,6 +408,9 @@ func (wp *Plugin) Init(manager ui.PluginManager) {
 		activeQs := wp.cfg.GetActiveQueryIDs()
 		return activeQs[queryID]
 	})
+	if imgStore, ok := wp.store.(*ImageStore); ok {
+		wp.wireStoreCompatibilityCheck(imgStore)
+	}
 
 	wp.loadQueryPages()
 
@@ -459,6 +464,7 @@ func (wp *Plugin) Activate() {
 	// Create a new context for this activation cycle
 	wp.ctx, wp.cancel = context.WithCancel(context.Background())
 	pipeline := NewPipeline(wp.ctx, wp.cfg, wp.store.(*ImageStore), wp.ProcessImageJob, wp.getAPILimiter, wp.getProcessLimiter)
+	pipeline.SetThrottleCheck(wp.isProviderThrottled)
 	// Publish the pipeline/submitter under the same lock used by the fetch goroutines that
 	// read wp.jobSubmitter, so the pre-Activate nil guard is race-free.
 	wp.downloadMutex.Lock()
@@ -1588,6 +1594,19 @@ func (wp *Plugin) ResetFavorites() {
 
 // syncStoreWithConfig reconciles the image store with the current configuration.
 // It handles query activation, cache sizing, and derivative invalidation for processing modes.
+func (wp *Plugin) wireStoreCompatibilityCheck(imgStore *ImageStore) {
+	if imgStore == nil {
+		return
+	}
+	imgStore.SetDerivativeCompatibleFunc(func(img provider.Image, resW, resH int) bool {
+		resKey := fmt.Sprintf("%dx%d", resW, resH)
+		if img.GetTuning(resKey).FrameOverride != provider.FrameOverrideInherit {
+			return true
+		}
+		return wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, resW, resH) == nil
+	})
+}
+
 func (wp *Plugin) syncStoreWithConfig() {
 	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), wp.cfg.BuildProcessingFlags(), wp.cfg.GetActiveQueryIDs())
 }

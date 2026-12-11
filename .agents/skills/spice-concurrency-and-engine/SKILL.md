@@ -23,6 +23,7 @@ Independent locks (never nest with `wp.monMu` or `mc.mu`):
 - `wp.downloadMutex`
 - `wp.globalFetchMu`
 - `wp.queryCancelMu`
+- `wp.providerCooldowns.mu`
 - `favProvider.mu`
 - `gate.mu`
 
@@ -69,14 +70,20 @@ Each physical display is managed by its own `MonitorController` actor goroutine:
 
 Spice is strictly designed **never to upscale images** and **never to download undersized originals** when dimensions are known up front:
 
-- **Strict Zero-Upscale Floor (`pkg/wallpaper/smart_image_processor.go` & `pkg/wallpaper/virtual_framer.go`)**:
+- **Strict Zero-Upscale Floor & Unified Display-Relative `shapeFit` (`pkg/wallpaper/smart_image_processor.go`, `pkg/wallpaper/virtual_framer.go`, `pkg/wallpaper/tuning.go`)**:
   - `SmartImageProcessor.CheckCompatibility` must reject any image where `imgWidth < systemWidth || imgHeight < systemHeight` with an `"insufficient size: image resolution too low"` error.
   - `VirtualFramer.CheckCompatibility` must **never** rescue `"insufficient size"` errors (no special virtual-frame size exceptions). Every display strictly requires `imgWidth >= targetWidth && imgHeight >= targetHeight`.
+  - Both `SmartImageProcessor` and `VirtualFramer` evaluate aspect fit using the unified symmetric metric `calculateShapeFit` (`shapeFit = min(A_img/A_sys, A_sys/A_img)`, `cropLoss = 1 - shapeFit`), configured via compiled defaults in `DefaultTuningConfig()` and optional `<WorkingDir>/tuning.json` overrides (never persisted to `preferences.json`):
+    - **SmartFit `Quality` (`SmartFitNormal`)**: matching orientation + `cropLoss <= max_quality_crop_loss` (default `0.41`, i.e., `shapeFit >= 0.59` — admits `16:9`, `16:10`, `3:2` [`37.2%`], and wide `1.41:1+` landscapes on `21.5:9` ultrawides while routing `4:3` [`44.2%`] to framing).
+    - **SmartFit `Flexibility` (`SmartFitAggressive`)**: non-opposite orientation + `cropLoss <= flexibility_absolute_max_loss` (default `0.65`, i.e., `shapeFit >= 0.35` — admits down to `1:1` Square on `21.5:9` and `5:4` on `32:9` super-ultrawides, with no surplus multiplier).
+    - **Virtual Frame `Balanced` (`FramingBalanced`)**: non-opposite orientation (`framingOrientationSign` with a `±5%` square deadband so scanned `~1:1` canvases remain square-neutral while blocking horizontal landscapes on portrait screens and vice versa) + display-relative `shapeFit >= balanced_framing_min_shape_fit` (default `0.50` — frames `4:3`, `5:4`, and `6:5` on `21.5:9` while skipping `1:1` squares).
+    - **Virtual Frame `Aggressive` (`FramingAggressive`)**: pure display-relative `shapeFit >= aggressive_framing_min_shape_fit` (default `0.28` — rescues squares/portraits while blocking `< 28%` ribbon aspect ratios).
+    - **Full-Frame `pigo` Confidence Floor (`face_detect_confidence`)**: default `17.5` (paired with `face_bottom_edge_min_q = 20.0`), rejecting `Q 10–14` foliage/ceramic phantom detections while preserving real painted 3/4 faces (`Q >= 19.3`). Overrides in `tuning.json` emit `TuningFace_*` in `BuildProcessingFlags()`.
 - **Multi-Display Top-of-Funnel Filtering (`pkg/wallpaper/fetch_logic.go` & `pkg/wallpaper/downloader.go`)**:
   - **Stage 1 — Query-Only `WithResolution` (`fetchFromProvider`)**: Pass `(minW, minH)` from `wp.queryResolutionFloor(q.ID)` (component-wise minimum across connected displays targeted by the query, or exact `(W, H)` when pinned to one display) to `ResolutionAwareProvider.WithResolution(q.URL, minW, minH)`. `WithResolution` is strictly a search-query push-down hint and must **never** be called on Master image download URLs (`ensureMaster`), keeping Master files 100% display-independent.
-  - **Stage 2 — Pre-Download Gate 0 (`ProcessImageJob` -> `checkImageCompatibility`)**: Treat API metadata `img.Width` / `img.Height` strictly as an untrusted pre-download bandwidth optimization. Before `enrichImage` or `ensureMaster` downloads any bytes, test `(img.Width, img.Height)` against **each individual targeted monitor's** `(W, H)` tuple and reject immediately if `incompatibleCount == len(resolutions)`.
+  - **Stage 2 — Pre-Download Gate 0 (`ProcessImageJob` -> `checkImageCompatibility`)**: Treat API metadata `img.Width` / `img.Height` strictly as an untrusted pre-download bandwidth optimization. Before `enrichImage` or `ensureMaster` downloads any bytes, test `(img.Width, img.Height)` against **each individual targeted monitor's** `(W, H)` tuple and reject immediately if `incompatibleCount == len(resolutions)` (stamping active `BuildProcessingFlags()` onto 0-monitor tombstones).
   - **Stage 3 — Unconditional Ground-Truth Header Probing (`probeDimensions`)**: Always run `probeDimensions(masterPath)` (`image.DecodeConfig`) on the Master file and overwrite `img.Width` / `img.Height` with true on-disk dimensions (clearing stale pre-download `incompatible:*` flags if probed dimensions differ from API metadata) before Gate 2.7 and derivative generation.
-  - **Stage 4 — Post-Probe Gate 2.7 & Self-Healing `Store.Sync`**: `DeepDelete` any newly-downloaded Master failing all connected monitors (recording a 0-file `incompatible:*` tombstone), and invalidate any cached derivative whose `"WxH"` exceeds `img.Width` or `img.Height` during `ImageStore.determineSyncAction`.
+  - **Stage 4 — Post-Probe Gate 2.7 & Self-Healing `Store.Sync` (`store.go`)**: `DeepDelete` any newly-downloaded Master failing all connected monitors (recording a stamped 0-file `incompatible:*` tombstone that is evicted whenever `BuildProcessingFlags()` changes), and during `ImageStore.determineSyncAction` invalidate any cached derivative that violates Never-Upscale (`hasUpscaledDerivative`) or active geometric compatibility (`SetDerivativeCompatibleFunc`, while preserving explicit user `FrameOverride` choices).
 - **Policy-Free Provider Contract (`pkg/wallpaper/providers/*`)**:
   - Providers are **policy-free catalog adapters**: never filter by resolution or URL substrings (e.g. `/thumbnail/`) inside providers, and never prune curated manifests around a specific monitor resolution. All display-fit decisions belong exclusively in the Engine.
   - When an API's JSON includes master pixel dimensions (`wallhaven`, `wikimedia`, `pexels`, `smk`, `cleveland`), populate `provider.Image{Width, Height}` as a Gate 0 hint; search `WithResolution` methods (`wallhaven`, `pexels`, `wikimedia`) must preserve explicit user filters (`atleast`, `resolutions`, `res`, `size`, `filew:`, `fileh:`).
@@ -96,5 +103,32 @@ Manual and automatic wallpaper transitions (`Next Wallpaper`, `Previous Wallpape
   - `SetNextWallpaper(-1, true)` (`force == true`, user tray/hotkey click) must dispatch `CmdNext` directly to all monitors (never `CmdNextAuto`, which triggers 10–30% secondary-monitor stagger delays and `ActivityGate` checks).
   - `MonitorController.Run()` coalesces queued `CmdNext` commands in `mc.Commands` into a single OS wallpaper transition so rapid hotkey bursts never queue multi-second COM backlogs.
   - Windows `DesktopWallpaper` caches `monitorID -> UTF-16 DevicePath` (`windows.go`) to avoid `GetMonitorDevicePathCount` + `GetMonitorDevicePathAt` COM round-trips on every transition, invalidating on monitor count changes or `SetWallpaper` errors.
+
+---
+
+## 6. Provider Capability Interfaces & Three-Layer Throttling / Cooldown / Backoff Architecture
+
+Never duplicate bespoke `CircuitBreaker` structs inside individual providers. Spice enforces rate limiting, upstream outage isolation, and starvation backoff centrally in the Engine using optional provider capability interfaces (`pkg/provider/provider.go`):
+
+### Provider Interfaces (`pkg/provider/provider.go`)
+- **`ImageProvider` (Core)**: Catalog adapter contract (`ID`, `Name`, `Title`, `GetProviderIcon`, `Type`, `GetAttributionType`, `HomeURL`, `SupportsUserQueries`, `ParseURL`, `FetchImages`, `EnrichImage`, `CreateSettingsPanel`, `CreateQueryPanel`). Providers must remain policy-free (no display-specific resolution filtering).
+- **`PacedProvider` (`GetAPIPacing() time.Duration`, `GetProcessPacing() time.Duration`)**: Declares minimum inter-request spacing for catalog API calls (`wp.getAPILimiter`) and per-image enrich/download jobs (`wp.getProcessLimiter`). Every networked museum/community provider with rate limits or heavy IIIF servers (`artic`, `cleveland`, `getty`, `metmuseum`, `npm`, `rijksmuseum`, `smk`, `wallhaven`, `wikimedia`) should implement `PacedProvider`.
+- **`ThrottledProvider` (`IsThrottled() bool`)**: Optional provider-side cooldown signal (e.g., `wikimedia`'s transport-level `Retry-After` handler), checked alongside the Engine's centralized `ProviderCooldownTracker`.
+- **`ResolutionAwareProvider` (`WithResolution(apiURL string, width, height int) string`)**: Search-query push-down filter hint invoked **only** in `fetchFromProvider` (never on Master download URLs).
+- **`HeaderProvider` (`GetDownloadHeaders() map[string]string`)**: Injects provider-specific HTTP headers in `downloadMasterFile` (e.g., `AIC-User-Agent`, `Referer`).
+- **`CustomClientProvider` (`GetClient() *http.Client`)**: Supplies a custom transport/client to `ensureMaster` when strict request serialization is required (e.g., `artic`'s `aicSerializedRoundTripper`).
+- **`Favoriter`**, **`ThumbnailProvider`**, **`GalleryProvider`**, **`Syncer`**, **`RemoteConfigSyncer`**: Optional domain hooks for local favorites persistence, static HTML gallery preview generation, managed collection sync (Wallhaven), and nightly OTA catalog sync.
+
+### Three-Layer Pacing, Cooldown & Backoff System
+1. **Layer 1 — Per-Provider Fair-Queuing `Dispatcher` (`pkg/wallpaper/dispatcher.go` & `pkg/wallpaper/pipeline.go`)**:
+   - `Dispatcher` spawns an isolated per-provider `pump` goroutine (`providers[providerID]`) that waits on that provider's `apiLimiter` and `processLimiter` **before** emitting ready `DownloadJob`s to the unbuffered `Pipeline.jobChan`. Slow or rate-limited providers never cause Head-Of-Line (HOL) blocking for fast sibling providers.
+2. **Layer 2 — Centralized Engine `ProviderCooldownTracker` (`pkg/wallpaper/provider_cooldown.go`)**:
+   - Owned by `Plugin` (`wp.providerCooldowns`) under its own independent `sync.RWMutex` and tuned via `TuningConfig` (`tuning.json`: `provider_failure_threshold` default `3`, `provider_cooldown_seconds` default `900` = `15m`).
+   - **Trip Rules**: Immediate `1`-hit trip on `HTTP 429` (honoring `Retry-After` seconds when present); trips after `provider_failure_threshold` (`3`) consecutive upstream failures (`HTTP 401`/`403`/`5xx` or remote network/header timeouts while the caller's context is still live). Item-level `404`/`410` misses and caller `context.Canceled` (e.g. Settings Apply / shutdown) never count against the provider. Any `200 OK` resets the streak to `0`.
+   - **Dual Enforcement**: Checked in `fetch_logic.go` (`wp.isProviderThrottled(p)` skips `FetchImages` while open) **and** inside `Dispatcher.pump` (`d.isProviderThrottled(pr)` immediately drains/drops already-queued jobs for a newly-tripped provider so worker goroutines never stall on dead endpoints).
+   - **Multi-Item `FetchImages` Error Propagation**: Providers that loop over curated object IDs per page (`smk`, `npm`, etc.) must abort early after `3` consecutive upstream errors and return `(nil, firstErr)` when `len(images) == 0 && firstErr != nil` (never swallow 100% failure as `(nil, nil)`, which hides the outage from `ProviderCooldownTracker` and falsely triggers Safe Page Wrapping).
+3. **Layer 3 — Global Progressive Dry-Source Starvation Backoff (`RequestFetch` in `pkg/wallpaper/wallpaper.go`)**:
+   - Untargeted background fetch triggers track `store.UsableCount()`; if a fetch cycle yields zero net new usable wallpapers, `dryFetchStreak` escalates the global retry cooldown progressively (`1m -> 5m -> 15m -> 60m`), resetting automatically whenever `UsableCount` grows or user query/settings mutations set `wp.starvationReset`.
+
 
 
