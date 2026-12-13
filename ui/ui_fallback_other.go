@@ -3,7 +3,7 @@
 package ui
 
 import (
-	utilLog "github.com/dixieflatline76/Spice/v2/util/log"
+	utilLog "github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // ShowNativeFallbackAlert is a stub for non-Windows platforms.

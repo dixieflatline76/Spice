@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/disintegration/imaging"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // ErrRequiresVirtualFraming is returned when an image is mathematically incompatible
@@ -198,12 +198,12 @@ func (v *VirtualFramer) FitImage(ctx context.Context, img image.Image, targetWid
 }
 
 type museumMoldingPalette struct {
-	style                FrameStyle
-	baseR, baseG, baseB  float64
-	grainAmp             float64
-	specBoost            float64
-	hasGiltLip           bool
-	lipR, lipG, lipB     float64
+	style               FrameStyle
+	baseR, baseG, baseB float64
+	grainAmp            float64
+	specBoost           float64
+	hasGiltLip          bool
+	lipR, lipG, lipB    float64
 }
 
 func paletteForFrameStyle(style FrameStyle) museumMoldingPalette {

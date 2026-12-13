@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/asset/galleries"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/asset/galleries"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // UnpackAll extracts all pre-generated HTML galleries from the embedded binary assets

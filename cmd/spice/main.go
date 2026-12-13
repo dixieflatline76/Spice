@@ -8,17 +8,17 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 
-	"github.com/dixieflatline76/Spice/v2/config"
-	"github.com/dixieflatline76/Spice/v2/ui"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/ui"
 
 	"fyne.io/fyne/v2/app"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/api"
-	"github.com/dixieflatline76/Spice/v2/pkg/gallery"
-	"github.com/dixieflatline76/Spice/v2/pkg/hotkey"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/pkg/api"
+	"github.com/dixieflatline76/Spice/v3/pkg/gallery"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 )
 
 var version = "0.0.0"

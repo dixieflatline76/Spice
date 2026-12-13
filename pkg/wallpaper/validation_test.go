@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/pexels"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/wallhaven"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/pexels"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/wallhaven"
 )
 
 func TestValidationRegexes(t *testing.T) {

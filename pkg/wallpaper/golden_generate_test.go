@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	pigo "github.com/esimov/pigo/core"
 )
 

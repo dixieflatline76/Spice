@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/dixieflatline76/Spice/v2/config"
+	"github.com/dixieflatline76/Spice/v3/config"
 )
 
 func TestMSIXStagingPaths(t *testing.T) {

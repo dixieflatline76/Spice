@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 )
 
 // CropAnchor represents a user-selected focal point hint for Smart Fit cropping.

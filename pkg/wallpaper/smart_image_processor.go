@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/disintegration/imaging"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 	pigo "github.com/esimov/pigo/core"
 )
 

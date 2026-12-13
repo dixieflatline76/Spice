@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dixieflatline76/Spice/v2/docs/collections"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/docs/collections"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -155,4 +155,3 @@ func TestSMK_FetchImages_PageBatchAndConsecutiveFailurePropagation(t *testing.T)
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-

@@ -13,12 +13,13 @@ import (
 
 	_ "embed"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 //go:embed wallhaven.png
@@ -246,6 +247,10 @@ func (p *Provider) DiscoverCollections(ctx context.Context, username string) ([]
 
 // Sync performs the actual sync of collections into the config.
 func (p *Provider) Sync(ctx context.Context) error {
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		log.Debugf("Wallhaven: Sync skipped in Spice Lite (preserving saved managed queries).")
+		return nil
+	}
 	syncEnabled := p.cfg.GetWallhavenSyncEnabled()
 	log.Debugf("Wallhaven: Sync starting. Enabled: %v", syncEnabled)
 
@@ -486,6 +491,36 @@ func (p *Provider) Title() string {
 
 // CreateSettingsPanel returns the declarative UI for Wallhaven settings.
 func (p *Provider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		return &schema.PanelSchema{
+			Sections: []schema.SectionSchema{
+				{
+					Title: i18n.T("wallhaven"),
+					Items: []schema.ItemSchema{
+						schema.LabelItem{
+							Text:       i18n.T("wallhaven is a repository for high-quality, high-resolution wallpapers."),
+							Importance: schema.ImportanceLow,
+						},
+						schema.LabelItem{
+							Text:       i18n.T("Spice Lite includes 1 active public wallhaven search at a time. Uncheck your active search to switch, or upgrade to Spice Full Edition for unlimited searches, API key support, automatic collection sync, and per-display pinning."),
+							Importance: schema.ImportanceLow,
+						},
+						schema.ButtonItem{
+							Name:       "wallhaven_lite_upgrade",
+							ButtonText: i18n.T("Get Spice Full Edition"),
+							Importance: schema.ImportanceHigh,
+							OnPressed: func() {
+								if sm != nil {
+									sm.OpenURL(config.StoreUpgradeURL())
+								}
+							},
+						},
+					},
+				},
+			},
+		}
+	}
+
 	const apiKeyIdent = "wallhavenAPIKey"
 	const userIdent = "Wallhaven Username"
 	const syncIdent = "WallhavenSyncEnabled"
@@ -647,7 +682,7 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 		sm.ShowAddQueryDialog(addCfg, pendingUrl, "", sm.RefreshUI)
 	}
 
-	return &schema.PanelSchema{
+	panel := &schema.PanelSchema{
 		Sections: []schema.SectionSchema{
 			{
 				Title:       i18n.T("wallhaven Queries and Collections (Favorites)"),
@@ -663,18 +698,16 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 					},
 					schema.QueryListItem{
 						GetQueries: func() []schema.Query {
-							queries := p.cfg.GetQueries()
-							var abstracts []schema.Query
-							for _, q := range queries {
-								if q.Provider == p.ID() {
-									abstracts = append(abstracts, schema.Query{
-										ID:             q.ID,
-										URL:            q.URL,
-										Description:    q.Description,
-										Active:         q.Active,
-										Managed:        q.Managed,
-										TargetMonitors: q.TargetMonitors,
-									})
+							queries := p.cfg.GetEffectiveQueriesByProvider(p.ID())
+							abstracts := make([]schema.Query, len(queries))
+							for i, q := range queries {
+								abstracts[i] = schema.Query{
+									ID:             q.ID,
+									URL:            q.URL,
+									Description:    q.Description,
+									Active:         q.Active,
+									Managed:        q.Managed,
+									TargetMonitors: q.TargetMonitors,
 								}
 							}
 							return abstracts
@@ -690,6 +723,8 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 			},
 		},
 	}
+	wallpaper.ApplyEditionQuotaToPanel(p.cfg, p.ID(), panel)
+	return panel
 }
 
 // GetAPIPacing implements the PacedProvider interface to space out API calls.

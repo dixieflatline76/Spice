@@ -7,10 +7,10 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/sysinfo"
-	"github.com/dixieflatline76/Spice/v2/util"
-	utilLog "github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/sysinfo"
+	"github.com/dixieflatline76/Spice/v3/util"
+	utilLog "github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // verifyEULA checks if the End User License Agreement has been accepted. If not, it will show the EULA and prompt the user to accept it.

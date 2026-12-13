@@ -21,7 +21,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/activity"
+	"github.com/dixieflatline76/Spice/v3/pkg/activity"
 )
 
 func main() {

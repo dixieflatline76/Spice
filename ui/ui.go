@@ -19,28 +19,24 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/canvas"
+	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
-	"golang.org/x/image/font"
-	"golang.org/x/image/font/basicfont"
-	"golang.org/x/image/math/fixed"
-
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/driver/desktop"
 	"github.com/disintegration/imaging"
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/config"
-	"github.com/dixieflatline76/Spice/v2/pkg/api"
-	"github.com/dixieflatline76/Spice/v2/pkg/hotkey"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/sysinfo"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
-	"github.com/dixieflatline76/Spice/v2/util"
-	utilLog "github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/api"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/sysinfo"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/util"
+	utilLog "github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // SpiceApp represents the application
@@ -526,40 +522,6 @@ func (sa *SpiceApp) CreateToggleMenuItem(label string, action func(bool), iconNa
 	return mi
 }
 
-// addVersionWatermark adds a version watermark to the given image.
-func (sa *SpiceApp) addVersionWatermark(img image.Image) (image.Image, error) {
-
-	versionString := fmt.Sprintf("Version: %s", config.AppVersion)
-
-	// Create a watermark image
-	watermark := imaging.New(img.Bounds().Dx(), img.Bounds().Dy(), color.Transparent)
-
-	// Add the label directly to the watermark image
-	col := color.RGBA{100, 50, 0, 200} // Dark brown with some transparency
-
-	// Calculate the width of the text
-	bounds, _ := font.BoundString(basicfont.Face7x13, versionString)
-	textWidth := bounds.Max.X.Ceil()
-
-	//nolint:gosec // G115: integer overflow conversion int -> int32. We assume reasonable usage for UI dimensions.
-	point := fixed.Point26_6{
-		X: fixed.Int26_6((img.Bounds().Dx() - textWidth - 10) * 64), // Offset from right edge, accounting for text width
-		Y: fixed.Int26_6((img.Bounds().Dy() - 10) * 64),             // Offset from bottom edge
-	}
-
-	d := &font.Drawer{
-		Dst:  watermark,
-		Src:  image.NewUniform(col),
-		Face: basicfont.Face7x13, // Use the basic font
-		Dot:  point,
-	}
-	d.DrawString(versionString)
-
-	// Overlay the watermark
-	dst := imaging.Overlay(img, watermark, image.Pt(0, 0), 1)
-	return dst, nil
-}
-
 // CreateSplashScreen creates a splash screen for the application
 func (sa *SpiceApp) CreateSplashScreen(seconds int) {
 	// Guard: skip splash if OpenGL is unavailable (Fyne GLFW would crash).
@@ -600,18 +562,14 @@ func (sa *SpiceApp) CreateSplashScreen(seconds int) {
 			utilLog.Fatalf("Failed to load splash image: %v", err)
 		}
 
-		// Create a watermark image
-		watermarkSplashImg, err := sa.addVersionWatermark(splashImg)
-		if err == nil {
-			splashImg = watermarkSplashImg
-		}
-
-		// Create an image canvas object
+		// Create an image canvas object layered with the version (+ Lite badge when applicable)
 		img := canvas.NewImageFromImage(splashImg)
-		img.FillMode = canvas.ImageFillOriginal // Ensure the image keeps its original size
+		img.FillMode = canvas.ImageFillContain
+		img.ScaleMode = canvas.ImageScaleSmooth
+		content := container.NewStack(img, buildSplashOverlay(config.AppVersion, config.IsLite()))
 
 		// Set the splash window content and show it
-		splashWindow.SetContent(img)
+		splashWindow.SetContent(content)
 		splashWindow.Resize(fyne.NewSize(300, 300))
 		splashWindow.CenterOnScreen()
 		sa.splash = splashWindow
@@ -766,6 +724,7 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		if sm != nil {
 			sm.showQueuedDialogs()
 		}
+		sa.maybeShowFirstLaunchLiteNotice(prefsWindow)
 		if initialTab == "" {
 			pw := prefsWindow
 			sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
@@ -1117,14 +1076,21 @@ func (sa *SpiceApp) Start() {
 	sa.Run()
 }
 
+func shouldAllowGitHubUpdateCheck(isStoreDistribution, prefEnabled bool) bool {
+	return !isStoreDistribution && prefEnabled
+}
+
 // StartStartupUpdateCheck performs a one-time check for updates on startup,
 // and registers the callback for the nightly background check.
 func (sa *SpiceApp) StartStartupUpdateCheck() {
+	if config.IsStoreDistribution() {
+		return
+	}
 	// Register a self-contained callback that the nightly scheduler invokes.
 	// It owns the full lifecycle: preference check → network call → tray update.
 	if plugin := wallpaper.GetInstance(); plugin != nil {
 		plugin.SetUpdateCallback(func() {
-			if !sa.appConfig.GetUpdateCheckEnabled() {
+			if !shouldAllowGitHubUpdateCheck(config.IsStoreDistribution(), sa.appConfig.GetUpdateCheckEnabled()) {
 				utilLog.Print("Nightly update check skipped: disabled by user.")
 				return
 			}
@@ -1140,7 +1106,7 @@ func (sa *SpiceApp) StartStartupUpdateCheck() {
 
 	// Perform the initial check after a short delay
 	time.Sleep(1 * time.Minute)
-	if !sa.appConfig.GetUpdateCheckEnabled() {
+	if !shouldAllowGitHubUpdateCheck(config.IsStoreDistribution(), sa.appConfig.GetUpdateCheckEnabled()) {
 		utilLog.Print("Startup update check disabled by user.")
 		return
 	}
@@ -1362,15 +1328,8 @@ func (sa *SpiceApp) CreateAboutSplash() {
 	img.FillMode = canvas.ImageFillContain
 	img.ScaleMode = canvas.ImageScaleSmooth
 
-	// Create Version Overlay
-	versionLabel := canvas.NewText(config.AppVersion, color.RGBA{100, 50, 0, 200})
-	versionLabel.TextSize = 18
-	versionLabel.TextStyle = fyne.TextStyle{Bold: true}
-	versionLabel.Alignment = fyne.TextAlignTrailing
-
-	// Layout: Layer the version text over the image
-	textContainer := container.NewPadded(container.NewBorder(nil, versionLabel, nil, nil))
-	content := container.NewStack(img, textContainer)
+	// Layout: Layer the version (+ Lite badge when applicable) over the image
+	content := container.NewStack(img, buildSplashOverlay(config.AppVersion, config.IsLite()))
 
 	splashWindow.SetContent(content)
 	splashWindow.Resize(fyne.NewSize(300, 300)) // Scaled to 300px (Original)

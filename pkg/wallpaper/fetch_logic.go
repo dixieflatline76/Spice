@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/util"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/util"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // FetchNewImages iterates over active queries and submits new image jobs to the pipeline.
@@ -43,11 +43,10 @@ func (wp *Plugin) FetchNewImages(force bool, providerID ...string) {
 				log.Println("Fetch skipped - plugin not fully activated yet (pipeline not ready).")
 				return
 			}
-			wp.cfg.mu.Lock()
-			queries := make([]ImageQuery, len(wp.cfg.Queries))
-			copy(queries, wp.cfg.Queries)
-			wp.cfg.mu.Unlock()
+			provTypes := wp.providerTypeMap()
 			wp.downloadMutex.RUnlock()
+
+			queries := wp.cfg.GetEffectiveQueries(provTypes)
 
 			wasColdStart := wp.store == nil || wp.store.UsableCount() == 0
 

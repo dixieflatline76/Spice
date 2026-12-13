@@ -14,9 +14,9 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 )
@@ -611,7 +611,7 @@ type iconAndAttrProvider struct {
 	attr provider.AttributionType
 }
 
-func (p *iconAndAttrProvider) GetProviderIcon() any                        { return p.icon }
+func (p *iconAndAttrProvider) GetProviderIcon() any                         { return p.icon }
 func (p *iconAndAttrProvider) GetAttributionType() provider.AttributionType { return p.attr }
 
 func TestCreateTrayMenu_InitializedAttributionAndHandleCommandCoverage(t *testing.T) {
@@ -771,6 +771,7 @@ func TestOpenAddCollectionUI_FocusesProviderAndShowsAddQueryDialog(t *testing.T)
 	ResetConfig()
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	mgr := &MockPluginManager{}
 	mgr.On("OpenPreferences", "Wallpaper").Return()
 

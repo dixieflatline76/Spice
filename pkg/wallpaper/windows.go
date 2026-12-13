@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"unsafe"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/sysinfo"
+	"github.com/dixieflatline76/Spice/v3/pkg/sysinfo"
 	"golang.org/x/sys/windows"
 )
 

@@ -31,6 +31,7 @@ func TestQueryManagement(t *testing.T) {
 	ResetConfig()
 	p := NewMockPreferences()
 	cfg := GetConfig(p)
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 
 	// Add Image Query
 	cfg.Queries = []ImageQuery{} // Clear default queries

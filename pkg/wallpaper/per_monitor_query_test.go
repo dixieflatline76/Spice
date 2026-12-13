@@ -13,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -22,6 +22,7 @@ func TestConfig_PerMonitorQueryPersistenceAndNormalization(t *testing.T) {
 	ResetConfig()
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	cfg.Queries = nil
 
 	qID, err := cfg.AddImageQuery("Ultrawide Space", "https://wallhaven.cc/search?q=space", true)
@@ -51,6 +52,7 @@ func TestConfig_PerMonitorQueryPersistenceAndNormalization(t *testing.T) {
 	// Reload from Preferences JSON and verify full round-trip
 	ResetConfig()
 	reloaded := GetConfig(prefs)
+	reloaded.SetEditionPolicy(EditionPolicy{Lite: false})
 	assert.Equal(t, []string{"mon-a", "mon-b"}, reloaded.GetQueryTargetMonitors(qID))
 	known := reloaded.GetKnownMonitors()
 	assert.Contains(t, known["mon-a"], "3440x1440")
@@ -67,6 +69,7 @@ func TestConfig_CuratedQueryUpsertOrderIndependence(t *testing.T) {
 	ResetConfig()
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	cfg.Queries = nil
 
 	// Order A: DisplayTargetItem ApplyFunc runs BEFORE BoolItem ApplyFunc on a brand-new museum collection
@@ -102,6 +105,7 @@ func TestMonitorController_SameResolutionPerDisplayIsolationAndStarvation(t *tes
 	ResetConfig()
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	cfg.Queries = nil
 
 	qLeft, err := cfg.AddImageQuery("Left Landscapes", "https://wallhaven.cc/search?q=forest", true)
@@ -186,6 +190,7 @@ func TestScopedDerivatives_HealingAndUndockedDormancy(t *testing.T) {
 	ResetConfig()
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	cfg.Queries = nil
 	cfg.SetSmartFitMode(SmartFitAggressive)
 	cfg.SetFaceCropEnabled(false)
@@ -311,6 +316,7 @@ func writeSolidJPEG(t *testing.T, path string, w, h int) {
 
 func TestMonitorController_ScopedQueriesZeroReconcileInSteadyState(t *testing.T) {
 	cfg := GetConfig(NewMockPreferences())
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	qA, err := cfg.AddProviderQuery("Display 1 Only", "https://wallhaven.cc/search?q=a", "Wallhaven", true, false)
 	require.NoError(t, err)
 	require.NoError(t, cfg.SetQueryTargetMonitors(qA, []string{"mon-1"}))

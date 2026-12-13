@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/disintegration/imaging"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,13 +53,13 @@ func TestTombstone_EvictedWhenVirtualFramingEnabledAndMetThumbnailIgnored(t *tes
 	baseProc := NewSmartImageProcessor(mockOS, cfg, nil)
 	framer := NewVirtualFramer(baseProc, cfg)
 	wp := &Plugin{
-		cfg:        cfg,
-		os:         mockOS,
-		fm:         fm,
-		store:      store,
-		httpClient: srv.Client(),
+		cfg:          cfg,
+		os:           mockOS,
+		fm:           fm,
+		store:        store,
+		httpClient:   srv.Client(),
 		imgProcessor: framer,
-		Monitors:   make(map[int]*MonitorController),
+		Monitors:     make(map[int]*MonitorController),
 	}
 
 	// Simulate MetMuseum returning a 4:3 painting with DerivativePaths["thumbnail"] pre-populated

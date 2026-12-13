@@ -5,7 +5,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 )
 
 // MuseumSettingsConfig holds the configuration for a generic Museum settings panel.

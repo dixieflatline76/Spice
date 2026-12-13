@@ -20,8 +20,90 @@ const (
 	repoOwner   = "dixieflatline76"
 	repoName    = "Spice"
 	homebrewTap = "homebrew-spice"
-	wingetRepo  = "winget-pkgs"
 )
+
+const homebrewCaskTmpl = `cask "spice" do
+  arch arm: "arm64", intel: "x86_64"
+
+  version "{{.Version}}"
+  sha256 "{{.DMGHash}}"
+
+  url "https://github.com/dixieflatline76/Spice/releases/download/v#{version}/Spice-#{version}-macos-#{arch}.dmg"
+  name "Spice"
+  desc "Highly-concurrent, plugin-driven desktop environment engine"
+  homepage "https://spicebox.dev"
+
+  auto_updates true
+
+  app "Spice.app"
+  app "Spice Wallpaper Manager Extension.app"
+
+  zap trash: [
+    "~/Library/Application Support/Spice",
+    "~/Library/Preferences/com.dixieflatline76.spice.plist",
+    "~/Library/Saved Application State/com.dixieflatline76.spice.savedState",
+  ]
+end
+`
+
+type releaseArtifact struct {
+	Path     string
+	BaseName string
+}
+
+// expectedReleaseArtifacts returns the public GitHub Release assets for Spice v3+:
+// the signed/notarized macOS Spice Lite DMG and the browser extensions.
+// Windows Full Edition ships exclusively via the Microsoft Store (9NPBQ3C91WPF).
+func expectedReleaseArtifacts(version string) []releaseArtifact {
+	paths := []string{
+		fmt.Sprintf("dist/Spice-%s-macos-arm64.dmg", version),
+		fmt.Sprintf("dist/Spice-Extension-%s-chrome.zip", version),
+		fmt.Sprintf("dist/Spice-Extension-%s-firefox.zip", version),
+	}
+	out := make([]releaseArtifact, len(paths))
+	for i, p := range paths {
+		out[i] = releaseArtifact{
+			Path:     p,
+			BaseName: filepath.Base(p),
+		}
+	}
+	return out
+}
+
+func renderTemplate(tmpl string, data interface{}) (string, error) {
+	t, err := template.New("tmpl").Parse(tmpl)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, data); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+func hashAndWriteChecksums(artifacts []releaseArtifact, checksumPath string) (map[string]string, error) {
+	hashes := make(map[string]string, len(artifacts))
+	var checksumData bytes.Buffer
+
+	for _, a := range artifacts {
+		if _, err := os.Stat(a.Path); os.IsNotExist(err) {
+			return nil, fmt.Errorf("required artifact missing: %s", a.Path)
+		}
+		hash, err := hashFile(a.Path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to hash %s: %w", a.Path, err)
+		}
+		hashes[a.BaseName] = hash
+		checksumData.WriteString(fmt.Sprintf("%s  %s\n", hash, a.BaseName))
+		log.Printf("Hashed %s -> %s", a.BaseName, hash)
+	}
+
+	if err := os.WriteFile(checksumPath, checksumData.Bytes(), 0o600); err != nil {
+		return nil, fmt.Errorf("failed to write %s: %w", checksumPath, err)
+	}
+	return hashes, nil
+}
 
 func main() {
 	log.SetFlags(log.Lshortfile | log.Ltime)
@@ -46,44 +128,14 @@ func main() {
 	ctx := context.Background()
 
 	// 1. Artifact Verification & Hashing
-	artifacts := []struct {
-		Path     string
-		BaseName string
-	}{
-		{Path: fmt.Sprintf("bin/Spice-%s-windows-amd64.exe", version)},
-		{Path: fmt.Sprintf("bin/Spice-Setup-%s-windows-amd64.exe", version)},
-		{Path: fmt.Sprintf("dist/Spice-%s-macos-arm64.dmg", version)},
-		{Path: fmt.Sprintf("dist/Spice-Extension-%s-chrome.zip", version)},
-		{Path: fmt.Sprintf("dist/Spice-Extension-%s-firefox.zip", version)},
-	}
-
-	hashes := make(map[string]string)
-	var checksumData bytes.Buffer
-
-	for i, a := range artifacts {
-		artifacts[i].BaseName = filepath.Base(a.Path)
-		if _, err := os.Stat(a.Path); os.IsNotExist(err) {
-			log.Fatalf("Required artifact missing: %s", a.Path)
-		}
-
-		hash, err := hashFile(a.Path)
-		if err != nil {
-			log.Fatalf("Failed to hash %s: %v", a.Path, err)
-		}
-		hashes[artifacts[i].BaseName] = hash
-		checksumData.WriteString(fmt.Sprintf("%s  %s\n", hash, artifacts[i].BaseName))
-		log.Printf("Hashed %s -> %s", artifacts[i].BaseName, hash)
-	}
-
-	checksumBytes := checksumData.Bytes()
-	err := os.WriteFile("checksums.txt", checksumBytes, 0600)
+	artifacts := expectedReleaseArtifacts(version)
+	hashes, err := hashAndWriteChecksums(artifacts, "checksums.txt")
 	if err != nil {
-		log.Fatalf("Failed to write checksums.txt: %v", err)
+		log.Fatal(err)
 	}
 	log.Println("Successfully generated checksums.txt")
 
 	dmgHash := hashes[fmt.Sprintf("Spice-%s-macos-arm64.dmg", version)]
-	setupHash := hashes[fmt.Sprintf("Spice-Setup-%s-windows-amd64.exe", version)]
 
 	// 2. GitHub Release Management
 	release, resp, err := client.Repositories.GetReleaseByTag(ctx, repoOwner, repoName, tag)
@@ -115,219 +167,21 @@ func main() {
 
 	// Check if we should skip package manager distribution (prerelease builds)
 	if strings.EqualFold(os.Getenv("SKIP_DISTRIBUTION"), "true") {
-		log.Println("SKIP_DISTRIBUTION=true — skipping Homebrew and Winget updates. Assets uploaded successfully! 🚀")
+		log.Println("SKIP_DISTRIBUTION=true — skipping Homebrew Cask update. Assets uploaded successfully!")
 		return
 	}
 
-	// 3. Homebrew Cask Automation
-	caskTmpl := `cask "spice" do
-  arch arm: "arm64", intel: "x86_64"
-
-  version "{{.Version}}"
-  sha256 "{{.DMGHash}}"
-
-  url "https://github.com/dixieflatline76/Spice/releases/download/v#{version}/Spice-#{version}-macos-#{arch}.dmg"
-  name "Spice"
-  desc "Highly-concurrent, plugin-driven desktop environment engine"
-  homepage "https://spicebox.dev"
-
-  auto_updates true
-
-  app "Spice.app"
-  app "Spice Wallpaper Manager Extension.app"
-
-  zap trash: [
-    "~/Library/Application Support/Spice",
-    "~/Library/Preferences/com.dixieflatline76.spice.plist",
-    "~/Library/Saved Application State/com.dixieflatline76.spice.savedState",
-  ]
-end
-`
-	updateRepoFile(ctx, client, homebrewTap, "Casks/spice.rb", caskTmpl, struct {
+	// 3. Homebrew Cask Automation (macOS Spice Lite DMG)
+	updateRepoFile(ctx, client, homebrewTap, "Casks/spice.rb", homebrewCaskTmpl, struct {
 		Version string
 		DMGHash string
 	}{version, dmgHash}, fmt.Sprintf("Bump spice to %s", version))
 
-	// 4. Winget Manifest Automation (Multi-File Format)
-	// Uses Git Trees API for a single atomic commit on a feature branch.
-	// This keeps the fork's master clean and produces 1-commit PRs.
-
-	log.Printf("Syncing %s/%s with upstream...", repoOwner, wingetRepo)
-	repoObj, _, err := client.Repositories.Get(ctx, repoOwner, wingetRepo)
-	if err != nil {
-		log.Fatalf("Failed to get repo details for %s/%s: %v", repoOwner, wingetRepo, err)
-	}
-	defaultBranch := repoObj.GetDefaultBranch()
-	if defaultBranch == "" {
-		defaultBranch = "master"
-	}
-
-	_, _, syncErr := client.Repositories.MergeUpstream(ctx, repoOwner, wingetRepo, &github.RepoMergeUpstreamRequest{
-		Branch: github.String(defaultBranch),
-	})
-	if syncErr != nil {
-		log.Printf("Note: Syncing fork returned: %v (usually fine if already up to date)", syncErr)
-	} else {
-		log.Printf("Successfully synced fork %s branch with upstream.", defaultBranch)
-	}
-
-	wingetVersionTmpl := `PackageIdentifier: dixieflatline76.Spice
-PackageVersion: {{.Version}}
-DefaultLocale: en-US
-ManifestType: version
-ManifestVersion: 1.5.0
-`
-
-	wingetInstallerTmpl := `PackageIdentifier: dixieflatline76.Spice
-PackageVersion: {{.Version}}
-Installers:
-  - Architecture: x64
-    InstallerType: exe
-    InstallerUrl: https://github.com/dixieflatline76/Spice/releases/download/v{{.Version}}/Spice-Setup-{{.Version}}-windows-amd64.exe
-    InstallerSha256: {{.SetupHash}}
-    UpgradeBehavior: install
-    InstallerSwitches:
-      Silent: /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-      SilentWithProgress: /SILENT /SUPPRESSMSGBOXES /NORESTART
-ManifestType: installer
-ManifestVersion: 1.5.0
-`
-
-	wingetLocaleTmpl := `PackageIdentifier: dixieflatline76.Spice
-PackageVersion: {{.Version}}
-PackageLocale: en-US
-Publisher: dixieflatline76
-PackageName: Spice
-License: PolyForm Noncommercial 1.0.0
-ShortDescription: A highly-concurrent, plugin-driven desktop environment engine.
-Moniker: spice
-Tags:
-  - wallpaper
-  - desktop
-  - customization
-  - go
-  - engine
-ManifestType: defaultLocale
-ManifestVersion: 1.5.0
-`
-
-	baseManifestPath := fmt.Sprintf("manifests/d/dixieflatline76/Spice/%s", version)
-
-	wingetData := struct {
-		Version   string
-		SetupHash string
-	}{version, strings.ToUpper(setupHash)}
-
-	// Render all 3 manifest templates
-	wingetFiles := []struct {
-		Path     string
-		Template string
-	}{
-		{fmt.Sprintf("%s/dixieflatline76.Spice.yaml", baseManifestPath), wingetVersionTmpl},
-		{fmt.Sprintf("%s/dixieflatline76.Spice.installer.yaml", baseManifestPath), wingetInstallerTmpl},
-		{fmt.Sprintf("%s/dixieflatline76.Spice.locale.en-US.yaml", baseManifestPath), wingetLocaleTmpl},
-	}
-
-	pushWingetBranch(ctx, client, defaultBranch, version, wingetData, wingetFiles)
-
-	log.Println("Release process completed successfully! 🚀")
-}
-
-// pushWingetBranch creates a feature branch on the winget-pkgs fork and pushes
-// all manifest files as a single atomic commit using the Git Trees API.
-// This produces clean 1-commit PRs and keeps the fork's default branch pristine.
-func pushWingetBranch(ctx context.Context, client *github.Client, baseBranch, version string, data interface{}, files []struct {
-	Path     string
-	Template string
-}) {
-	branchName := fmt.Sprintf("spice-v%s", version)
-	commitMsg := fmt.Sprintf("New version: dixieflatline76.Spice version %s", version)
-
-	// 1. Get the SHA of the base branch HEAD
-	baseRef, _, err := client.Git.GetRef(ctx, repoOwner, wingetRepo, "refs/heads/"+baseBranch)
-	if err != nil {
-		log.Fatalf("Failed to get ref for %s: %v", baseBranch, err)
-	}
-	baseSHA := baseRef.Object.GetSHA()
-	log.Printf("Base branch %s is at %s", baseBranch, baseSHA[:12])
-
-	// 2. Delete the feature branch if it already exists (idempotent reruns)
-	_, resp, _ := client.Git.GetRef(ctx, repoOwner, wingetRepo, "refs/heads/"+branchName)
-	if resp != nil && resp.StatusCode == 200 {
-		log.Printf("Branch %s already exists, deleting for clean rerun...", branchName)
-		_, delErr := client.Git.DeleteRef(ctx, repoOwner, wingetRepo, "refs/heads/"+branchName)
-		if delErr != nil {
-			log.Fatalf("Failed to delete existing branch %s: %v", branchName, delErr)
-		}
-	}
-
-	// 3. Create the feature branch from base
-	newRef := &github.Reference{
-		Ref:    github.String("refs/heads/" + branchName),
-		Object: &github.GitObject{SHA: github.String(baseSHA)},
-	}
-	_, _, err = client.Git.CreateRef(ctx, repoOwner, wingetRepo, newRef)
-	if err != nil {
-		log.Fatalf("Failed to create branch %s: %v", branchName, err)
-	}
-	log.Printf("Created feature branch: %s", branchName)
-
-	// 4. Build tree entries for all manifest files
-	var treeEntries []*github.TreeEntry
-	for _, f := range files {
-		t, err := template.New("tmpl").Parse(f.Template)
-		if err != nil {
-			log.Fatalf("Failed to parse template for %s: %v", f.Path, err)
-		}
-		var buf bytes.Buffer
-		if err := t.Execute(&buf, data); err != nil {
-			log.Fatalf("Failed to execute template for %s: %v", f.Path, err)
-		}
-		content := buf.String()
-
-		treeEntries = append(treeEntries, &github.TreeEntry{
-			Path:    github.String(f.Path),
-			Mode:    github.String("100644"),
-			Type:    github.String("blob"),
-			Content: github.String(content),
-		})
-		log.Printf("Prepared manifest: %s", f.Path)
-	}
-
-	// 5. Create a new tree with the manifest files layered on the base
-	tree, _, err := client.Git.CreateTree(ctx, repoOwner, wingetRepo, baseSHA, treeEntries)
-	if err != nil {
-		log.Fatalf("Failed to create tree: %v", err)
-	}
-
-	// 6. Create a single commit pointing to the new tree
-	commit := &github.Commit{
-		Message: github.String(commitMsg),
-		Tree:    tree,
-		Parents: []*github.Commit{{SHA: github.String(baseSHA)}},
-	}
-	newCommit, _, err := client.Git.CreateCommit(ctx, repoOwner, wingetRepo, commit, nil)
-	if err != nil {
-		log.Fatalf("Failed to create commit: %v", err)
-	}
-	log.Printf("Created atomic commit: %s", newCommit.GetSHA()[:12])
-
-	// 7. Update the feature branch ref to point to the new commit
-	branchRef := &github.Reference{
-		Ref:    github.String("refs/heads/" + branchName),
-		Object: &github.GitObject{SHA: newCommit.SHA},
-	}
-	_, _, err = client.Git.UpdateRef(ctx, repoOwner, wingetRepo, branchRef, true)
-	if err != nil {
-		log.Fatalf("Failed to update branch %s: %v", branchName, err)
-	}
-
-	log.Printf("✅ Winget manifests pushed to branch '%s' as a single commit.", branchName)
-	log.Printf("   → Open a PR from: https://github.com/%s/%s/compare/master...%s:%s", "microsoft", wingetRepo, repoOwner, branchName)
+	log.Println("Release process completed successfully!")
 }
 
 func hashFile(path string) (string, error) {
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // Controlled release artifact path
 	if err != nil {
 		return "", err
 	}
@@ -341,7 +195,7 @@ func hashFile(path string) (string, error) {
 }
 
 func uploadAsset(ctx context.Context, client *github.Client, releaseID int64, path string) {
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // Controlled release artifact path
 	if err != nil {
 		log.Fatalf("Failed to open %s for upload: %v", path, err)
 	}
@@ -375,15 +229,10 @@ func uploadAsset(ctx context.Context, client *github.Client, releaseID int64, pa
 // updateRepoFile commits a single rendered template to a repo using the Contents API.
 // Used for Homebrew cask updates where a single-file commit is appropriate.
 func updateRepoFile(ctx context.Context, client *github.Client, repo, path, tmpl string, data interface{}, commitMsg string) {
-	t, err := template.New("tmpl").Parse(tmpl)
+	content, err := renderTemplate(tmpl, data)
 	if err != nil {
-		log.Fatalf("Failed to parse template for %s: %v", path, err)
+		log.Fatalf("Failed to render template for %s: %v", path, err)
 	}
-	var buf bytes.Buffer
-	if err := t.Execute(&buf, data); err != nil {
-		log.Fatalf("Failed to execute template for %s: %v", path, err)
-	}
-	content := buf.String()
 
 	var sha *string
 	fileContent, _, resp, err := client.Repositories.GetContents(ctx, repoOwner, repo, path, nil)

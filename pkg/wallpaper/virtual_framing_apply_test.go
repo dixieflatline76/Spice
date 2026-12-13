@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/disintegration/imaging"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/util"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -270,6 +270,7 @@ func TestVirtualFraming_EndToEndRefreshHealsCachedMastersWithoutNetwork(t *testi
 	ResetConfig()
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	cfg.SetSmartFit(true)
 	cfg.SetSmartFitMode(SmartFitNormal)
 	cfg.SetFaceCropEnabled(false)
@@ -412,6 +413,7 @@ func TestVirtualFraming_EndToEndRefreshHealsCachedMastersWithoutNetwork(t *testi
 func TestVirtualFraming_AsyncSaveAndHealConcurrentMapRace(t *testing.T) {
 	ResetConfig()
 	cfg := GetConfig(NewMockPreferences())
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	cfg.SetSmartFit(true)
 	cfg.SetSmartFitMode(SmartFitNormal)
 	cfg.SetFaceCropEnabled(false)
@@ -426,6 +428,7 @@ func TestVirtualFraming_AsyncSaveAndHealConcurrentMapRace(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, qNPM)
+	require.NoError(t, cfg.EnableImageQuery(qNPM))
 
 	tmpDir := t.TempDir()
 	fm := NewFileManager(tmpDir)

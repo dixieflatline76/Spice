@@ -3,8 +3,8 @@ package ui
 import (
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 )
 
 // Plugin is the interface that must be implemented by all plugins.

@@ -20,8 +20,8 @@ import (
 	"sync"
 	"unsafe"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/sysinfo"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/sysinfo"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // macOSOS implements the OS interface for macOS.
