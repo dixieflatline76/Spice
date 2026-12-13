@@ -861,3 +861,37 @@ func TestOpenAddCollectionUI_FocusesProviderAndShowsAddQueryDialog(t *testing.T)
 		})
 	}
 }
+
+func TestCreateTrayMenu_ProviderActionReadsLiveMonitorProvider(t *testing.T) {
+	wp, _, mgr := newTrayTestPlugin(t, false, image.Point{})
+	mgr.On("OpenPreferences", "Wallpaper").Return().Once()
+
+	wp.Monitors[0].State.CurrentID = "art_1"
+	wp.Monitors[0].State.CurrentImage = provider.Image{
+		ID:       "art_1",
+		Provider: "Wallhaven",
+	}
+
+	menu := wp.CreateTrayMenu()
+	var sourceAction func()
+	for _, it := range menu.Items {
+		if strings.HasPrefix(it.Label, "Source:") && it.Action != nil {
+			sourceAction = it.Action
+			break
+		}
+	}
+	if !assert.NotNil(t, sourceAction, "Source menu item must have an Action") {
+		return
+	}
+
+	// Monitor 0 rotates to MetMuseum before menu closure is invoked
+	wp.Monitors[0].State.CurrentID = "art_2"
+	wp.Monitors[0].State.CurrentImage = provider.Image{
+		ID:       "art_2",
+		Provider: "MetMuseum",
+	}
+
+	sourceAction()
+	assert.Equal(t, "MetMuseum", wp.focusProviderName, "Source menu action must read live monitor provider rather than a stale snapshot")
+	mgr.AssertExpectations(t)
+}

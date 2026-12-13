@@ -337,10 +337,12 @@ type ImageProvider interface {
 
 // (SchemaProvider removed as ImageProvider now returns schemas directly)
 
-// ResolutionAwareProvider is an optional interface for providers that can filter images based on screen resolution.
+// ResolutionAwareProvider is an optional interface for search-based providers that can
+// push minimum resolution filter hints into their search query URLs prior to FetchImages.
+// It is never invoked on individual master image download URLs.
 type ResolutionAwareProvider interface {
 	ImageProvider
-	// WithResolution returns a new API URL with resolution constraints added if they are missing.
+	// WithResolution returns a new search query URL constrained to at least (width, height) if no user resolution filter is already present.
 	WithResolution(apiURL string, width, height int) string
 }
 

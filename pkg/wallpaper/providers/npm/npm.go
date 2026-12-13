@@ -27,7 +27,6 @@ const WebBaseURL = "https://theme.npm.edu.tw/opendata/"
 type Provider struct {
 	cfg    *wallpaper.Config
 	client *http.Client
-	mu     sync.RWMutex
 
 	// Cache for resolved image details
 	poolCache   map[int]*provider.Image
@@ -124,16 +123,36 @@ func (p *Provider) fetchCurated(ctx context.Context, entry *curation.CollectionE
 
 	pageIDs := ids[start:end]
 	var images []provider.Image
+	var firstErr error
+	consecutiveErrs := 0
 
 	for _, id := range pageIDs {
+		if ctx.Err() != nil {
+			if len(images) == 0 {
+				return nil, ctx.Err()
+			}
+			break
+		}
 		img, err := p.fetchImageByCID(ctx, id)
 		if err != nil {
 			log.Printf("NPM: Error fetching artwork %d: %v", id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			consecutiveErrs++
+			if consecutiveErrs >= 3 {
+				break
+			}
 			continue
 		}
+		consecutiveErrs = 0
 		if img != nil {
 			images = append(images, *img)
 		}
+	}
+
+	if len(images) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 
 	return images, nil

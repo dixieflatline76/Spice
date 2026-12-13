@@ -104,18 +104,19 @@ func (s *EntropyCropStrategy) Apply(ctx context.Context, img image.Image, target
 
 func (s *EntropyCropStrategy) checkFeetGuard(imgBounds, crop image.Rectangle, proc *SmartImageProcessor) bool {
 	imgHeight := imgBounds.Dy()
+	tuning := proc.config.GetTuning()
 
 	// Legacy Guard
-	if float64(crop.Min.Y) > (float64(imgHeight) * proc.config.Tuning.FeetGuardRatio) {
+	if float64(crop.Min.Y) > (float64(imgHeight) * tuning.FeetGuardRatio) {
 		return true
 	}
 
 	// Slack Guard
 	slackY := imgHeight - crop.Dy()
 	if slackY > 0 {
-		threshold := proc.config.Tuning.FeetGuardSlackThreshold
-		if s.Energy > proc.config.Tuning.FeetGuardHighEnergyThreshold {
-			threshold = proc.config.Tuning.FeetGuardSlackRelaxed
+		threshold := tuning.FeetGuardSlackThreshold
+		if s.Energy > tuning.FeetGuardHighEnergyThreshold {
+			threshold = tuning.FeetGuardSlackRelaxed
 			log.Debugf("SmartFit [Flexibility]: Relaxing Slack Guard for High Energy (%.4f)", s.Energy)
 		}
 

@@ -28,7 +28,6 @@ import (
 type Provider struct {
 	cfg    *wallpaper.Config
 	client *http.Client
-	mu     sync.RWMutex
 
 	// JSON-LD Processor
 	proc    *ld.JsonLdProcessor

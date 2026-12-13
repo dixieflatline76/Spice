@@ -93,12 +93,16 @@ func TestParseXRandrMonitors(t *testing.T) {
 	if assert.Len(t, mons, 2) {
 		assert.Equal(t, 0, mons[0].ID)
 		assert.Equal(t, "HDMI-1", mons[0].Name)
+		assert.Equal(t, "HDMI-1", mons[0].DevicePath)
+		assert.Equal(t, "HDMI-1", mons[0].DeviceKey())
 		assert.False(t, mons[0].Primary)
 		assert.Equal(t, image.Rect(0, 0, 1920, 1080), mons[0].Rect)
 		assert.Equal(t, image.Rect(0, 0, 1920, 1080), mons[0].Bounds)
 
 		assert.Equal(t, 1, mons[1].ID)
 		assert.Equal(t, "DP-1", mons[1].Name)
+		assert.Equal(t, "DP-1", mons[1].DevicePath)
+		assert.Equal(t, "DP-1", mons[1].DeviceKey())
 		assert.True(t, mons[1].Primary)
 		assert.Equal(t, image.Rect(0, 0, 2560, 1440), mons[1].Rect)
 		assert.Equal(t, image.Rect(1920, 0, 4480, 1440), mons[1].Bounds)

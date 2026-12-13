@@ -3,7 +3,7 @@ package rijksmuseum
 import (
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"os"
 	"testing"
@@ -25,7 +25,7 @@ func TestResolveNudesScript(t *testing.T) {
 		}
 		defer resp.Body.Close()
 
-		b, _ := ioutil.ReadAll(resp.Body)
+		b, _ := io.ReadAll(resp.Body)
 		var result map[string]interface{}
 		json.Unmarshal(b, &result)
 

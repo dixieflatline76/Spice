@@ -151,11 +151,15 @@ func cleanQueryParams(baseURL string) (string, error) {
 	return parsedURL.String(), nil
 }
 
-// WithResolution adds resolution constraints to the API URL if missing.
+// WithResolution adds resolution constraints to Wallhaven search API URLs if missing,
+// leaving collection endpoints and direct CDN download URLs untouched.
 func (p *Provider) WithResolution(apiURL string, width, height int) string {
 	u, err := url.Parse(apiURL)
 	if err != nil {
 		return apiURL // Return original if parsing fails
+	}
+	if !strings.HasSuffix(u.Path, "/api/v1/search") {
+		return apiURL
 	}
 
 	q := u.Query()
@@ -664,11 +668,12 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl strin
 							for _, q := range queries {
 								if q.Provider == p.ID() {
 									abstracts = append(abstracts, schema.Query{
-										ID:          q.ID,
-										URL:         q.URL,
-										Description: q.Description,
-										Active:      q.Active,
-										Managed:     q.Managed,
+										ID:             q.ID,
+										URL:            q.URL,
+										Description:    q.Description,
+										Active:         q.Active,
+										Managed:        q.Managed,
+										TargetMonitors: q.TargetMonitors,
 									})
 								}
 							}

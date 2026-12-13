@@ -110,6 +110,7 @@ func TestAsyncButtonReentrancy(t *testing.T) {
 	var callCount int32
 	blocker := make(chan bool)
 
+	completed := make(chan struct{})
 	p := schema.PanelSchema{
 		Sections: []schema.SectionSchema{
 			{
@@ -123,7 +124,9 @@ func TestAsyncButtonReentrancy(t *testing.T) {
 							<-blocker // Wait for manual release
 							return nil
 						},
-						OnCompleted: func(err error) {},
+						OnCompleted: func(err error) {
+							close(completed)
+						},
 					},
 				},
 			},
@@ -135,22 +138,18 @@ func TestAsyncButtonReentrancy(t *testing.T) {
 	// Verify initial state
 	assert.False(t, btn.Disabled())
 
-	// Trigger first tap
-	go test.Tap(btn)
-
-	// Brief sleep to ensure goroutine starts and enters OnPressed
-	time.Sleep(50 * time.Millisecond)
+	// Trigger first tap (OnTapped disables synchronously and spawns background worker)
+	test.Tap(btn)
 
 	// Assert button is now disabled (Loading state)
 	assert.True(t, btn.Disabled(), "Button should be disabled while processing")
-	assert.Equal(t, int32(1), atomic.LoadInt32(&callCount), "Should have called OnPressed once")
 
 	// Trigger second tap while still blocked
 	test.Tap(btn)
 
-	// Release and wait for completion
+	// Release and wait for OnCompleted happens-before synchronization
 	blocker <- true
-	time.Sleep(50 * time.Millisecond)
+	<-completed
 
 	// Final verification
 	assert.Equal(t, int32(1), atomic.LoadInt32(&callCount), "Should NOT have called OnPressed a second time (Reentrancy protection failed)")
@@ -264,6 +263,7 @@ func TestAsyncButtonStatusAutoUpdate(t *testing.T) {
 	app := test.NewApp()
 	testWin := app.NewWindow("Test Async Status")
 	sm := NewSettingsManager(testWin)
+	statusDone := make(chan struct{})
 
 	p := schema.PanelSchema{
 		Sections: []schema.SectionSchema{
@@ -282,7 +282,9 @@ func TestAsyncButtonStatusAutoUpdate(t *testing.T) {
 							time.Sleep(50 * time.Millisecond)
 							return nil // Signal success
 						},
-						OnCompleted: func(err error) {},
+						OnCompleted: func(err error) {
+							close(statusDone)
+						},
 					},
 				},
 			},
@@ -302,9 +304,8 @@ func TestAsyncButtonStatusAutoUpdate(t *testing.T) {
 
 	test.Tap(testBtn)
 
-	// Wait for async completion
-	// In a real app we'd use fyne.Do, in tests we can wait slightly
-	time.Sleep(200 * time.Millisecond)
+	// Wait for OnCompleted happens-before synchronization after SetSettingStatus
+	<-statusDone
 
 	// Assert: Framework should have automatically updated the status to "Success" (via i18n translation or hardcoded default)
 	// Since we are using i18n.T("Success"), it might be "Success" in English.

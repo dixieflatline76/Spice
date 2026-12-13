@@ -163,13 +163,9 @@ func TestLifecycle_BlockPersistence(t *testing.T) {
 
 		// Run Activate - this triggers the Store loading logic
 		wp2.Activate()
-		// Re-inject dummy pipeline to use dummyProcessor
-		// Fast-failing processor
-		wp2.pipeline = NewPipeline(wp2.ctx, wp2.cfg, wp2.store.(*ImageStore), func(ctx context.Context, job DownloadJob) (provider.Image, error) {
+		replaceTestPipeline(wp2, func(ctx context.Context, job DownloadJob) (provider.Image, error) {
 			return job.Image, errors.New("simulated processing error")
-		}, nil, nil)
-		wp2.jobSubmitter = wp2.pipeline
-		wp2.pipeline.Start(1)
+		})
 
 		// Verify Store State (Internal Verification)
 		// This confirms the Config -> Store wiring works.
@@ -187,12 +183,9 @@ func TestLifecycle_BlockPersistence(t *testing.T) {
 		t.Log("[Phase 3] Simulating Provider pushing blocked content...")
 		wp3 := setupTestPlugin(t, persistentPrefs)
 		wp3.Activate()
-		// Create a smaller pipeline to speed up tests, avoiding rate limiting for tests
-		wp3.pipeline = NewPipeline(wp3.ctx, wp3.cfg, wp3.store.(*ImageStore), func(ctx context.Context, job DownloadJob) (provider.Image, error) {
+		replaceTestPipeline(wp3, func(ctx context.Context, job DownloadJob) (provider.Image, error) {
 			return job.Image, nil
-		}, nil, nil)
-		wp3.jobSubmitter = wp3.pipeline
-		wp3.pipeline.Start(1)
+		})
 
 		// Setup a dummy job for the blocked image
 		badJob := DownloadJob{
@@ -236,10 +229,9 @@ func TestLifecycle_BlockPersistence(t *testing.T) {
 		t.Log("[Phase 4] Verifying 'Clear()' does not wipe blocklist...")
 		wp4 := setupTestPlugin(t, persistentPrefs)
 		wp4.Activate()
-		// Re-inject dummy pipeline
-		wp4.pipeline = NewPipeline(wp4.ctx, wp4.cfg, wp4.store.(*ImageStore), func(ctx context.Context, job DownloadJob) (provider.Image, error) { return job.Image, nil }, nil, nil)
-		wp4.jobSubmitter = wp4.pipeline
-		wp4.pipeline.Start(1)
+		replaceTestPipeline(wp4, func(ctx context.Context, job DownloadJob) (provider.Image, error) {
+			return job.Image, nil
+		})
 
 		// 1. Trigger Clear (Simulating 'Refresh Images' / 'Wipe')
 		// Note: We use Clear(), not Wipe(). Wipe() implies full reset.
@@ -319,16 +311,37 @@ func TestLifecycle_HappyPath(t *testing.T) {
 
 	// Wait for the background actor to process (deterministic enough for mock)
 	assert.Eventually(t, func() bool {
+		mc.mu.RLock()
+		defer mc.mu.RUnlock()
 		return mc.State.CurrentImage.ID == "happy_img"
 	}, 2*time.Second, 100*time.Millisecond)
 
 	// 4. Verify
-	assert.Equal(t, realPath, mc.State.CurrentImage.FilePath)
+	mc.mu.RLock()
+	gotFilePath := mc.State.CurrentImage.FilePath
+	mc.mu.RUnlock()
+	assert.Equal(t, realPath, gotFilePath)
 
 	// Verify OS call
 	mockOS.AssertExpectations(t)
 
 	wp.Deactivate()
+}
+
+func replaceTestPipeline(wp *Plugin, proc ProcessFunc) {
+	wp.downloadMutex.Lock()
+	old := wp.pipeline
+	wp.jobSubmitter = nil
+	wp.downloadMutex.Unlock()
+	if old != nil {
+		old.Stop()
+	}
+	p := NewPipeline(wp.ctx, wp.cfg, wp.store.(*ImageStore), proc, nil, nil)
+	p.Start(1)
+	wp.downloadMutex.Lock()
+	wp.pipeline = p
+	wp.jobSubmitter = p
+	wp.downloadMutex.Unlock()
 }
 
 // Helper to bundle boilerplate setup

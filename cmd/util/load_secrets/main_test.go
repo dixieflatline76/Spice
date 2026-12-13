@@ -50,31 +50,33 @@ func TestKeyMapValidity(t *testing.T) {
 
 			// Parse all Go files in the directory
 			fset := token.NewFileSet()
-			pkgs, err := parser.ParseDir(fset, absDir, nil, 0)
+			entries, err := os.ReadDir(absDir)
 			if err != nil {
-				t.Fatalf("Failed to parse directory %s: %v", absDir, err)
+				t.Fatalf("Failed to read directory %s: %v", absDir, err)
 			}
 
 			found := false
-			for _, pkg := range pkgs {
-				for _, file := range pkg.Files {
-					for _, decl := range file.Decls {
-						genDecl, ok := decl.(*ast.GenDecl)
-						if !ok || genDecl.Tok != token.VAR {
+			for _, entry := range entries {
+				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+					continue
+				}
+				file, err := parser.ParseFile(fset, filepath.Join(absDir, entry.Name()), nil, 0)
+				if err != nil {
+					t.Fatalf("Failed to parse file %s: %v", entry.Name(), err)
+				}
+				for _, decl := range file.Decls {
+					genDecl, ok := decl.(*ast.GenDecl)
+					if !ok || genDecl.Tok != token.VAR {
+						continue
+					}
+					for _, spec := range genDecl.Specs {
+						valueSpec, ok := spec.(*ast.ValueSpec)
+						if !ok {
 							continue
 						}
-						for _, spec := range genDecl.Specs {
-							valueSpec, ok := spec.(*ast.ValueSpec)
-							if !ok {
-								continue
-							}
-							for _, id := range valueSpec.Names {
-								if id.Name == varName {
-									found = true
-									break
-								}
-							}
-							if found {
+						for _, id := range valueSpec.Names {
+							if id.Name == varName {
+								found = true
 								break
 							}
 						}

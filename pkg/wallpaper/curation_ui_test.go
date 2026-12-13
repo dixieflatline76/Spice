@@ -34,13 +34,20 @@ func TestBuildCuratedUIItem_WithPreview(t *testing.T) {
 	assert.True(t, ok, "Expected buildCuratedUIItem to return a schema.HorizontalRowItem for entries with items")
 
 	if ok {
-		assert.Len(t, rowItem.Items, 2, "Expected HorizontalRowItem to contain 2 items (toggle and button)")
+		assert.Len(t, rowItem.Items, 3, "Expected HorizontalRowItem to contain 3 items (toggle, display target, and preview button)")
 
 		_, isBoolItem := rowItem.Items[0].(schema.BoolItem)
 		assert.True(t, isBoolItem, "Expected first item to be a BoolItem")
 
-		btnItem, isBtnItem := rowItem.Items[1].(schema.ButtonItem)
-		assert.True(t, isBtnItem, "Expected second item to be a ButtonItem")
+		dispItem, isDispItem := rowItem.Items[1].(schema.DisplayTargetItem)
+		assert.True(t, isDispItem, "Expected second item to be a DisplayTargetItem")
+		if isDispItem {
+			assert.Equal(t, "testprov_test_collection_displays", dispItem.Name)
+			assert.Equal(t, "Test Collection", dispItem.SourceTitle)
+		}
+
+		btnItem, isBtnItem := rowItem.Items[2].(schema.ButtonItem)
+		assert.True(t, isBtnItem, "Expected third item to be a ButtonItem")
 
 		if isBtnItem {
 			assert.Equal(t, "Preview", btnItem.ButtonText, "Expected button text to be 'Preview'")

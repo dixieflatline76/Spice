@@ -26,7 +26,6 @@ import (
 type Provider struct {
 	cfg    *wallpaper.Config
 	client *http.Client
-	mu     sync.RWMutex
 
 	// Cache for search results (stable pagination across pages)
 	searchCache   map[string][]string // query key → object IDs

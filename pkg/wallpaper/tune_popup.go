@@ -61,17 +61,17 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 		}
 	}
 	if effectiveOpts.FrameSize == 0 {
-		effectiveOpts.FrameSize = wp.cfg.VirtualFrameSize
+		effectiveOpts.FrameSize = wp.cfg.GetVirtualFrameSize()
 	}
 	if effectiveOpts.Matting == provider.MattingOverrideInherit {
-		if wp.cfg.VirtualPaperMatting {
+		if wp.cfg.GetVirtualPaperMatting() {
 			effectiveOpts.Matting = provider.MattingOverrideOn
 		} else {
 			effectiveOpts.Matting = provider.MattingOverrideOff
 		}
 	}
 	if effectiveOpts.WallColor == provider.WallColorOverrideInherit {
-		if wp.cfg.VirtualWallColor == WallAlgorithmic {
+		if wp.cfg.GetVirtualWallColor() == WallAlgorithmic {
 			effectiveOpts.WallColor = provider.WallColorOverrideAlgorithmic
 		} else {
 			effectiveOpts.WallColor = provider.WallColorOverrideNeutral

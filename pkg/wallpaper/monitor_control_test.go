@@ -49,9 +49,11 @@ func TestMonitorController_ProcessNext(t *testing.T) {
 	mc.Commands <- CmdNext
 	time.Sleep(100 * time.Millisecond)
 
+	mc.mu.RLock()
 	assert.Equal(t, 1, mc.State.RandomPos)
 	assert.Equal(t, "id0", mc.State.CurrentID)
 	assert.Equal(t, "img0.jpg", mc.State.CurrentImage.FilePath)
+	mc.mu.RUnlock()
 }
 
 func TestMonitorController_ResolutionAwarePath(t *testing.T) {
@@ -93,7 +95,9 @@ func TestMonitorController_ResolutionAwarePath(t *testing.T) {
 	mc.Commands <- CmdNext
 	time.Sleep(100 * time.Millisecond)
 
+	mc.mu.RLock()
 	assert.Equal(t, "hd.jpg", mc.State.CurrentImage.FilePath)
+	mc.mu.RUnlock()
 	mockOS.AssertExpectations(t)
 }
 
@@ -120,8 +124,10 @@ func TestMonitorController_HistoryPrev(t *testing.T) {
 	mc.Commands <- CmdPrev
 	time.Sleep(100 * time.Millisecond)
 
+	mc.mu.RLock()
 	assert.Equal(t, "id0", mc.State.CurrentID)
 	assert.Equal(t, "img0.jpg", mc.State.CurrentImage.FilePath)
+	mc.mu.RUnlock()
 }
 
 func TestMonitorController_Delete(t *testing.T) {

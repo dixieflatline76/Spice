@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/disintegration/imaging"
@@ -22,7 +23,8 @@ type SmartImageProcessor struct {
 	resampler imaging.ResampleFilter //moved to struct level
 	pigo      *pigo.Pigo
 	config    *Config
-	// Diagnostics
+	// Diagnostics (guarded by statsMu across concurrent pipeline workers)
+	statsMu   sync.Mutex
 	lastStats FaceDetectionStats
 }
 
@@ -37,7 +39,15 @@ type FaceDetectionStats struct {
 
 // GetLastStats returns the diagnostics from the last fit operation.
 func (c *SmartImageProcessor) GetLastStats() FaceDetectionStats {
+	c.statsMu.Lock()
+	defer c.statsMu.Unlock()
 	return c.lastStats
+}
+
+func (c *SmartImageProcessor) setLastStats(stats FaceDetectionStats) {
+	c.statsMu.Lock()
+	c.lastStats = stats
+	c.statsMu.Unlock()
 }
 
 // NewSmartImageProcessor creates a new processor instance.
@@ -93,7 +103,7 @@ func (c *SmartImageProcessor) EncodeImage(ctx context.Context, img image.Image, 
 	case "image/png":
 		err = png.Encode(&buf, img)
 	case "image/jpeg":
-		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: c.config.Tuning.EncodingQuality})
+		err = jpeg.Encode(&buf, img, &jpeg.Options{Quality: c.config.GetTuning().effectiveEncodingQuality()})
 	default:
 		return nil, fmt.Errorf("unsupported format: %s", contentType)
 	}
@@ -110,7 +120,6 @@ func (c *SmartImageProcessor) EncodeImage(ctx context.Context, img image.Image, 
 }
 
 // CheckCompatibility checks if an image of given dimensions is compatible with Smart Fit settings.
-// CheckCompatibility checks if an image of given dimensions is compatible with Smart Fit settings.
 func (c *SmartImageProcessor) CheckCompatibility(imgWidth, imgHeight, systemWidth, systemHeight int) error {
 	mode := c.config.GetSmartFitMode()
 
@@ -122,75 +131,113 @@ func (c *SmartImageProcessor) CheckCompatibility(imgWidth, imgHeight, systemWidt
 		return nil // Assume compatible if dimensions are missing/invalid (prevents test regressions)
 	}
 
-	// 2. Aspect Ratio Tolerance
+	// 1. Strict Resolution Floor (Never Upscale)
+	if imgWidth < systemWidth || imgHeight < systemHeight {
+		log.Debugf("SmartFit: Image too small (%dx%d vs %dx%d)", imgWidth, imgHeight, systemWidth, systemHeight)
+		return fmt.Errorf("insufficient size: image resolution too low (%dx%d < %dx%d)", imgWidth, imgHeight, systemWidth, systemHeight)
+	}
+
+	// 2. Orientation-Symmetric Multiplicative Crop-Loss Tolerance
+	return c.checkAspectCompatibilityForMode(mode, imgWidth, imgHeight, systemWidth, systemHeight)
+}
+
+// calculateShapeFit returns the display-relative aspect ratio similarity in (0.0, 1.0]:
+//
+//	shapeFit = min(A_img / A_sys, A_sys / A_img)
+//
+// Shared by SmartImageProcessor (where 1 - shapeFit is full-bleed crop loss) and VirtualFramer
+// (where 1 - shapeFit is the fraction of the target screen left as gallery wall).
+func calculateShapeFit(imgWidth, imgHeight, systemWidth, systemHeight int) float64 {
+	if imgWidth <= 0 || imgHeight <= 0 || systemWidth <= 0 || systemHeight <= 0 {
+		return 0
+	}
 	imageAspect := float64(imgWidth) / float64(imgHeight)
 	systemAspect := float64(systemWidth) / float64(systemHeight)
-	aspectDiff := math.Abs(systemAspect - imageAspect)
+	return math.Min(imageAspect/systemAspect, systemAspect/imageAspect)
+}
+
+// calculateCropLoss returns the fraction [0.0, 1.0) of image area discarded by a full-bleed
+// aspect-fill crop onto (systemWidth x systemHeight). Unlike additive |A_sys - A_img|, this
+// metric is symmetric across landscape (e.g. 21.5:9, 16:9) and portrait (e.g. 10:16) displays.
+func calculateCropLoss(imgWidth, imgHeight, systemWidth, systemHeight int) float64 {
+	if imgWidth <= 0 || imgHeight <= 0 || systemWidth <= 0 || systemHeight <= 0 {
+		return 0
+	}
+	return 1.0 - calculateShapeFit(imgWidth, imgHeight, systemWidth, systemHeight)
+}
+
+// checkAspectCompatibility evaluates only the crop-loss / orientation policy (independent of the
+// pre-flight Never-Upscale resolution floor) so decorators like VirtualFramer can query aspect
+// compatibility during FitImage without duplicating TuningConfig math or downcasting.
+func (c *SmartImageProcessor) checkAspectCompatibility(imgWidth, imgHeight, systemWidth, systemHeight int) error {
+	mode := SmartFitNormal
+	if c.config != nil && c.config.Preferences != nil {
+		mode = c.config.GetSmartFitMode()
+	}
+	return c.checkAspectCompatibilityForMode(mode, imgWidth, imgHeight, systemWidth, systemHeight)
+}
+
+func (c *SmartImageProcessor) checkAspectCompatibilityForMode(mode SmartFitMode, imgWidth, imgHeight, systemWidth, systemHeight int) error {
+	if mode == SmartFitOff || imgWidth <= 0 || imgHeight <= 0 || systemWidth <= 0 || systemHeight <= 0 {
+		return nil
+	}
+
+	cropLoss := calculateCropLoss(imgWidth, imgHeight, systemWidth, systemHeight)
 
 	// "Quality" Mode (SmartFitNormal)
 	if mode == SmartFitNormal {
-		return c.checkQualityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight, aspectDiff)
+		return c.checkQualityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight, cropLoss)
 	}
 
 	// "Flexibility" Mode (SmartFitAggressive)
 	if mode == SmartFitAggressive {
-		return c.checkFlexibilityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight, aspectDiff)
+		return c.checkFlexibilityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight, cropLoss)
 	}
 
 	return nil
 }
 
-func (c *SmartImageProcessor) checkQualityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight int, aspectDiff float64) error {
-	isSquare := imgWidth == imgHeight
-	if !isSquare {
-		srcLand := imgWidth > imgHeight
-		tgtLand := systemWidth > systemHeight
-		if srcLand != tgtLand {
-			maxOriDiff := math.Min(c.config.Tuning.QualityOrientationMaxDiff, c.config.Tuning.AspectThreshold)
-			if aspectDiff > maxOriDiff {
-				return fmt.Errorf("incompatible orientation for Quality mode (Diff %.2f > %.2f)", aspectDiff, maxOriDiff)
-			}
-		}
+// orientationSign classifies aspect geometry as +1 (landscape), -1 (portrait), or 0 (1:1 square).
+func orientationSign(w, h int) int {
+	if w > h {
+		return 1
+	}
+	if w < h {
+		return -1
+	}
+	return 0
+}
+
+func (c *SmartImageProcessor) checkQualityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight int, cropLoss float64) error {
+	tuning := c.config.GetTuning()
+	maxLoss := tuning.effectiveMaxQualityCropLoss()
+
+	// Quality Mode requires strictly matching orientation (blocks 1:1 squares on non-square
+	// displays and blocks opposite-orientation images so they frame or skip cleanly).
+	if orientationSign(imgWidth, imgHeight) != orientationSign(systemWidth, systemHeight) {
+		return fmt.Errorf("incompatible orientation for Quality mode (%dx%d vs %dx%d)", imgWidth, imgHeight, systemWidth, systemHeight)
 	}
 
-	if aspectDiff > c.config.Tuning.AspectThreshold {
-		return fmt.Errorf("aspect ratio diff too large for Quality mode (%.2f > %.2f)", aspectDiff, c.config.Tuning.AspectThreshold)
+	if cropLoss > maxLoss {
+		return fmt.Errorf("crop loss too large for Quality mode (%.1f%% > %.1f%%)", cropLoss*100, maxLoss*100)
 	}
 	return nil
 }
 
-func (c *SmartImageProcessor) checkFlexibilityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight int, aspectDiff float64) error {
-	scaleX := float64(imgWidth) / float64(systemWidth)
-	scaleY := float64(imgHeight) / float64(systemHeight)
-	surplus := math.Min(scaleX, scaleY)
-
-	// Dynamic Formula: Base * Surplus * AggressiveMultiplier
-	effectiveThreshold := c.config.Tuning.AspectThreshold * surplus * c.config.Tuning.AggressiveMultiplier
-
-	// SAFETY CAP: Even with high resolution, don't allow insane crops.
-	if effectiveThreshold > c.config.Tuning.FlexibilityAbsoluteMaxDiff {
-		effectiveThreshold = c.config.Tuning.FlexibilityAbsoluteMaxDiff
+func (c *SmartImageProcessor) checkFlexibilityModeCompatibility(imgWidth, imgHeight, systemWidth, systemHeight int, cropLoss float64) error {
+	// Flexibility Mode supports non-opposite orientation (down to 1:1 Square on 21.5:9 / 16:9 / 10:16,
+	// and down to 5:4 on 32:9 super-ultrawides), while blocking opposite-orientation slivers.
+	if orientationSign(imgWidth, imgHeight)*orientationSign(systemWidth, systemHeight) < 0 {
+		return fmt.Errorf("incompatible opposite orientation for Flexibility mode (%dx%d vs %dx%d)", imgWidth, imgHeight, systemWidth, systemHeight)
 	}
 
-	// Orientation Safety: Block drastic mismatches (e.g. Landscape on Portrait)
-	// Square images (imgWidth == imgHeight) are exempted to allow safe cropping.
-	isSquare := imgWidth == imgHeight
-	if !isSquare {
-		srcLand := imgWidth > imgHeight
-		tgtLand := systemWidth > systemHeight
-		if srcLand != tgtLand {
-			// Orientation Mismatch: Cap threshold to block bad crops (e.g. 16:9 on 9:16)
-			if effectiveThreshold > c.config.Tuning.FlexibilityOrientationMaxDiff {
-				effectiveThreshold = c.config.Tuning.FlexibilityOrientationMaxDiff
-			}
-		}
-	}
+	maxLoss := c.config.GetTuning().effectiveFlexibilityAbsoluteMaxLoss()
 
-	log.Debugf("SmartFit [Flexibility]: Check (Src: %dx%d, Tgt: %dx%d, Surplus: %.2f, DynamicThreshold: %.2f, Diff: %.2f)",
-		imgWidth, imgHeight, systemWidth, systemHeight, surplus, effectiveThreshold, aspectDiff)
+	log.Debugf("SmartFit [Flexibility]: Check (Src: %dx%d, Tgt: %dx%d, MaxLoss: %.1f%%, CropLoss: %.1f%%)",
+		imgWidth, imgHeight, systemWidth, systemHeight, maxLoss*100, cropLoss*100)
 
-	if aspectDiff > effectiveThreshold {
-		return fmt.Errorf("image aspect ratio not compatible (Diff: %.2f > Limit: %.2f)", aspectDiff, effectiveThreshold)
+	if cropLoss > maxLoss {
+		return fmt.Errorf("image crop loss not compatible (%.1f%% > limit %.1f%%)", cropLoss*100, maxLoss*100)
 	}
 	return nil
 }
@@ -198,7 +245,7 @@ func (c *SmartImageProcessor) checkFlexibilityModeCompatibility(imgWidth, imgHei
 // FitImage fits an image with context awareness.
 func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, targetWidth, targetHeight int, opts provider.TuningOptions) (image.Image, error) {
 	if c.config.GetSmartFitMode() == SmartFitOff {
-		c.lastStats = FaceDetectionStats{}
+		c.setLastStats(FaceDetectionStats{})
 		return img, nil
 	}
 
@@ -230,24 +277,29 @@ func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, tar
 	}
 
 	// --- CROP LOGIC START ---
-	c.lastStats = FaceDetectionStats{}
+	var stats FaceDetectionStats
 	start := time.Now()
 	defer func() {
-		c.lastStats.Processing = time.Since(start)
+		stats.Processing = time.Since(start)
+		c.setLastStats(stats)
 	}()
 
 	// 1. Analysis Phase
-	faceFound, faceBox, _, err := c.analyzeFace(img)
+	faceFound, faceBox, faceQ, faceScale, err := c.analyzeFace(img)
 	if err != nil {
 		log.Debugf("Face Logic: %v", err) // Log error but proceed (not fatal)
+	} else if faceFound {
+		stats.Found = true
+		stats.Rect = faceBox
+		stats.Q = faceQ
+		stats.Scale = faceScale
 	}
 
 	// Calculate Energy (needed for Flexible mode fallbacks and feet guard)
 	energy, energyErr := c.calculateImageEnergy(ctx, img)
 
 	// 2. Gate Checks - REPLACED BY CheckCompatibility (unifying internal and external checks)
-	// We no longer reject images after downloading. If they passed CheckCompatibility,
-	// they are guaranteed to be within the AspectThreshold limit, so we just process them.
+	// FitImage does not gatekeep crop loss so manual Tune Image overrides (e.g. Force Frame Off) can still crop.
 
 	// 3. Strategy Selection
 	strategy := c.selectStrategy(img, faceFound, faceBox, energy, energyErr, opts.Anchor)
@@ -256,24 +308,22 @@ func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, tar
 	return strategy.Apply(ctx, img, systemWidth, systemHeight, c)
 }
 
-func (c *SmartImageProcessor) analyzeFace(img image.Image) (bool, image.Rectangle, float32, error) {
+func (c *SmartImageProcessor) analyzeFace(img image.Image) (bool, image.Rectangle, float32, int, error) {
 	if (!c.config.GetFaceCropEnabled() && !c.config.GetFaceBoostEnabled()) || c.pigo == nil {
-		return false, image.Rectangle{}, 0, nil
+		return false, image.Rectangle{}, 0, 0, nil
 	}
 
-	fb, err := c.findBestFace(img)
+	fb, q, scale, err := c.findBestFaceWithStats(img)
 	if err != nil {
-		return false, image.Rectangle{}, 0, err
+		return false, image.Rectangle{}, 0, 0, err
 	}
 
-	c.lastStats.Found = true
-	c.lastStats.Rect = fb
-
-	log.Debugf("Face Logic: Found face (Q:%.1f)", c.lastStats.Q)
-	return true, fb, c.lastStats.Q, nil
+	log.Debugf("Face Logic: Found face (Q:%.1f)", q)
+	return true, fb, q, scale, nil
 }
 
 func (c *SmartImageProcessor) selectStrategy(img image.Image, faceFound bool, faceBox image.Rectangle, energy float64, energyErr error, anchor provider.CropAnchor) CropStrategy {
+	tuning := c.config.GetTuning()
 	// Anchor Blend (highest priority when set)
 	if anchor > provider.AnchorAuto {
 		// Compute natural center
@@ -296,9 +346,9 @@ func (c *SmartImageProcessor) selectStrategy(img image.Image, faceFound bool, fa
 			Y: int(cy * float64(img.Bounds().Dy())),
 		}
 
-		weight := c.config.Tuning.AnchorBlendNoFace
+		weight := tuning.AnchorBlendNoFace
 		if faceFound {
-			weight = c.config.Tuning.AnchorBlendFace
+			weight = tuning.AnchorBlendFace
 		}
 
 		blended := image.Point{
@@ -313,7 +363,7 @@ func (c *SmartImageProcessor) selectStrategy(img image.Image, faceFound bool, fa
 
 	// Flexibility Mode Low Energy Fallback
 	if c.config.GetSmartFitMode() == SmartFitAggressive {
-		if !faceFound && energyErr == nil && energy < c.config.Tuning.MinEnergyThreshold {
+		if !faceFound && energyErr == nil && energy < tuning.MinEnergyThreshold {
 			log.Debugf("SmartFit [Flexibility]: Energy %.4f too low (Flat Image). Fallback to Center.", energy)
 			center := image.Point{X: img.Bounds().Dx() / 2, Y: img.Bounds().Dy() / 2}
 			return &SmartPanStrategy{Center: center}
@@ -421,6 +471,11 @@ func checkContext(ctx context.Context) error {
 }
 
 func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, error) {
+	rect, _, _, err := c.findBestFaceWithStats(img)
+	return rect, err
+}
+
+func (c *SmartImageProcessor) findBestFaceWithStats(img image.Image) (image.Rectangle, float32, int, error) {
 	bounds := img.Bounds()
 	width := bounds.Dx()
 	height := bounds.Dy()
@@ -436,11 +491,17 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 		minDimension = height
 	}
 
+	tuning := c.config.GetTuning()
+	cascadeScale := tuning.FaceScaleFactor
+	if cascadeScale <= 1.0 {
+		cascadeScale = 1.1
+	}
+
 	params := pigo.CascadeParams{
-		MinSize:     int(float64(minDimension) * (float64(c.config.Tuning.FaceDetectMinSizePct) / 100.0)), // Configurable min size
-		MaxSize:     minDimension,                                                                         // Allow faces up to the full image size
-		ShiftFactor: c.config.Tuning.FaceDetectShift,
-		ScaleFactor: 1.1,
+		MinSize:     int(float64(minDimension) * (float64(tuning.FaceDetectMinSizePct) / 100.0)), // Configurable min size
+		MaxSize:     minDimension,                                                                // Allow faces up to the full image size
+		ShiftFactor: tuning.FaceDetectShift,
+		ScaleFactor: cascadeScale,
 		ImageParams: pigo.ImageParams{
 			Pixels: pixels,
 			Rows:   height,
@@ -452,7 +513,7 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 	dets := c.pigo.RunCascade(params, 0.0)
 
 	// Now, cluster the results
-	dets = c.pigo.ClusterDetections(dets, c.config.Tuning.FaceIoUThreshold) // Centralized threshold
+	dets = c.pigo.ClusterDetections(dets, tuning.FaceIoUThreshold) // Centralized threshold
 
 	var bestDet pigo.Detection
 	var maxScore float32 = -1.0
@@ -465,9 +526,9 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 	}
 	log.Debugf("---------------------------")
 
-	bottomEdgeThreshold := int(float64(height) * c.config.Tuning.FaceBottomEdgeThreshold)
+	bottomEdgeThreshold := int(float64(height) * tuning.FaceBottomEdgeThreshold)
 
-	confThreshold := float32(c.config.Tuning.FaceDetectConfidence)
+	confThreshold := float32(tuning.effectiveFaceDetectConfidence())
 
 	for _, det := range dets {
 		// 1. Confidence Floor: Filter out clear noise (phantom faces/shadows)
@@ -478,7 +539,7 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 		// 2. Edge Safety: Discard low-confidence detections in the bottom section of the frame.
 		// Real subject faces are rarely at the literal bottom edge of a high-quality wallpaper.
 		// Holistic (v1.6.2.2): We expand this "danger zone" to the bottom 30% for low-confidence hits.
-		if det.Row > bottomEdgeThreshold && det.Q < c.config.Tuning.FaceBottomEdgeMinQ {
+		if det.Row > bottomEdgeThreshold && det.Q < tuning.FaceBottomEdgeMinQ {
 			log.Debugf("Face Logic: Discarded bottom-edge detection with low confidence (Q: %.2f)", det.Q)
 			continue
 		}
@@ -494,7 +555,7 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 	}
 
 	if !found {
-		return image.Rectangle{}, fmt.Errorf("no face found")
+		return image.Rectangle{}, 0, 0, fmt.Errorf("no face found")
 	}
 
 	// Determine boost parameters
@@ -513,13 +574,10 @@ func (c *SmartImageProcessor) findBestFace(img image.Image) (image.Rectangle, er
 		bestDet.Row+expandedScale/2,
 	)
 
-	c.lastStats.Q = bestDet.Q
-	c.lastStats.Scale = bestDet.Scale
-
 	// Clamp to image bounds
 	faceBox = faceBox.Intersect(img.Bounds())
 
-	return faceBox, nil
+	return faceBox, bestDet.Q, bestDet.Scale, nil
 }
 
 // smartPanAndResize crops the image to the maximum size that fits the target aspect ratio,
@@ -598,7 +656,7 @@ func (c *SmartImageProcessor) calculateImageEnergy(ctx context.Context, img imag
 	}
 
 	// Resize to a small thumbnail for performance
-	thumb := imaging.Resize(img, c.config.Tuning.EnergyThumbSize, 0, imaging.Box)
+	thumb := imaging.Resize(img, c.config.GetTuning().effectiveEnergyThumbSize(), 0, imaging.Box)
 
 	bounds := thumb.Bounds()
 	width, height := bounds.Dx(), bounds.Dy()

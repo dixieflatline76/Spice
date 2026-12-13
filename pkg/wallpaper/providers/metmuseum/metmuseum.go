@@ -27,7 +27,6 @@ import (
 type Provider struct {
 	cfg    *wallpaper.Config
 	client *http.Client
-	mu     sync.RWMutex
 
 	// Cache for resolved IDs (to ensure stable pagination and shuffling)
 	idCache   map[string][]int

@@ -72,8 +72,10 @@ var allowIdenticalToEnglish = map[string]bool{
 	"Cleveland, OH, USA":     true,
 
 	// Short functional strings identical in many languages
-	"Error: ": true,
-	"Minutes": true,
+	"Error: ":                           true,
+	"Minutes":                           true,
+	"OK":                                true,
+	"{{.Label}} ({{.Width}}x{{.Height}})": true,
 
 	// Attribution keys where some languages use the same prefix as English
 	"attribution_in": true,

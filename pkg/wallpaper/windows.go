@@ -8,6 +8,7 @@ import (
 	"image"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -181,7 +182,42 @@ func queryMonitorFriendlyNames() map[string]string {
 	return result
 }
 
-type windowsOS struct{}
+type windowsOS struct {
+	mu          sync.RWMutex
+	devicePaths map[int]string
+}
+
+func (w *windowsOS) cacheMonitors(sorted []Monitor) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.devicePaths = make(map[int]string, len(sorted))
+	for _, m := range sorted {
+		if m.DevicePath != "" {
+			w.devicePaths[m.ID] = m.DevicePath
+		}
+	}
+}
+
+func (w *windowsOS) getCachedDevicePath(monitorID int) (string, bool) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if w.devicePaths == nil {
+		return "", false
+	}
+	p, ok := w.devicePaths[monitorID]
+	return p, ok && p != ""
+}
+
+func (w *windowsOS) refreshDevicePaths(wallpaper *IDesktopWallpaper) ([]Monitor, string, error) {
+	monitors := w.enumerateMonitors(wallpaper)
+	ensurePrimary(monitors)
+	monitors = sortAndIndexMonitors(monitors)
+	w.cacheMonitors(monitors)
+	if len(monitors) == 0 {
+		return nil, "", fmt.Errorf("no monitors enumerated")
+	}
+	return monitors, "", nil
+}
 
 // enumerateMonitors lists monitors via an existing IDesktopWallpaper instance.
 // Returned slice is unsorted; IDs are the raw COM indices.
@@ -284,7 +320,9 @@ func (w *windowsOS) GetMonitors() ([]Monitor, error) {
 	for i := range monitors {
 		monitors[i].Name = names[strings.ToLower(monitors[i].DevicePath)]
 	}
-	return sortAndIndexMonitors(monitors), nil
+	sorted := sortAndIndexMonitors(monitors)
+	w.cacheMonitors(sorted)
+	return sorted, nil
 }
 
 func (w *windowsOS) getPrimaryMonitorFallback() ([]Monitor, error) {
@@ -303,7 +341,7 @@ func (w *windowsOS) SetWallpaper(imagePath string, monitorID int) error {
 
 	// Resolve MSIX-virtualized path so explorer.exe (outside the container)
 	// can find the file when setting it via IDesktopWallpaper COM API.
-	imagePath = resolveMSIXPicturePath(imagePath)
+	imagePath = resolveMSIXWallpaperPath(imagePath, monitorID)
 
 	imagePathUTF16, err := syscall.UTF16PtrFromString(imagePath)
 	if err != nil {
@@ -327,25 +365,40 @@ func (w *windowsOS) SetWallpaper(imagePath string, monitorID int) error {
 	}
 	defer w.release(wallpaper)
 
-	monitors := w.enumerateMonitors(wallpaper)
-	ensurePrimary(monitors)
-	monitors = sortAndIndexMonitors(monitors)
-	if monitorID >= len(monitors) {
-		return fmt.Errorf("monitor index %d out of range (%d monitors)", monitorID, len(monitors))
-	}
-	devPathUTF16, err := syscall.UTF16PtrFromString(monitors[monitorID].DevicePath)
-	if err != nil {
-		return err
+	devPath, ok := w.getCachedDevicePath(monitorID)
+	if !ok {
+		monitors, _, _ := w.refreshDevicePaths(wallpaper)
+		if monitorID >= len(monitors) {
+			return fmt.Errorf("monitor index %d out of range (%d monitors)", monitorID, len(monitors))
+		}
+		devPath = monitors[monitorID].DevicePath
 	}
 
-	// SetWallpaper (Index 3)
-	// Signature: HRESULT SetWallpaper([in] LPCWSTR monitorID, [in] LPCWSTR wallpaper)
-	hr, _, _ = syscall.SyscallN(
-		wallpaper.LpVtbl.SetWallpaper,
-		uintptr(unsafe.Pointer(wallpaper)),
-		uintptr(unsafe.Pointer(devPathUTF16)),
-		uintptr(unsafe.Pointer(imagePathUTF16)),
-	)
+	callSet := func(dp string) uintptr {
+		devPathUTF16, convErr := syscall.UTF16PtrFromString(dp)
+		if convErr != nil {
+			return 0x80070057 // E_INVALIDARG
+		}
+		// SetWallpaper (Index 3)
+		// Signature: HRESULT SetWallpaper([in] LPCWSTR monitorID, [in] LPCWSTR wallpaper)
+		ret, _, _ := syscall.SyscallN(
+			wallpaper.LpVtbl.SetWallpaper,
+			uintptr(unsafe.Pointer(wallpaper)),
+			uintptr(unsafe.Pointer(devPathUTF16)),
+			uintptr(unsafe.Pointer(imagePathUTF16)),
+		)
+		return ret
+	}
+
+	hr = callSet(devPath)
+	if hr != 0 && ok {
+		// Topology may have shifted before GetMonitors ran; refresh DevicePath cache once and retry.
+		monitors, _, _ := w.refreshDevicePaths(wallpaper)
+		if monitorID >= len(monitors) {
+			return fmt.Errorf("monitor index %d out of range (%d monitors)", monitorID, len(monitors))
+		}
+		hr = callSet(monitors[monitorID].DevicePath)
+	}
 	if hr != 0 {
 		return fmt.Errorf("SetWallpaper failed: 0x%X", hr)
 	}

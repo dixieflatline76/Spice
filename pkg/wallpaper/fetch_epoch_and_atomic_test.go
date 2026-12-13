@@ -890,7 +890,8 @@ func TestProcessImageJob_ConcurrentSameIDDoesNotCollideOrDeepDelete(t *testing.T
 	assert.Equal(t, "SMK_1.jpg.tag", stripSpiceTmpSuffix("SMK_1.jpg.tag.spice_tmp"))
 
 	// Verify acquireImageJobSlot unblocks immediately when waiting context is cancelled
-	rel, err := wp.acquireImageJobSlot(nil, "lock_test")
+	var nilCtx context.Context
+	rel, err := wp.acquireImageJobSlot(nilCtx, "lock_test")
 	require.NoError(t, err)
 	waitCtx, cancelWait := context.WithCancel(context.Background())
 	cancelWait()

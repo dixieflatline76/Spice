@@ -235,3 +235,76 @@ func TestCreateTrayMenu_SetsTrayTooltipOnceWhenOSPresent(t *testing.T) {
 	sa.CreateTrayMenu()
 	assert.Equal(t, []string{"Spice Wallpaper Manager"}, osSpy.tooltips)
 }
+
+func TestRefreshTrayMenu_LazyModeDefersRebuildUntilMenuOpen(t *testing.T) {
+	spyApp := newSpyDesktopApp(t)
+	plugin := &mockTrayPlugin{
+		artistLabel: "By: Monet",
+		favLabel:    "Add to Favorites",
+		favIcon:     "favorite.png",
+	}
+	sa := &SpiceApp{
+		App:      spyApp,
+		assetMgr: asset.NewManager(),
+		plugins:  []ui.Plugin{plugin},
+	}
+
+	sa.enableLazyTraySync()
+
+	// 1. Initial tray build runs once at startup
+	sa.CreateTrayMenu()
+	require.Len(t, spyApp.menus, 1)
+	assert.Equal(t, "By: Monet", spyApp.menus[0].Items[1].Label)
+
+	// 2. 10 background/hotkey rotations must mark tray dirty with ZERO main-thread SetSystemTrayMenu calls
+	for i := 0; i < 10; i++ {
+		plugin.artistLabel = "By: Hokusai"
+		sa.RefreshTrayMenu()
+	}
+	assert.Len(t, spyApp.menus, 1, "Lazy tray mode must not call SetSystemTrayMenu during background/hotkey rotations")
+
+	// 3. Opening the tray menu flushes the pending update once right before TrackPopupMenu
+	sa.flushLazyTrayMenu()
+	require.Len(t, spyApp.menus, 2, "flushLazyTrayMenu must rebuild once when dirty")
+	assert.Equal(t, "By: Hokusai", spyApp.menus[1].Items[1].Label)
+
+	// 4. Opening the tray menu again without any wallpaper change performs zero rebuilds
+	sa.flushLazyTrayMenu()
+	assert.Len(t, spyApp.menus, 2, "flushLazyTrayMenu must be a no-op when clean")
+}
+
+func TestLockTrayMenu_PreventsBackgroundRefreshOverwriteUntilUnlocked(t *testing.T) {
+	spyApp := newSpyDesktopApp(t)
+	plugin := &mockTrayPlugin{
+		artistLabel: "By: Monet",
+		favLabel:    "Add to Favorites",
+		favIcon:     "favorite.png",
+	}
+	sa := &SpiceApp{
+		App:      spyApp,
+		assetMgr: asset.NewManager(),
+		plugins:  []ui.Plugin{plugin},
+	}
+	sa.enableLazyTraySync()
+	sa.CreateTrayMenu()
+	require.Len(t, spyApp.menus, 1)
+
+	// 1. Open Tune Image -> LockTrayMenu installs the locked menu immediately
+	sa.LockTrayMenu(nil)
+	require.Len(t, spyApp.menus, 2)
+	assert.Equal(t, "Controls Disabled", spyApp.menus[1].Items[0].Label)
+
+	// 2. Another monitor rotates while Tune Image is open -> must NOT overwrite locked menu, even if user clicks tray
+	plugin.artistLabel = "By: Vermeer"
+	sa.RefreshTrayMenu()
+	sa.RebuildTrayMenuImmediate()
+	sa.flushLazyTrayMenu()
+	assert.Len(t, spyApp.menus, 2, "Background rotation or tray open must never overwrite LockTrayMenu while tuning is active")
+
+	// 3. Closing Tune Image -> UnlockTrayMenu restores live tray menu
+	sa.UnlockTrayMenu()
+	sa.flushLazyTrayMenu()
+	require.GreaterOrEqual(t, len(spyApp.menus), 3)
+	latest := spyApp.menus[len(spyApp.menus)-1]
+	assert.Equal(t, "By: Vermeer", latest.Items[1].Label)
+}

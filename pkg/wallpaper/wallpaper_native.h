@@ -11,6 +11,7 @@ typedef struct {
     int width;   // Physical pixels (frame.width * backingScaleFactor)
     int height;  // Physical pixels (frame.height * backingScaleFactor)
     char name[256];
+    char deviceID[128]; // Persistent hardware display key (vendor-model-serial/unit)
 } NativeMonitorInfo;
 
 // nativeGetScreenCount returns the number of connected screens via [NSScreen screens].

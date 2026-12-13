@@ -32,6 +32,40 @@ func (m Monitor) DisplayLabel() string {
 	return i18n.Tf("Display {{.ID}}", map[string]any{"ID": m.ID + 1})
 }
 
+// DeviceKey returns the stable persistent identifier for targeting this monitor
+// across sessions (DevicePath when available, falling back to Name or "monitor-<ID>").
+func (m Monitor) DeviceKey() string {
+	if s := strings.TrimSpace(m.DevicePath); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(m.Name); s != "" {
+		return s
+	}
+	return fmt.Sprintf("monitor-%d", m.ID)
+}
+
+// DetailedDisplayLabel returns a rich display label including pixel dimensions and Primary badge
+// for the Preferences display selection dialog (e.g. "Display 1 (U34G2G1) — 3440x1440, Primary").
+func (m Monitor) DetailedDisplayLabel() string {
+	base := m.DisplayLabel()
+	w, h := m.Rect.Dx(), m.Rect.Dy()
+	if w > 0 && h > 0 {
+		if m.Primary {
+			return i18n.Tf("{{.Label}} ({{.Width}}x{{.Height}}, Primary)", map[string]any{
+				"Label":  base,
+				"Width":  w,
+				"Height": h,
+			})
+		}
+		return i18n.Tf("{{.Label}} ({{.Width}}x{{.Height}})", map[string]any{
+			"Label":  base,
+			"Width":  w,
+			"Height": h,
+		})
+	}
+	return base
+}
+
 // MonitorContext is a transient object passed through the pipeline
 type MonitorContext struct {
 	ID   int
@@ -103,11 +137,12 @@ func ParseXRandrMonitors(output string) ([]Monitor, error) {
 		x, _ := strconv.Atoi(matches[6])
 		y, _ := strconv.Atoi(matches[7])
 		monitors = append(monitors, Monitor{
-			ID:      id,
-			Name:    matches[3],
-			Rect:    image.Rect(0, 0, w, h),
-			Bounds:  image.Rect(x, y, x+w, y+h),
-			Primary: matches[2] == "*",
+			ID:         id,
+			Name:       matches[3],
+			DevicePath: matches[3],
+			Rect:       image.Rect(0, 0, w, h),
+			Bounds:     image.Rect(x, y, x+w, y+h),
+			Primary:    matches[2] == "*",
 		})
 	}
 	ensurePrimary(monitors)

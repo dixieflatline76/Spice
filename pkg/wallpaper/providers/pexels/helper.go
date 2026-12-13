@@ -34,7 +34,7 @@ func CheckPexelsAPIKeyWithContext(ctx context.Context, apiKey string) error {
 		return fmt.Errorf("invalid Pexels API key")
 	}
 
-	return fmt.Errorf("Pexels API verification failed (status %d)", resp.StatusCode)
+	return fmt.Errorf("pexels API verification failed (status %d)", resp.StatusCode)
 }
 
 // CheckPexelsAPIKey verifies if the given API key is valid (legacy wrapper).

@@ -37,7 +37,6 @@ func TestSmartImageProcessor_FitImage(t *testing.T) {
 
 	t.Run("FitImage_Resize", func(t *testing.T) {
 		mockOS := new(MockOS)
-		cfg.Tuning.AspectThreshold = 2.0
 		processor := &SmartImageProcessor{
 			os:     mockOS,
 			config: cfg,
@@ -60,7 +59,6 @@ func TestSmartImageProcessor_FitImage(t *testing.T) {
 
 	t.Run("FitImage_Crop", func(t *testing.T) {
 		mockOS := new(MockOS)
-		cfg.Tuning.AspectThreshold = 2.0
 		processor := &SmartImageProcessor{
 			os:     mockOS,
 			config: cfg,
@@ -88,7 +86,6 @@ func TestSmartImageProcessor_FitImage(t *testing.T) {
 	t.Run("FitImage_SmartFitDisabled", func(t *testing.T) {
 		cfg.SetSmartFitMode(SmartFitOff)
 		mockOS := new(MockOS)
-		cfg.Tuning.AspectThreshold = 2.0
 		processor := &SmartImageProcessor{
 			os:     mockOS,
 			config: cfg,
@@ -184,7 +181,6 @@ func TestSmartImageProcessor_FitImage_Flexibility_DualSafety(t *testing.T) {
 	mockOS := new(MockOS)
 	mockOS.On("GetDesktopDimension").Return(160, 90, nil)
 
-	cfg.Tuning.AspectThreshold = 2.0
 	processor := &SmartImageProcessor{
 		os:        mockOS,
 		config:    cfg,
@@ -280,7 +276,6 @@ func TestSmartImageProcessor_FitImage_Quality_Rejection(t *testing.T) {
 	// Desktop: 160x90 (16:9, ~1.77)
 	mockOS.On("GetDesktopDimension").Return(160, 90, nil)
 
-	cfg.Tuning.AspectThreshold = 0.9
 	processor := &SmartImageProcessor{
 		os:        mockOS,
 		config:    cfg,
@@ -288,15 +283,8 @@ func TestSmartImageProcessor_FitImage_Quality_Rejection(t *testing.T) {
 		// No Pigo -> No Face Found
 	}
 
-	// Input: 100x100 (1:1, Aspect 1.0)
-	// Diff: |1.77 - 1.0| = 0.77
-	// Wait, Quality is 0.9.  0.77 < 0.9. This would PASS normally.
-	// We need a rejection scenario.
-	// Try Portrait: 160x200 (0.8)
-	// Diff: |1.77 - 0.8| = 0.97.  0.97 > 0.9.
-	// Width 160 >= 160, Height 200 >= 90.
-	// FitImage no longer gatekeeps aspect ratio to allow manual tuning overrides.
-	// Expect SUCCESS (cropped image).
+	// Portrait 160x200 (0.8) onto 160x90 (1.78): CheckCompatibility rejects this crop loss (55.0% > 25.0%),
+	// while FitImage itself crops directly so manual Tune Image overrides (Force Frame Off) still work.
 	inputImg := createTestImage(160, 200)
 
 	out, err := processor.FitImage(context.Background(), inputImg, 160, 90, provider.TuningOptions{})
@@ -372,7 +360,6 @@ func TestFitImage_CropAnchor_NoFace_ShiftsOutput(t *testing.T) {
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
 	cfg.SetSmartFitMode(SmartFitAggressive)
-	cfg.Tuning.AspectThreshold = 0.9
 
 	mockOS := new(MockOS)
 	processor := &SmartImageProcessor{
@@ -431,7 +418,6 @@ func TestFitImage_CropAnchor_NoFace_BlendWeight(t *testing.T) {
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
 	cfg.SetSmartFitMode(SmartFitAggressive)
-	cfg.Tuning.AspectThreshold = 0.9
 	cfg.Tuning.AnchorBlendNoFace = 0.85
 
 	mockOS := new(MockOS)
@@ -469,7 +455,6 @@ func TestFitImage_CropAnchor_WithFace_ReducedShift(t *testing.T) {
 	prefs := NewMockPreferences()
 	cfg := GetConfig(prefs)
 	cfg.SetSmartFitMode(SmartFitAggressive)
-	cfg.Tuning.AspectThreshold = 2.0
 	cfg.Tuning.AnchorBlendFace = 0.6
 	cfg.Tuning.AnchorBlendNoFace = 0.85
 	cfg.SetFaceBoostEnabled(true)

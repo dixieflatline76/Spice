@@ -21,6 +21,7 @@ func (wp *Plugin) StartNightlyRefresh() {
 	if wp.stopNightlyRefresh == nil {
 		wp.stopNightlyRefresh = make(chan struct{})
 	}
+	stopCh := wp.stopNightlyRefresh
 	wp.downloadMutex.Unlock()
 
 	log.Debugf("Starting nightly refresh checker...")
@@ -55,7 +56,7 @@ func (wp *Plugin) StartNightlyRefresh() {
 		select {
 		case now := <-ticker.C:
 			lastRefreshDay = runCheckWithTimeout(now, lastRefreshDay, false) // Normal periodic check
-		case <-wp.stopNightlyRefresh:
+		case <-stopCh:
 			log.Print("Stopping nightly refresh checker.")
 			return // Exit the goroutine
 		}

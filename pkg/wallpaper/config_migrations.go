@@ -2,6 +2,9 @@ package wallpaper
 
 import (
 	"log"
+	"strings"
+
+	"github.com/dixieflatline76/Spice/v2/pkg/curation"
 )
 
 // MigrationFunc defines a single migration step.
@@ -26,6 +29,7 @@ func NewMigrationChain() *MigrationChain {
 			SanitizeFaceSettingsStep,
 			PruneStaleFavoritesStep,
 			EnsureManagedFavoritesStep,
+			MigrateAndPruneCuratedQueriesStep,
 			UpdateCollisionsStep,
 		},
 	}
@@ -235,6 +239,76 @@ func EnsureManagedFavoritesStep(cfg *Config) (bool, error) {
 			cfg.Queries[i].Managed = true
 			changed = true
 		}
+	}
+	return changed, nil
+}
+
+// MigrateAndPruneCuratedQueriesStep upgrades renamed curated museum keys and removes
+// orphaned museum entries whose keys no longer exist in the curated collection manifests
+// (which would otherwise stay invisible in Preferences and fail on fetch).
+func MigrateAndPruneCuratedQueriesStep(cfg *Config) (bool, error) {
+	legacyRenames := map[string]map[string]string{
+		"MetMuseum": {
+			"spice_melange": "metmuseum_best_of",
+		},
+		"StatensMuseumForKunst": {
+			"Best of SMK": "smk_highlights",
+		},
+	}
+
+	existingKeys := make(map[string]bool, len(cfg.Queries))
+	for _, q := range cfg.Queries {
+		existingKeys[q.Provider+":"+q.URL] = true
+	}
+
+	mgr := curation.GetManager()
+	filtered := make([]ImageQuery, 0, len(cfg.Queries))
+	changed := false
+
+	for _, q := range cfg.Queries {
+		if _, isCuratedMuseum := curation.ProviderIDToFilename[q.Provider]; !isCuratedMuseum {
+			filtered = append(filtered, q)
+			continue
+		}
+		if strings.HasPrefix(q.URL, "object:") {
+			filtered = append(filtered, q)
+			continue
+		}
+
+		col := mgr.GetCollection(q.Provider)
+		if col == nil || len(col.Entries) == 0 {
+			filtered = append(filtered, q)
+			continue
+		}
+
+		if mgr.GetEntry(q.Provider, q.URL) != nil {
+			filtered = append(filtered, q)
+			continue
+		}
+
+		if provRenames, ok := legacyRenames[q.Provider]; ok {
+			if newKey, hasRename := provRenames[q.URL]; hasRename {
+				composite := q.Provider + ":" + newKey
+				if !existingKeys[composite] {
+					if entry := mgr.GetEntry(q.Provider, newKey); entry != nil {
+						log.Printf("Migration: Upgrading curated query key for %s: %s -> %s", q.Provider, q.URL, newKey)
+						q.URL = newKey
+						q.Description = entry.Name
+						existingKeys[composite] = true
+						filtered = append(filtered, q)
+						changed = true
+						continue
+					}
+				}
+			}
+		}
+
+		log.Printf("Migration: Pruning stale curated query for %s: %s", q.Provider, q.URL)
+		changed = true
+	}
+
+	if changed {
+		cfg.Queries = filtered
 	}
 	return changed, nil
 }

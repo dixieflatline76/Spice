@@ -43,20 +43,21 @@ func CreateCuratedQueryPanel(p provider.ImageProvider, sm setting.SettingsManage
 
 func buildCuratedUIItem(p provider.ImageProvider, sm setting.SettingsManager, cfg *Config, entry curation.CollectionEntry) schema.ItemSchema {
 	// Helper to find existing query state
-	getQuery := func(key string) (bool, string) {
+	getQuery := func(key string) (bool, []string) {
 		for _, q := range cfg.GetQueries() {
 			if q.Provider == p.ID() && q.URL == key {
-				return q.Active, q.ID
+				return q.Active, q.TargetMonitors
 			}
 		}
-		return false, ""
+		return false, nil
 	}
 
-	active, _ := getQuery(entry.Key)
+	active, targetMonitors := getQuery(entry.Key)
 
 	actionText := ""
 	var actionFunc func()
-	label := i18n.TMap(entry.Name, entry.NameTranslations)
+	baseTitle := i18n.TMap(entry.Name, entry.NameTranslations)
+	label := baseTitle
 
 	if entry.Type == "curated" && len(entry.IDs) > 0 {
 		actionText = i18n.T("Preview")
@@ -117,36 +118,34 @@ func buildCuratedUIItem(p provider.ImageProvider, sm setting.SettingsManager, cf
 		InitialValue: active,
 		NeedsRefresh: true,
 		ApplyFunc: func(b bool) {
-			found := false
-			for _, q := range cfg.GetQueries() {
-				if q.Provider == p.ID() && q.URL == entry.Key {
-					found = true
-					if b {
-						_ = cfg.EnableImageQuery(q.ID)
-					} else {
-						_ = cfg.DisableImageQuery(q.ID)
-					}
-				}
-			}
-			if !found && b {
-				_, _ = cfg.AddProviderQuery(entry.Name, entry.Key, p.ID(), true, false)
-			}
+			_, _ = cfg.SetOrCreateCuratedQueryActive(entry.Name, entry.Key, p.ID(), b)
 		},
 	}
 
+	displayItem := schema.DisplayTargetItem{
+		Name:         p.ID() + "_" + entry.Key + "_displays",
+		SourceTitle:  baseTitle,
+		InitialValue: targetMonitors,
+		NeedsRefresh: true,
+		ApplyFunc: func(targets []string) {
+			_, _ = cfg.SetOrCreateCuratedQueryTargets(entry.Name, entry.Key, p.ID(), targets)
+		},
+	}
+
+	rowItems := []schema.ItemSchema{boolItem, displayItem}
 	if actionFunc != nil {
 		btnItem := schema.ButtonItem{
 			Name:       p.ID() + "_" + entry.Key + "_preview",
 			ButtonText: actionText,
 			OnPressed:  actionFunc,
 		}
-		return schema.HorizontalRowItem{
-			ID:            p.ID() + "_" + entry.Key + "_row",
-			Items:         []schema.ItemSchema{boolItem, btnItem},
-			Layout:        schema.RowLayoutHBoxSpacer,
-			ShowSeparator: true,
-		}
+		rowItems = append(rowItems, btnItem)
 	}
 
-	return boolItem
+	return schema.HorizontalRowItem{
+		ID:            p.ID() + "_" + entry.Key + "_row",
+		Items:         rowItems,
+		Layout:        schema.RowLayoutHBoxSpacer,
+		ShowSeparator: true,
+	}
 }

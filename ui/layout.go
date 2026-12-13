@@ -3,6 +3,7 @@ package ui
 import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/theme"
 )
 
 // Alignment specifies the horizontal alignment.
@@ -144,4 +145,210 @@ func NewSplitRowWithAlignment(widget1, widget2 fyne.CanvasObject, proportion Fir
 // NewSplitRow creates a split row with default (left) alignment.
 func NewSplitRow(widget1, widget2 fyne.CanvasObject, proportion FirstWidgetProportion) *fyne.Container {
 	return NewSplitRowWithAlignment(widget1, widget2, proportion, alignLeft)
+}
+
+func isEffectivelyVisible(obj fyne.CanvasObject) bool {
+	if obj == nil || !obj.Visible() {
+		return false
+	}
+	if c, ok := obj.(*fyne.Container); ok {
+		for _, child := range c.Objects {
+			if isEffectivelyVisible(child) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+type tabularRowEntry struct {
+	lead fyne.CanvasObject
+	cols []fyne.CanvasObject
+}
+
+// tabularRowGroup synchronizes trailing action-column widths across sibling rows
+// (query lists and curated collection sections) so checkboxes and buttons stay
+// vertically aligned regardless of per-row badge text length.
+type tabularRowGroup struct {
+	rows        []tabularRowEntry
+	colMinWidth map[int]float32
+	onRefresh   func()
+}
+
+func newTabularRowGroup(colMinWidth map[int]float32, onRefresh func()) *tabularRowGroup {
+	copied := make(map[int]float32, len(colMinWidth))
+	for k, v := range colMinWidth {
+		copied[k] = v
+	}
+	return &tabularRowGroup{
+		colMinWidth: copied,
+		onRefresh:   onRefresh,
+	}
+}
+
+func (g *tabularRowGroup) setColMinWidth(col int, minW float32) {
+	if g.colMinWidth == nil {
+		g.colMinWidth = make(map[int]float32)
+	}
+	if minW > g.colMinWidth[col] {
+		g.colMinWidth[col] = minW
+	}
+}
+
+func (g *tabularRowGroup) refresh() {
+	if g != nil && g.onRefresh != nil {
+		g.onRefresh()
+	}
+}
+
+func (g *tabularRowGroup) addRow(lead fyne.CanvasObject, cols ...fyne.CanvasObject) *fyne.Container {
+	idx := len(g.rows)
+	copiedCols := append([]fyne.CanvasObject(nil), cols...)
+	g.rows = append(g.rows, tabularRowEntry{
+		lead: lead,
+		cols: copiedCols,
+	})
+
+	objs := make([]fyne.CanvasObject, 0, 1+len(copiedCols))
+	if lead != nil {
+		objs = append(objs, lead)
+	}
+	for _, col := range copiedCols {
+		if col != nil {
+			objs = append(objs, col)
+		}
+	}
+	return container.New(&tabularRowLayout{group: g, rowIdx: idx}, objs...)
+}
+
+func (g *tabularRowGroup) colWidths() []float32 {
+	maxCols := 0
+	for _, r := range g.rows {
+		if len(r.cols) > maxCols {
+			maxCols = len(r.cols)
+		}
+	}
+	if maxCols == 0 {
+		return nil
+	}
+
+	widths := make([]float32, maxCols)
+	for c := 0; c < maxCols; c++ {
+		anyVisible := false
+		maxW := g.colMinWidth[c]
+		for _, r := range g.rows {
+			if c >= len(r.cols) || !isEffectivelyVisible(r.cols[c]) {
+				continue
+			}
+			anyVisible = true
+			if w := r.cols[c].MinSize().Width; w > maxW {
+				maxW = w
+			}
+		}
+		if anyVisible {
+			widths[c] = maxW
+		}
+	}
+	return widths
+}
+
+type tabularRowLayout struct {
+	group  *tabularRowGroup
+	rowIdx int
+}
+
+func (l *tabularRowLayout) entry() tabularRowEntry {
+	if l.group == nil || l.rowIdx < 0 || l.rowIdx >= len(l.group.rows) {
+		return tabularRowEntry{}
+	}
+	return l.group.rows[l.rowIdx]
+}
+
+func (l *tabularRowLayout) MinSize(_ []fyne.CanvasObject) fyne.Size {
+	r := l.entry()
+	pad := theme.Padding()
+
+	leadMin := fyne.NewSize(0, 0)
+	hasLead := r.lead != nil && isEffectivelyVisible(r.lead)
+	if hasLead {
+		leadMin = r.lead.MinSize()
+	}
+
+	maxH := leadMin.Height
+	widths := l.group.colWidths()
+	trailingW := float32(0)
+	visibleCols := 0
+	for c, cw := range widths {
+		if cw > 0 {
+			if visibleCols > 0 {
+				trailingW += pad
+			}
+			trailingW += cw
+			visibleCols++
+		}
+		if c < len(r.cols) && isEffectivelyVisible(r.cols[c]) {
+			if h := r.cols[c].MinSize().Height; h > maxH {
+				maxH = h
+			}
+		}
+	}
+
+	totalW := leadMin.Width
+	if trailingW > 0 {
+		if hasLead {
+			totalW += pad + trailingW
+		} else {
+			totalW = trailingW
+		}
+	}
+	return fyne.NewSize(totalW, maxH)
+}
+
+func (l *tabularRowLayout) Layout(_ []fyne.CanvasObject, containerSize fyne.Size) {
+	r := l.entry()
+	pad := theme.Padding()
+	widths := l.group.colWidths()
+
+	rightCursor := containerSize.Width
+	anyTrailing := false
+	for c := len(widths) - 1; c >= 0; c-- {
+		cw := widths[c]
+		if cw <= 0 {
+			continue
+		}
+		if anyTrailing {
+			rightCursor -= pad
+		}
+		colX := rightCursor - cw
+		if c < len(r.cols) && isEffectivelyVisible(r.cols[c]) {
+			obj := r.cols[c]
+			objH := obj.MinSize().Height
+			if objH > containerSize.Height {
+				objH = containerSize.Height
+			}
+			objY := (containerSize.Height - objH) / 2
+			obj.Resize(fyne.NewSize(cw, objH))
+			obj.Move(fyne.NewPos(colX, objY))
+		}
+		rightCursor = colX
+		anyTrailing = true
+	}
+
+	if r.lead != nil && isEffectivelyVisible(r.lead) {
+		leadW := rightCursor
+		if anyTrailing {
+			leadW -= pad
+		}
+		if leadW < 0 {
+			leadW = 0
+		}
+		leadH := r.lead.MinSize().Height
+		if leadH > containerSize.Height {
+			leadH = containerSize.Height
+		}
+		leadY := (containerSize.Height - leadH) / 2
+		r.lead.Resize(fyne.NewSize(leadW, leadH))
+		r.lead.Move(fyne.NewPos(0, leadY))
+	}
 }

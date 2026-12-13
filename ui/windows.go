@@ -27,8 +27,11 @@ func getOS() OS {
 }
 
 // SetupLifecycle sets up OS-specific lifecycle hooks.
-func (w *windowsOS) SetupLifecycle(app fyne.App, sa *SpiceApp) {
-	// No specific lifecycle hooks for Windows.
+func (w *windowsOS) SetupLifecycle(_ fyne.App, sa *SpiceApp) {
+	if sa != nil {
+		sa.enableLazyTraySync()
+		systray.SetBeforeMenuOpen(sa.flushLazyTrayMenu)
+	}
 }
 
 // SetTrayTooltip sets the native Windows system tray hover tooltip.

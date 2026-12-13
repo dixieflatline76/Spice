@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/png" // Register PNG decoder
+	"sync"
 
 	"fyne.io/fyne/v2"
 
@@ -16,7 +17,9 @@ import (
 var assets embed.FS
 
 // Manager manages the loading of UI assets.
-type Manager struct{}
+type Manager struct {
+	iconCache sync.Map
+}
 
 // NewManager creates a new asset manager.
 func NewManager() *Manager {
@@ -50,6 +53,9 @@ func (am *Manager) GetIcon(name string) (fyne.Resource, error) {
 	if name == "" {
 		return nil, fmt.Errorf("icon name is empty")
 	}
+	if cached, ok := am.iconCache.Load(name); ok {
+		return cached.(fyne.Resource), nil
+	}
 
 	iconData, err := assets.ReadFile("icons/" + name)
 	if err != nil {
@@ -57,7 +63,9 @@ func (am *Manager) GetIcon(name string) (fyne.Resource, error) {
 		return nil, err
 	}
 
-	return fyne.NewStaticResource(name, iconData), nil
+	res := fyne.NewStaticResource(name, iconData)
+	am.iconCache.Store(name, res)
+	return res, nil
 }
 
 // GetText loads and returns embedded text asset by name.

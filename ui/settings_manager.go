@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -1064,11 +1065,6 @@ func (sm *SettingsManager) ResetSettings(resets ...setting.SettingReset) {
 
 // SetSettingStatus programmatically updates a setting's status label (thread-safe).
 func (sm *SettingsManager) SetSettingStatus(name string, message string, importance schema.Importance) {
-	label, ok := sm.statusLabels[name]
-	if !ok || label == nil {
-		return
-	}
-
 	fyneImportance := widget.LowImportance
 	switch importance {
 	case schema.ImportanceHigh:
@@ -1084,6 +1080,10 @@ func (sm *SettingsManager) SetSettingStatus(name string, message string, importa
 	}
 
 	fyne.Do(func() {
+		label, ok := sm.statusLabels[name]
+		if !ok || label == nil {
+			return
+		}
 		label.SetText(message)
 		label.Importance = fyneImportance
 		label.Refresh()
@@ -1110,6 +1110,9 @@ func (sm *SettingsManager) RenderSchema(p schema.PanelSchema) fyne.CanvasObject 
 	for _, section := range p.Sections {
 		sm.isRenderingCompact = section.Compact
 		sectionContainer := container.NewVBox()
+		sectionRowGroup := newTabularRowGroup(nil, func() {
+			sectionContainer.Refresh()
+		})
 		sectionHasItems := false
 
 		if section.Title != "" {
@@ -1405,19 +1408,21 @@ func (sm *SettingsManager) RenderSchema(p schema.PanelSchema) fyne.CanvasObject 
 						if err != nil || queryID == "" {
 							return
 						}
-						// Seed baseline as inactive so the pending change shows as checked.
-						sm.SeedBaseline(queryID, false)
-						// Register a pending callback to enable the query when Apply is clicked.
-						enableQuery := v.EnableQuery
-						sm.SetSettingChangedCallback(queryID, func() {
-							if enableQuery != nil {
-								_ = enableQuery(queryID)
-							}
-							sm.SeedBaseline(queryID, true)
+						fyne.Do(func() {
+							// Seed baseline as inactive so the pending change shows as checked.
+							sm.SeedBaseline(queryID, false)
+							// Register a pending callback to enable the query when Apply is clicked.
+							enableQuery := v.EnableQuery
+							sm.SetSettingChangedCallback(queryID, func() {
+								if enableQuery != nil {
+									_ = enableQuery(queryID)
+								}
+								sm.SeedBaseline(queryID, true)
+							})
+							sm.SetRefreshFlag(queryID)
+							sm.fullRefresh()
+							sm.checkAndEnableApply()
 						})
-						sm.SetRefreshFlag(queryID)
-						sm.fullRefresh()
-						sm.checkAndEnableApply()
 					})
 				})
 				sectionContainer.Add(btn)
@@ -1428,9 +1433,13 @@ func (sm *SettingsManager) RenderSchema(p schema.PanelSchema) fyne.CanvasObject 
 				sm.renderAppPickerSetting(v, sectionContainer, createLabel, createHelp)
 				sectionHasItems = true
 
+			case schema.DisplayTargetItem:
+				sectionContainer.Add(sm.renderDisplayTargetSetting(v))
+				sectionHasItems = true
+
 			case *schema.HorizontalRowItem:
 				val := *v
-				row := sm.renderHorizontalRow(val)
+				row := sm.renderHorizontalRowWithGroup(val, sectionRowGroup)
 				if val.ID != "" {
 					sm.allWidgets[val.ID] = row
 				}
@@ -1438,7 +1447,7 @@ func (sm *SettingsManager) RenderSchema(p schema.PanelSchema) fyne.CanvasObject 
 				sectionHasItems = true
 
 			case schema.HorizontalRowItem:
-				row := sm.renderHorizontalRow(v)
+				row := sm.renderHorizontalRowWithGroup(v, sectionRowGroup)
 				if v.ID != "" {
 					sm.allWidgets[v.ID] = row
 				}
@@ -1710,7 +1719,24 @@ func (sm *SettingsManager) renderSecretItem(v schema.SecretItem) fyne.CanvasObje
 func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyne.CanvasObject {
 	statusLabel := widget.NewLabel(i18n.T("Status: Checking..."))
 	var connectBtn *widget.Button
+	authCancelBtn := widget.NewButton(i18n.T("Cancel"), nil)
+	authCancelBtn.Importance = widget.LowImportance
+	authCancelBtn.Hide()
+	var authCancelFunc context.CancelFunc
 	var safeFullRefresh func()
+
+	authCancelBtn.OnTapped = func() {
+		if authCancelFunc != nil {
+			authCancelFunc()
+			authCancelFunc = nil
+		}
+		authCancelBtn.Hide()
+		connectBtn.Show()
+		connectBtn.Enable()
+		if safeFullRefresh != nil {
+			safeFullRefresh()
+		}
+	}
 
 	updateUI := func() {
 		isAuth, _ := v.CheckAuthStatus()
@@ -1732,15 +1758,39 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 			connectBtn.SetText(i18n.T("Authorize Application"))
 			connectBtn.Importance = widget.MediumImportance
 			connectBtn.OnTapped = func() {
-				err := v.OnAuthorize()
-				if err != nil {
-					dialog.ShowError(err, sm.GetSettingsWindow())
-				} else {
-					dialog.ShowInformation(i18n.T("Success"), i18n.T("Authorized!"), sm.GetSettingsWindow())
-					if safeFullRefresh != nil {
-						safeFullRefresh()
+				connectBtn.Disable()
+				connectBtn.Hide()
+				authCancelBtn.Show()
+
+				ctx, cancel := context.WithCancel(context.Background())
+				authCancelFunc = cancel
+
+				go func() {
+					var err error
+					if v.OnAuthorizeContext != nil {
+						err = v.OnAuthorizeContext(ctx)
+					} else if v.OnAuthorize != nil {
+						err = v.OnAuthorize()
 					}
-				}
+
+					fyne.Do(func() {
+						authCancelFunc = nil
+						authCancelBtn.Hide()
+						connectBtn.Show()
+						connectBtn.Enable()
+
+						if err != nil {
+							if ctx.Err() != context.Canceled {
+								dialog.ShowError(err, sm.GetSettingsWindow())
+							}
+						} else {
+							dialog.ShowInformation(i18n.T("Success"), i18n.T("Authorized!"), sm.GetSettingsWindow())
+						}
+						if safeFullRefresh != nil {
+							safeFullRefresh()
+						}
+					})
+				}()
 			}
 		}
 		connectBtn.Refresh()
@@ -1750,7 +1800,7 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 
 	authContainer := container.NewVBox(
 		statusLabel,
-		connectBtn,
+		container.NewStack(connectBtn, authCancelBtn),
 		widget.NewSeparator(),
 	)
 
@@ -1898,10 +1948,14 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 	return mainStack
 }
 
-// renderHorizontalRow groups multiple items horizontally.
-func (sm *SettingsManager) renderHorizontalRow(v schema.HorizontalRowItem) fyne.CanvasObject {
+// renderHorizontalRowWithGroup groups multiple items horizontally, synchronizing
+// trailing columns across sibling RowLayoutHBoxSpacer rows in the same section.
+func (sm *SettingsManager) renderHorizontalRowWithGroup(v schema.HorizontalRowItem, group *tabularRowGroup) fyne.CanvasObject {
 	if len(v.Items) == 0 {
 		return nil
+	}
+	if v.Layout == schema.RowLayoutHBoxSpacer && len(v.Items) >= 2 && group == nil {
+		group = newTabularRowGroup(nil, nil)
 	}
 
 	temps := make([]*fyne.Container, len(v.Items))
@@ -1969,13 +2023,26 @@ func (sm *SettingsManager) renderHorizontalRow(v schema.HorizontalRowItem) fyne.
 			} else {
 				temp.Add(sm.CreateSettingDescriptionLabel(item.Text))
 			}
+		case schema.DisplayTargetItem:
+			var onBadgeChanged func()
+			if group != nil {
+				if v.Layout == schema.RowLayoutHBoxSpacer && i > 0 {
+					group.setColMinWidth(i-1, minDisplayBadgeWidth())
+				}
+				onBadgeChanged = group.refresh
+			}
+			temp.Add(sm.renderDisplayTargetSettingWithCallback(item, onBadgeChanged))
 		}
 		temps[i] = temp
 	}
 
 	var res fyne.CanvasObject
-	if v.Layout == schema.RowLayoutHBoxSpacer && len(temps) == 2 {
-		res = container.NewHBox(temps[0], layout.NewSpacer(), temps[1])
+	if v.Layout == schema.RowLayoutHBoxSpacer && len(temps) >= 2 {
+		trailing := make([]fyne.CanvasObject, 0, len(temps)-1)
+		for _, t := range temps[1:] {
+			trailing = append(trailing, t)
+		}
+		res = group.addRow(temps[0], trailing...)
 	} else {
 		row := container.NewAdaptiveGrid(len(v.Items))
 		for _, t := range temps {
@@ -2202,11 +2269,12 @@ func (sm *SettingsManager) showQueuedDialogs() {
 }
 
 type queryRowWidgets struct {
-	id           string
-	row          *fyne.Container
-	urlLink      *widget.Hyperlink
-	activeCheck  *widget.Check
-	deleteButton *widget.Button
+	id            string
+	row           *fyne.Container
+	urlLink       *widget.Hyperlink
+	activeCheck   *widget.Check
+	displayButton *widget.Button
+	deleteButton  *widget.Button
 }
 
 // queryListWidget renders query rows in a non-scrolling VBox so its MinSize reflects all rows
@@ -2340,6 +2408,97 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 			rw.deleteButton.Enable()
 		}
 		rw.deleteButton.Refresh()
+
+		// Wire per-query Display Selection badge & staged Apply Changes state
+		targetKey := queryKey + "_displays"
+		initialTargets := normalizeDisplayTargets(query.TargetMonitors)
+		if v.GetTargetMonitors != nil && len(initialTargets) == 0 {
+			initialTargets = normalizeDisplayTargets(v.GetTargetMonitors(query.ID))
+		}
+		if sm.GetBaseline(targetKey) == nil {
+			sm.SeedBaseline(targetKey, initialTargets)
+		}
+
+		stagedTargets := append([]string(nil), initialTargets...)
+		if sm.HasPendingChange(targetKey) {
+			if getter, ok := sm.valueGetters[targetKey]; ok {
+				if cur, ok := getter().([]string); ok {
+					stagedTargets = normalizeDisplayTargets(cur)
+				}
+			}
+		}
+
+		sm.valueGetters[targetKey] = func() interface{} {
+			return append([]string(nil), stagedTargets...)
+		}
+		if v.SetTargetMonitors != nil {
+			sm.applyFuncs[targetKey] = func(val interface{}) {
+				if targets, ok := val.([]string); ok {
+					_ = v.SetTargetMonitors(query.ID, targets)
+				}
+			}
+		}
+
+		refreshDisplayBadge := func() {
+			var displays []schema.DisplayOption
+			if v.GetDisplays != nil {
+				displays = v.GetDisplays()
+			}
+			text, visible := formatDisplayTargetBadge(stagedTargets, displays)
+			rw.displayButton.SetText(text)
+			if visible && v.SetTargetMonitors != nil {
+				rw.displayButton.Show()
+			} else {
+				rw.displayButton.Hide()
+			}
+			rw.displayButton.Refresh()
+			ql.box.Refresh()
+		}
+		refreshDisplayBadge()
+
+		sourceTitle := query.Description
+		if v.GetDisplayText != nil {
+			if dt := strings.TrimSpace(v.GetDisplayText(query)); dt != "" {
+				sourceTitle = dt
+			}
+		}
+
+		rw.displayButton.OnTapped = func() {
+			var displays []schema.DisplayOption
+			if v.GetDisplays != nil {
+				displays = v.GetDisplays()
+			}
+			sm.showDisplaySelectionModal(sourceTitle, stagedTargets, displays, func(selected []string) {
+				stagedTargets = normalizeDisplayTargets(selected)
+				refreshDisplayBadge()
+
+				baseline, _ := sm.GetBaseline(targetKey).([]string)
+				if !exactStringSlicesEqual(stagedTargets, baseline) {
+					cp := append([]string(nil), stagedTargets...)
+					sm.SetSettingChangedCallback(targetKey, func() {
+						if v.SetTargetMonitors != nil {
+							if err := v.SetTargetMonitors(query.ID, cp); err != nil {
+								utilLog.Printf("Failed to set query target monitors: %v", err)
+							}
+						}
+					})
+					sm.SetRefreshFlag(targetKey)
+				} else {
+					sm.RemoveSettingChangedCallback(targetKey)
+					sm.UnsetRefreshFlag(targetKey)
+				}
+				sm.checkAndEnableApply()
+			})
+		}
+
+		origDelete := rw.deleteButton.OnTapped
+		rw.deleteButton.OnTapped = func() {
+			sm.RemoveSettingChangedCallback(targetKey)
+			sm.UnsetRefreshFlag(targetKey)
+			if origDelete != nil {
+				origDelete()
+			}
+		}
 	}
 
 	ql.syncFn = func() {
@@ -2358,9 +2517,15 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 			for i, q := range queries {
 				bindRow(&ql.rows[i], q)
 			}
+			ql.box.Refresh()
 			return
 		}
 
+		colGroup := newTabularRowGroup(map[int]float32{
+			1: minDisplayBadgeWidth(),
+		}, func() {
+			ql.box.Refresh()
+		})
 		newRows := make([]queryRowWidgets, len(queries))
 		objects := make([]fyne.CanvasObject, len(queries))
 		for i, q := range queries {
@@ -2368,14 +2533,17 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 			// Truncate long descriptions so they never inflate the panel's (and window's) minimum width.
 			urlLink.Truncation = fyne.TextTruncateEllipsis
 			activeCheck := widget.NewCheck(i18n.T("Active"), nil)
+			displayButton := widget.NewButton(i18n.T("Displays: All"), nil)
+			displayButton.Hide()
 			deleteButton := widget.NewButton(i18n.T("Delete"), func() {})
-			row := container.NewBorder(nil, nil, nil, container.NewHBox(activeCheck, deleteButton), urlLink)
+			row := colGroup.addRow(urlLink, activeCheck, displayButton, deleteButton)
 			newRows[i] = queryRowWidgets{
-				id:           q.ID,
-				row:          row,
-				urlLink:      urlLink,
-				activeCheck:  activeCheck,
-				deleteButton: deleteButton,
+				id:            q.ID,
+				row:           row,
+				urlLink:       urlLink,
+				activeCheck:   activeCheck,
+				displayButton: displayButton,
+				deleteButton:  deleteButton,
 			}
 			bindRow(&newRows[i], q)
 			objects[i] = row
@@ -2387,6 +2555,378 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 
 	ql.syncFn()
 	return ql
+}
+
+func normalizeDisplayTargets(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, raw := range in {
+		s := strings.TrimSpace(raw)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Strings(out)
+	return out
+}
+
+func exactStringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func truncateDisplayBadgeLabel(s string, maxRunes int) string {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) <= maxRunes || maxRunes <= 1 {
+		return string(runes)
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+func minDisplayBadgeWidth() float32 {
+	sample := i18n.Tf("Displays: {{.Display}}", map[string]any{
+		"Display": i18n.Tf("Display {{.ID}}", map[string]any{"ID": 2}),
+	})
+	return widget.NewButton(sample, nil).MinSize().Width
+}
+
+// formatDisplayTargetBadge returns the compact button label and whether the button
+// should be visible (hidden on single-monitor setups unless a saved filter exists).
+func formatDisplayTargetBadge(targets []string, displays []schema.DisplayOption) (string, bool) {
+	connectedCount := 0
+	byID := make(map[string]schema.DisplayOption, len(displays))
+	for _, d := range displays {
+		byID[d.ID] = d
+		if d.Connected {
+			connectedCount++
+		}
+	}
+
+	if connectedCount <= 1 && len(targets) == 0 {
+		return i18n.T("Displays: All"), false
+	}
+	if len(targets) == 0 {
+		return i18n.T("Displays: All"), true
+	}
+	if len(targets) == 1 {
+		if opt, ok := byID[targets[0]]; ok {
+			lbl := truncateDisplayBadgeLabel(opt.Label, 18)
+			if opt.Connected {
+				return i18n.Tf("Displays: {{.Display}}", map[string]any{"Display": lbl}), true
+			}
+			return i18n.Tf("Displays: {{.Display}} (Offline)", map[string]any{"Display": lbl}), true
+		}
+		return i18n.T("Displays: 1 (Offline)"), true
+	}
+	return i18n.Tf("Displays: {{.Count}}", map[string]any{"Count": len(targets)}), true
+}
+
+// renderDisplayTargetSetting renders a standalone staged DisplayTargetItem button
+// (used on museum collection rows) participating in SettingsManager's Apply Changes registry.
+func (sm *SettingsManager) renderDisplayTargetSetting(v schema.DisplayTargetItem) fyne.CanvasObject {
+	return sm.renderDisplayTargetSettingWithCallback(v, nil)
+}
+
+func (sm *SettingsManager) renderDisplayTargetSettingWithCallback(v schema.DisplayTargetItem, onBadgeChanged func()) fyne.CanvasObject {
+	staged := normalizeDisplayTargets(v.InitialValue)
+	sm.registry[v.Name] = append([]string(nil), staged...)
+	sm.valueGetters[v.Name] = func() interface{} {
+		return append([]string(nil), staged...)
+	}
+	if v.ApplyFunc != nil {
+		sm.applyFuncs[v.Name] = func(val interface{}) {
+			if targets, ok := val.([]string); ok {
+				v.ApplyFunc(targets)
+			}
+		}
+	}
+
+	btn := widget.NewButton(i18n.T("Displays: All"), nil)
+
+	refreshBadge := func() {
+		var displays []schema.DisplayOption
+		if v.GetDisplays != nil {
+			displays = v.GetDisplays()
+		}
+		text, visible := formatDisplayTargetBadge(staged, displays)
+		btn.SetText(text)
+		if visible {
+			btn.Show()
+		} else {
+			btn.Hide()
+		}
+		btn.Refresh()
+		if onBadgeChanged != nil {
+			onBadgeChanged()
+		}
+	}
+	refreshBadge()
+	sm.RegisterRefreshFunc(refreshBadge)
+
+	commitStagedSelection := func(selected []string) {
+		staged = normalizeDisplayTargets(selected)
+		refreshBadge()
+
+		baseline, _ := sm.registry[v.Name].([]string)
+		if !exactStringSlicesEqual(staged, baseline) {
+			cp := append([]string(nil), staged...)
+			sm.SetSettingChangedCallback(v.Name, func() {
+				if v.ApplyFunc != nil {
+					v.ApplyFunc(cp)
+				}
+			})
+			if v.NeedsRefresh {
+				sm.SetRefreshFlag(v.Name)
+			}
+		} else {
+			sm.RemoveSettingChangedCallback(v.Name)
+			sm.UnsetRefreshFlag(v.Name)
+		}
+		if sm.checkAndEnableApply != nil {
+			sm.checkAndEnableApply()
+		}
+	}
+
+	btn.OnTapped = func() {
+		var displays []schema.DisplayOption
+		if v.GetDisplays != nil {
+			displays = v.GetDisplays()
+		}
+		sm.showDisplaySelectionModal(v.SourceTitle, staged, displays, commitStagedSelection)
+	}
+
+	sm.allWidgets[v.Name] = btn
+	return btn
+}
+
+type displayModalControls struct {
+	body          *fyne.Container
+	shownDisplays []schema.DisplayOption
+	allCheck      *widget.Check
+	monChecks     []*widget.Check
+	hintLabel     *widget.Label
+	cancelBtn     *widget.Button
+	okBtn         *widget.Button
+}
+
+func buildDisplaySelectionModalControls(
+	currentTargets []string,
+	displays []schema.DisplayOption,
+	onCancel func(),
+	onConfirm func([]string),
+) displayModalControls {
+	selectedSet := make(map[string]bool, len(currentTargets))
+	for _, t := range currentTargets {
+		selectedSet[t] = true
+	}
+
+	// Include all connected displays plus any offline displays currently pinned on this query.
+	shownDisplays := make([]schema.DisplayOption, 0, len(displays))
+	knownIDs := make(map[string]bool, len(displays))
+	for _, d := range displays {
+		if d.Connected || selectedSet[d.ID] {
+			shownDisplays = append(shownDisplays, d)
+			knownIDs[d.ID] = true
+		}
+	}
+	for _, t := range currentTargets {
+		if !knownIDs[t] {
+			shownDisplays = append(shownDisplays, schema.DisplayOption{
+				ID:        t,
+				Label:     t,
+				Detail:    i18n.Tf("{{.Label}} (Disconnected)", map[string]any{"Label": t}),
+				Connected: false,
+			})
+		}
+	}
+
+	allCheck := widget.NewCheck(i18n.T("All Displays"), nil)
+	monChecks := make([]*widget.Check, len(shownDisplays))
+
+	hintLabel := widget.NewLabel("")
+	hintLabel.Importance = widget.WarningImportance
+	hintLabel.Wrapping = fyne.TextWrapWord
+	hintLabel.Hide()
+
+	cancelBtn := widget.NewButton(i18n.T("Cancel"), nil)
+	okBtn := widget.NewButton(i18n.T("OK"), nil)
+	okBtn.Importance = widget.HighImportance
+
+	syncing := true
+
+	updateValidation := func() {
+		if allCheck.Checked {
+			okBtn.Enable()
+			hintLabel.Hide()
+			return
+		}
+		checkedCount := 0
+		for _, chk := range monChecks {
+			if chk.Checked {
+				checkedCount++
+			}
+		}
+		if checkedCount == 0 {
+			okBtn.Disable()
+			hintLabel.SetText(i18n.T("Select at least one display, or uncheck Active to disable this source."))
+			hintLabel.Show()
+		} else {
+			okBtn.Enable()
+			hintLabel.Hide()
+		}
+	}
+
+	isAll := len(currentTargets) == 0
+	allCheck.SetChecked(isAll)
+
+	for i, opt := range shownDisplays {
+		chk := widget.NewCheck(opt.Detail, nil)
+		chk.SetChecked(isAll || selectedSet[opt.ID])
+		monChecks[i] = chk
+	}
+
+	allCheck.OnChanged = func(checked bool) {
+		if syncing {
+			return
+		}
+		syncing = true
+		for _, chk := range monChecks {
+			chk.SetChecked(checked)
+		}
+		syncing = false
+		updateValidation()
+	}
+
+	for i := range monChecks {
+		monChecks[i].OnChanged = func(_ bool) {
+			if syncing {
+				return
+			}
+			syncing = true
+			allConnectedChecked := len(shownDisplays) > 0
+			anyOfflineSelected := false
+			for j, chk := range monChecks {
+				if shownDisplays[j].Connected {
+					if !chk.Checked {
+						allConnectedChecked = false
+					}
+				} else if chk.Checked {
+					anyOfflineSelected = true
+				}
+			}
+			// Checking every connected monitor (with no offline-only pin) snaps back to "All Displays".
+			if allConnectedChecked && !anyOfflineSelected {
+				allCheck.SetChecked(true)
+			} else {
+				allCheck.SetChecked(false)
+			}
+			syncing = false
+			updateValidation()
+		}
+	}
+
+	syncing = false
+	updateValidation()
+
+	checksBox := container.NewVBox(allCheck, widget.NewSeparator())
+	for _, chk := range monChecks {
+		checksBox.Add(chk)
+	}
+
+	body := container.NewVBox(
+		checksBox,
+		hintLabel,
+		widget.NewSeparator(),
+		container.NewHBox(layout.NewSpacer(), cancelBtn, okBtn),
+	)
+
+	cancelBtn.OnTapped = func() {
+		if onCancel != nil {
+			onCancel()
+		}
+	}
+	okBtn.OnTapped = func() {
+		var result []string
+		if !allCheck.Checked {
+			for i, chk := range monChecks {
+				if chk.Checked {
+					result = append(result, shownDisplays[i].ID)
+				}
+			}
+		}
+		if onConfirm != nil {
+			onConfirm(result)
+		}
+	}
+
+	return displayModalControls{
+		body:          body,
+		shownDisplays: shownDisplays,
+		allCheck:      allCheck,
+		monChecks:     monChecks,
+		hintLabel:     hintLabel,
+		cancelBtn:     cancelBtn,
+		okBtn:         okBtn,
+	}
+}
+
+// showDisplaySelectionModal opens the per-query display assignment dialog.
+// All mutations stay staged in UI memory until the user clicks Apply Changes.
+func (sm *SettingsManager) showDisplaySelectionModal(
+	sourceTitle string,
+	currentTargets []string,
+	displays []schema.DisplayOption,
+	onConfirm func([]string),
+) {
+	title := i18n.T("Assign Displays")
+	if strings.TrimSpace(sourceTitle) != "" {
+		title = i18n.Tf("Assign Displays: {{.Title}}", map[string]any{"Title": sourceTitle})
+	}
+
+	win := sm.prefsWindow
+	if win == nil && fyne.CurrentApp() != nil {
+		if all := fyne.CurrentApp().Driver().AllWindows(); len(all) > 0 {
+			win = all[0]
+		}
+	}
+
+	var d dialog.Dialog
+	ctrls := buildDisplaySelectionModalControls(
+		currentTargets,
+		displays,
+		func() {
+			if d != nil {
+				d.Hide()
+			}
+		},
+		func(result []string) {
+			if d != nil {
+				d.Hide()
+			}
+			if onConfirm != nil {
+				onConfirm(result)
+			}
+		},
+	)
+
+	d = dialog.NewCustomWithoutButtons(title, ctrls.body, win)
+	d.Resize(fyne.NewSize(480, 260))
+	d.Show()
 }
 
 // RenderTabs takes a declarative tabs schema and renders it into a Fyne container.

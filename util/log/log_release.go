@@ -15,6 +15,7 @@ import (
 func init() {
 	// Determine the log directory based on the centralized config
 	logDir := config.GetAppDir()
+	initCrashOutput(logDir)
 
 	// Construct the log file path
 	logFilePath := filepath.Join(logDir, config.AppName+config.LogExt)
@@ -26,7 +27,7 @@ func init() {
 		MaxAge:     28, // days
 		Compress:   true,
 	})
-	log.SetFlags(log.Ldate | log.Ltime | log.Lshortfile)
+	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds | log.Lshortfile)
 }
 
 // Print calls the standard log.Print()

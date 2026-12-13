@@ -225,11 +225,12 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 							abstracts := make([]schema.Query, len(queries))
 							for i, q := range queries {
 								abstracts[i] = schema.Query{
-									ID:          q.ID,
-									URL:         q.URL,
-									Description: q.URL, // Show full path
-									Active:      q.Active,
-									Managed:     q.Managed,
+									ID:             q.ID,
+									URL:            q.URL,
+									Description:    q.URL, // Show full path
+									Active:         q.Active,
+									Managed:        q.Managed,
+									TargetMonitors: q.TargetMonitors,
 								}
 							}
 							return abstracts
