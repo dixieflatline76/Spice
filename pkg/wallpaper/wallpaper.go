@@ -126,9 +126,12 @@ type Plugin struct {
 	globalFetchMu     sync.Mutex
 
 	// Timer Interrupt
-	resetTimerCh chan struct{}
-	tickerCancel context.CancelFunc
-	inFlightJobs sync.Map // map[string]chan struct{} — serializes concurrent ProcessImageJob work per image ID
+	resetTimerCh     chan struct{}
+	tickerCancel     context.CancelFunc
+	inFlightMu       sync.Mutex               // leaf lock guarding inFlightSlots and recentProbedDims
+	inFlightSlots    map[string]*imageJobSlot // per-image-ID serialization
+	recentProbedDims map[string]probedDims    // bridges [ProcessImageJob return -> stateManagerLoop store.Add]
+	lastWipeEpoch    uint64
 }
 
 var (

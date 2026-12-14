@@ -143,6 +143,12 @@ func stripSpiceTmpSuffix(name string) string {
 	return trimmed
 }
 
+func logDeepDeleteWalkError(path string, err error) {
+	if err != nil && !os.IsNotExist(err) {
+		log.Printf("DeepDeleteBatch: Error accessing path %s: %v", path, err)
+	}
+}
+
 func (fm *FileManager) DeepDeleteBatch(ids []string) error {
 	if len(ids) == 0 {
 		return nil
@@ -180,8 +186,8 @@ func (fm *FileManager) DeepDeleteBatch(ids []string) error {
 
 	err = filepath.Walk(fittedRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			log.Printf("DeepDeleteBatch: Error accessing path %s: %v", path, err)
-			return nil // Skip access errors
+			logDeepDeleteWalkError(path, err)
+			return nil // Skip access errors or concurrently renamed .spice_tmp files
 		}
 		if !info.IsDir() {
 			name := info.Name()

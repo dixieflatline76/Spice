@@ -26,18 +26,23 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	img := cloneImage(job.Image)
 	downloadProvider := job.Provider
 
-	releaseSlot, err := wp.acquireImageJobSlot(ctx, img.ID)
+	inFlightDims, releaseSlot, err := wp.acquireImageJobSlotWithDims(ctx, img.ID)
 	if err != nil {
 		return provider.Image{}, err
 	}
-	defer releaseSlot()
+	var probedW, probedH int
+	defer func() {
+		releaseSlot(probedW, probedH)
+	}()
 
 	hadExistingMaster := wp.hasCachedMaster(img.ID)
+	var touchedDisk bool
 
 	// Scrub permanently rejected or corrupt artifacts, while NEVER wiping valid cached masters
-	// or pre-existing monitor derivatives when a job is merely cancelled or hits a transient save error.
+	// or pre-existing monitor derivatives when a job is merely cancelled or hits a transient save error,
+	// and skipping no-op fitted/ walks on pre-download Gate 0 rejections with no cached master.
 	defer func() {
-		if wp.fm != nil && shouldDeepDeleteOnFailure(finalErr, hadExistingMaster) {
+		if wp.fm != nil && (hadExistingMaster || touchedDisk) && shouldDeepDeleteOnFailure(finalErr, hadExistingMaster) {
 			log.Debugf("Job permanently failed for %s (Err: %v), cleaning up artifacts...", img.ID, finalErr)
 			_ = wp.fm.DeepDelete(img.ID)
 		}
@@ -46,6 +51,10 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	if wp.cfg.InAvoidSet(img.ID) {
 		return provider.Image{}, fmt.Errorf("image %s is in avoid set", img.ID)
 	}
+
+	// Refresh ground-truth probed dimensions, user tuning, and still-valid rejection tags from
+	// Store or a concurrent in-flight worker before Gate 0 contacts external museum/API endpoints.
+	wp.refreshJobMetadataFromStore(&img, inFlightDims)
 
 	// 0. Early Filtering (Optimization)
 	if err := wp.checkImageCompatibility(&img); err != nil {
@@ -69,6 +78,7 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	if downloadProvider != nil {
 		log.Debugf("Downloading/Ensuring raw master image %s...", img.ID)
 	}
+	touchedDisk = true
 	masterPath, err := wp.ensureMaster(ctx, img, downloadProvider)
 	if err != nil {
 		providerName := "Unknown"
@@ -83,6 +93,7 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	// file on disk rather than untrusted remote API metadata hints.
 	prevW, prevH := img.Width, img.Height
 	if w, h, probeErr := wp.probeDimensions(masterPath); probeErr == nil {
+		probedW, probedH = w, h
 		if prevW > 0 && prevH > 0 && (w != prevW || h != prevH) {
 			log.Debugf("Ground-truth dimensions for %s (%dx%d) differ from API metadata (%dx%d); re-evaluating compatibility.", img.ID, w, h, prevW, prevH)
 			for k := range img.ProcessingFlags {
@@ -166,23 +177,167 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 	return img, nil
 }
 
+const maxRecentProbedDims = 2048
+
+type probedDims struct {
+	width  int
+	height int
+}
+
+type imageJobSlot struct {
+	ch      chan struct{}
+	refs    int
+	probedW int
+	probedH int
+}
+
+func (wp *Plugin) currentStoreWipeEpoch() uint64 {
+	if epochReader, ok := wp.store.(interface{ WipeEpoch() uint64 }); ok && epochReader != nil {
+		return epochReader.WipeEpoch()
+	}
+	return 0
+}
+
+func (wp *Plugin) syncRecentProbedEpochLocked(epoch uint64) {
+	if epoch != wp.lastWipeEpoch {
+		wp.lastWipeEpoch = epoch
+		wp.recentProbedDims = nil
+	}
+}
+
+func (wp *Plugin) recordRecentProbedDimsLocked(imgID string, w, h int, capLimit int) {
+	if imgID == "" || w <= 0 || h <= 0 {
+		return
+	}
+	if wp.recentProbedDims == nil {
+		wp.recentProbedDims = make(map[string]probedDims)
+	}
+	if capLimit > 0 && len(wp.recentProbedDims) >= capLimit {
+		if _, exists := wp.recentProbedDims[imgID]; !exists {
+			wp.recentProbedDims = make(map[string]probedDims)
+		}
+	}
+	wp.recentProbedDims[imgID] = probedDims{width: w, height: h}
+}
+
 func (wp *Plugin) acquireImageJobSlot(ctx context.Context, imgID string) (func(), error) {
+	_, rel, err := wp.acquireImageJobSlotWithDims(ctx, imgID)
+	if err != nil {
+		return nil, err
+	}
+	return func() { rel(0, 0) }, nil
+}
+
+func (wp *Plugin) acquireImageJobSlotWithDims(ctx context.Context, imgID string) (probedDims, func(int, int), error) {
 	if imgID == "" {
-		return func() {}, nil
+		return probedDims{}, func(int, int) {}, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ch := make(chan struct{}, 1)
-	ch <- struct{}{}
-	actual, _ := wp.inFlightJobs.LoadOrStore(imgID, ch)
-	slot := actual.(chan struct{})
-	select {
-	case <-slot:
-		return func() { slot <- struct{}{} }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+
+	epoch := wp.currentStoreWipeEpoch()
+	wp.inFlightMu.Lock()
+	wp.syncRecentProbedEpochLocked(epoch)
+	if wp.inFlightSlots == nil {
+		wp.inFlightSlots = make(map[string]*imageJobSlot)
 	}
+	slot := wp.inFlightSlots[imgID]
+	if slot == nil {
+		slot = &imageJobSlot{ch: make(chan struct{}, 1)}
+		slot.ch <- struct{}{}
+		wp.inFlightSlots[imgID] = slot
+	}
+	slot.refs++
+	wp.inFlightMu.Unlock()
+
+	select {
+	case <-slot.ch:
+		epoch = wp.currentStoreWipeEpoch()
+		wp.inFlightMu.Lock()
+		wp.syncRecentProbedEpochLocked(epoch)
+		dims := wp.recentProbedDims[imgID]
+		if dims.width <= 0 || dims.height <= 0 {
+			dims = probedDims{width: slot.probedW, height: slot.probedH}
+		}
+		wp.inFlightMu.Unlock()
+
+		release := func(w, h int) {
+			relEpoch := wp.currentStoreWipeEpoch()
+			wp.inFlightMu.Lock()
+			wp.syncRecentProbedEpochLocked(relEpoch)
+			if w > 0 && h > 0 {
+				slot.probedW = w
+				slot.probedH = h
+				wp.recordRecentProbedDimsLocked(imgID, w, h, maxRecentProbedDims)
+			}
+			slot.refs--
+			if slot.refs == 0 {
+				delete(wp.inFlightSlots, imgID)
+			}
+			wp.inFlightMu.Unlock()
+			slot.ch <- struct{}{}
+		}
+		return dims, release, nil
+	case <-ctx.Done():
+		wp.inFlightMu.Lock()
+		slot.refs--
+		if slot.refs == 0 {
+			delete(wp.inFlightSlots, imgID)
+		}
+		wp.inFlightMu.Unlock()
+		return probedDims{}, nil, ctx.Err()
+	}
+}
+
+func (wp *Plugin) inFlightSlotCount() int {
+	wp.inFlightMu.Lock()
+	defer wp.inFlightMu.Unlock()
+	return len(wp.inFlightSlots)
+}
+
+func (wp *Plugin) refreshJobMetadataFromStore(img *provider.Image, inFlight probedDims) {
+	if wp.store != nil && img.ID != "" {
+		if existing, ok := wp.store.GetByID(img.ID); ok {
+			preExistingIncompat := make(map[string]bool)
+			for k, v := range img.ProcessingFlags {
+				if v && strings.HasPrefix(k, "incompatible:") {
+					preExistingIncompat[k] = true
+				}
+			}
+			img.MergeExistingMetadata(existing)
+			if !wp.cachedRejectionTagsStillValid(existing) {
+				for k := range img.ProcessingFlags {
+					if strings.HasPrefix(k, "incompatible:") && !preExistingIncompat[k] {
+						delete(img.ProcessingFlags, k)
+					}
+				}
+			}
+		}
+	}
+
+	if inFlight.width > 0 && inFlight.height > 0 {
+		if img.Width > 0 && img.Height > 0 && (img.Width != inFlight.width || img.Height != inFlight.height) {
+			for k := range img.ProcessingFlags {
+				if strings.HasPrefix(k, "incompatible:") {
+					delete(img.ProcessingFlags, k)
+				}
+			}
+		}
+		img.Width = inFlight.width
+		img.Height = inFlight.height
+	}
+}
+
+func (wp *Plugin) cachedRejectionTagsStillValid(existing provider.Image) bool {
+	if wp.cfg == nil || !processingFlagsMatch(existing, wp.cfg.BuildProcessingFlags()) {
+		return false
+	}
+	return !anyRejectedResolutionCompatible(existing, func(img provider.Image, resW, resH int) bool {
+		resKey := fmt.Sprintf("%dx%d", resW, resH)
+		return img.GetTuning(resKey).FrameOverride != provider.FrameOverrideInherit ||
+			wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, resW, resH) == nil
+	})
 }
 
 func (wp *Plugin) hasCachedMaster(imgID string) bool {
