@@ -17,6 +17,7 @@
      - [Local Favorites](#local-favorites)
 5. [Multi-Display Setup](#multi-display-setup)
 6. [Browser Extensions](#browser-extensions)
+7. [Model Context Protocol (MCP) Server](#model-context-protocol-mcp-server)
 
 ---
 
@@ -406,3 +407,42 @@ The extension is pre-tuned for high-resolution discovery on:
 - **Wikimedia Commons**: Specific categories and MediaSearch topics.
 
 > **Pro Tip:** Keep Spice running in your system tray! The extension needs the desktop app to be open to receive its synchronization signals.
+
+---
+
+## Model Context Protocol (MCP) Server
+
+*(Spice Full Edition)*
+
+Spice includes a built-in **Model Context Protocol (MCP)** server over Streamable HTTP on your local loopback interface (`http://127.0.0.1:49452/mcp`), letting AI desktop assistants and coding agents (Claude Desktop, Claude Code, Cursor, Antigravity, VS Code) inspect and control your wallpapers directly.
+
+### Client Configuration
+
+Point any Streamable-HTTP MCP client at `http://127.0.0.1:49452/mcp` while Spice is running:
+
+```json
+{
+  "mcpServers": {
+    "spice": {
+      "type": "http",
+      "url": "http://127.0.0.1:49452/mcp"
+    }
+  }
+}
+```
+
+### Available MCP Tools
+
+| Tool | Description |
+| :--- | :--- |
+| `get_wallpapers` | Inspect connected displays, active wallpapers, sources, attributions, rotation pause state, and Focus Mode |
+| `next_wallpaper` | Advance to the next wallpaper on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
+| `previous_wallpaper` | Return to the previous wallpaper on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
+| `shuffle_wallpapers` | Reshuffle the wallpaper deck on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
+| `pause_rotation` | Pause automatic wallpaper rotation on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
+| `resume_rotation` | Resume automatic wallpaper rotation on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
+| `set_focus_mode` | Enter (`enabled: true`) or exit (`enabled: false`) Focus Mode across all connected displays |
+| `favorite_wallpaper` | Add, remove, or toggle the current wallpaper on a display in Local Favorites |
+| `block_wallpaper` | Delete the current wallpaper on a display, add it to the permanent block list, and advance |
+| `tune_wallpaper` | Toggle the Virtual Museum Frame (`virtual_frame: true/false`) and/or adjust the crop anchor (`auto`, `center`, `top`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right`) |
+
