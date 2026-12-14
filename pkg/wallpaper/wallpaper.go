@@ -84,6 +84,7 @@ type Plugin struct {
 	fetchingInProgress *util.SafeFlag
 	gateSuppressed     *util.SafeFlag // Set while ActivityGate holds rotation/downloads in pause
 	gate               *ActivityGate  // Decision engine for gaming/battery pausing
+	focusModeActive    atomic.Bool    // Set while Focus Mode holds neutral screen across all displays
 
 	// Session State (Local Navigation)
 	lastTriggeredSeenCount   int         // Anti-loop state
@@ -289,9 +290,9 @@ func (wp *Plugin) RequestFetch(providerID ...string) {
 		targetProvider = providerID[0]
 	}
 
-	// 0. Activity Gate suppression (paused for games/presentations/battery)
-	if wp.gateSuppressed != nil && wp.gateSuppressed.Value() {
-		log.Debugf("Fetch skipped: ActivityGate suppression active")
+	// 0. Activity Gate or Focus Mode suppression (paused for games/presentations/battery/focus mode)
+	if (wp.gateSuppressed != nil && wp.gateSuppressed.Value()) || wp.IsFocusModeActive() {
+		log.Debugf("Fetch skipped: ActivityGate or Focus Mode suppression active")
 		return
 	}
 
@@ -599,6 +600,8 @@ func (wp *Plugin) Activate() {
 		}
 	}
 	wp.monMu.Unlock()
+	wp.focusModeActive.Store(false)
+	wp.asyncPrewarmFocusModeWallpapers()
 
 	wp.syncStoreWithConfig()
 	wp.store.LoadAvoidSet(wp.cfg.GetAvoidSet())
@@ -711,6 +714,11 @@ func (wp *Plugin) Deactivate() {
 func (wp *Plugin) SetNextWallpaper(monitorID int, forceImmediate bool) {
 	log.Debugf("SetNextWallpaper called for monitor %d (Force immediate: %v)", monitorID, forceImmediate)
 
+	if wp.IsFocusModeActive() {
+		log.Debugf("SetNextWallpaper skipped: Focus Mode active")
+		return
+	}
+
 	if forceImmediate {
 		wp.resetTimer()
 	}
@@ -774,6 +782,11 @@ func (wp *Plugin) SetNextWallpaper(monitorID int, forceImmediate bool) {
 func (wp *Plugin) SetPreviousWallpaper(monitorID int, forceImmediate bool) {
 	log.Debugf("SetPreviousWallpaper called for monitor %d (Force immediate: %v)", monitorID, forceImmediate)
 
+	if wp.IsFocusModeActive() {
+		log.Debugf("SetPreviousWallpaper skipped: Focus Mode active")
+		return
+	}
+
 	if forceImmediate {
 		wp.resetTimer()
 	}
@@ -783,13 +796,16 @@ func (wp *Plugin) SetPreviousWallpaper(monitorID int, forceImmediate bool) {
 
 // DeleteCurrentImage deletes the current image on the specified monitor.
 func (wp *Plugin) DeleteCurrentImage(monitorID int) {
+	if wp.IsFocusModeActive() {
+		return
+	}
 	log.Debugf("DeleteCurrentImage called for monitor %d", monitorID)
 	wp.dispatch(monitorID, CmdDelete)
 }
 
 // TogglePauseMonitorAction toggles pause for a specific monitor.
 func (wp *Plugin) TogglePauseMonitorAction(monitorID int) {
-	if wp.IsPaused() {
+	if wp.IsPaused() || wp.IsFocusModeActive() {
 		return
 	}
 
@@ -991,6 +1007,9 @@ func (wp *Plugin) GetOS() OS {
 
 // TriggerFavorite adds/removes the current image of a specific monitor from favorites.
 func (wp *Plugin) TriggerFavorite(monitorID int) {
+	if wp.IsFocusModeActive() {
+		return
+	}
 	log.Debugf("TriggerFavorite called for monitor %d", monitorID)
 	wp.dispatch(monitorID, CmdFavorite)
 }
@@ -998,6 +1017,9 @@ func (wp *Plugin) TriggerFavorite(monitorID int) {
 // TriggerShuffle forces a reshuffle of the wallpaper rotation deck for the target monitor(s).
 // Pass -1 to reshuffle all monitors simultaneously.
 func (wp *Plugin) TriggerShuffle(monitorID int) {
+	if wp.IsFocusModeActive() {
+		return
+	}
 	log.Debugf("TriggerShuffle called for monitor %d", monitorID)
 	wp.dispatch(monitorID, CmdUpdateShuffle)
 }
@@ -1271,7 +1293,12 @@ func (wp *Plugin) SyncMonitors(force bool) {
 				mc.mu.Unlock()
 				changed = true
 				needsFetch = true
-				go wp.SetNextWallpaper(m.ID, force)
+				if wp.IsFocusModeActive() {
+					go wp.dispatch(m.ID, CmdFocusModeOn)
+				} else {
+					wp.asyncPrewarmFocusModeWallpapers()
+					go wp.SetNextWallpaper(m.ID, force)
+				}
 			}
 
 		case SyncActionRefresh:
@@ -1359,7 +1386,12 @@ func (wp *Plugin) createMonitorControllerLocked(m Monitor, force bool) {
 	mc.ClaimImage = wp.claimImage
 	mc.Start()
 	wp.Monitors[m.ID] = mc
-	go wp.SetNextWallpaper(m.ID, force)
+	if wp.IsFocusModeActive() {
+		go wp.dispatch(m.ID, CmdFocusModeOn)
+	} else {
+		wp.asyncPrewarmFocusModeWallpapers()
+		go wp.SetNextWallpaper(m.ID, force)
+	}
 }
 
 // syncMonitorsLocked is removed as it is now integrated into SyncMonitors with Policy.

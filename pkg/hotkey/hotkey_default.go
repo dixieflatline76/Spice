@@ -37,6 +37,10 @@ const (
 	// Shuffle + Info shortcuts
 	keyR = hotkey.KeyR // Shuffle
 	keyI = hotkey.KeyI // Info
+
+	// Full Edition shortcuts: Virtual Frame Toggle + Focus Mode
+	keyF = hotkey.KeyF // Targeted Virtual Frame Toggle
+	keyZ = hotkey.KeyZ // Global Focus Mode Toggle
 )
 
 // GetMonitorIDFromKey is a platform-specific helper.
@@ -197,13 +201,13 @@ func doStartListeners(mgr ui.PluginManager) {
 
 	// Register Global listeners
 	registerAndListen(hkGlobalNext, "Global Next", func() {
-		if wp != nil {
+		if wp != nil && !isFocusModeSuppressed(wp) {
 			wp.SetNextWallpaper(-1, true)
 		}
 	})
 
 	registerAndListen(hkGlobalPrev, "Global Previous", func() {
-		if wp != nil {
+		if wp != nil && !isFocusModeSuppressed(wp) {
 			wp.SetPreviousWallpaper(-1, true)
 		}
 	})
@@ -221,7 +225,7 @@ func doStartListeners(mgr ui.PluginManager) {
 	})
 
 	registerAndListen(hkGlobalPause, "Global Pause", func() {
-		if wp != nil {
+		if wp != nil && !isFocusModeSuppressed(wp) {
 			wp.TogglePauseMonitorAction(-1)
 		}
 	})
@@ -268,7 +272,7 @@ func doStartListeners(mgr ui.PluginManager) {
 	})
 
 	registerAndListen(hkGlobalShuffle, "Global Shuffle", func() {
-		if wp != nil {
+		if wp != nil && !isFocusModeSuppressed(wp) {
 			wp.TriggerShuffle(-1)
 		}
 	})
@@ -287,10 +291,27 @@ func doStartListeners(mgr ui.PluginManager) {
 	})
 
 	registerAndListen(hkGlobalInfo, "Info (Primary Display)", func() {
-		if wp != nil {
+		if wp != nil && !isFocusModeSuppressed(wp) {
 			wp.ViewCurrentImageOnWeb(0)
 		}
 	})
+
+	// --- 6. Full Edition Shortcuts (Virtual Frame Toggle + Focus Mode) ---
+	if wp == nil || wp.IsFrameToggleShortcutAllowed() {
+		hkTargetedFrame := hotkey.New([]hotkey.Modifier{modBase}, keyF)
+		registerAndListenTargeted(hkTargetedFrame, "Targeted Virtual Frame", func() {
+			handleTargeted(mgr, func(mid int) string {
+				return runTargetedFrameToggle(wallpaper.GetInstance(), mid)
+			})
+		})
+	}
+
+	if wp == nil || wp.IsFocusModeAllowed() {
+		hkFocusMode := hotkey.New([]hotkey.Modifier{modBase, modExtra}, keyZ)
+		registerAndListen(hkFocusMode, "Focus Mode", func() {
+			runGlobalFocusModeToggle(wallpaper.GetInstance())
+		})
+	}
 }
 
 func registerAndListen(hk *hotkey.Hotkey, name string, action func()) {
@@ -355,6 +376,9 @@ func registerAndListenTargeted(hk *hotkey.Hotkey, name string, action func()) {
 }
 
 func handleTargeted(mgr ui.PluginManager, action func(mid int) string) {
+	if isFocusModeSuppressed(wallpaper.GetInstance()) {
+		return
+	}
 	mid := GetMonitorIDFromKey()
 	title := i18n.T("Wallpaper Action")
 	msg := ""
@@ -391,6 +415,34 @@ func runTargetedPrev(nav targetedNavigator, mid int) string {
 		nav.SetPreviousWallpaper(mid, true)
 	}
 	return ""
+}
+
+type editionHotkeyController interface {
+	IsFrameToggleShortcutAllowed() bool
+	ToggleVirtualFrame(monitorID int) string
+	IsFocusModeAllowed() bool
+	IsFocusModeActive() bool
+	ToggleFocusMode() error
+}
+
+func isFocusModeSuppressed(ctrl editionHotkeyController) bool {
+	return ctrl != nil && ctrl.IsFocusModeActive()
+}
+
+func runTargetedFrameToggle(ctrl editionHotkeyController, mid int) string {
+	if ctrl == nil || !ctrl.IsFrameToggleShortcutAllowed() || ctrl.IsFocusModeActive() {
+		return ""
+	}
+	return ctrl.ToggleVirtualFrame(mid)
+}
+
+func runGlobalFocusModeToggle(ctrl editionHotkeyController) {
+	if ctrl == nil || !ctrl.IsFocusModeAllowed() {
+		return
+	}
+	if err := ctrl.ToggleFocusMode(); err != nil {
+		log.Debugf("[Hotkey] Focus Mode toggle rejected: %v", err)
+	}
 }
 
 // handleAnchor sets a crop anchor on the targeted monitor and sends a notification.

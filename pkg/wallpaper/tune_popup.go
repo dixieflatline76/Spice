@@ -24,6 +24,10 @@ var anchorValues = [9]provider.CropAnchor{
 // showTuneImagePopup gathers state and delegates popup creation to the PluginManager.
 // The outer ring (ui/ui.go) owns window lifecycle and OpenGL error recovery.
 func (wp *Plugin) showTuneImagePopup(monitorID int) {
+	if wp.IsFocusModeActive() {
+		return
+	}
+
 	log.Debugf("showTuneImagePopup: Preparing tune image popup for monitor %d", monitorID)
 
 	// Determine current anchor from monitor state

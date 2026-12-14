@@ -51,6 +51,21 @@ func (p EditionPolicy) IsDisplayPinningAllowed() bool {
 	return !p.Lite
 }
 
+// IsFrameToggleShortcutAllowed reports whether the per-display virtual frame shortcut is available.
+func (p EditionPolicy) IsFrameToggleShortcutAllowed() bool {
+	return !p.Lite
+}
+
+// IsFocusModeAllowed reports whether Focus Mode (instant distraction-free screen swap) is available.
+func (p EditionPolicy) IsFocusModeAllowed() bool {
+	return !p.Lite
+}
+
+// IsMCPAllowed reports whether the built-in MCP server endpoint is available.
+func (p EditionPolicy) IsMCPAllowed() bool {
+	return !p.Lite
+}
+
 // IsProviderAllowed reports whether providerID can fetch images or accept new queries.
 func (p EditionPolicy) IsProviderAllowed(providerID string) bool {
 	if !p.Lite {

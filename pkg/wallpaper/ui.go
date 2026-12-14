@@ -66,6 +66,26 @@ func (b actionBinder) guard(fn func(id int)) func() {
 // CreateTrayMenu creates the declarative schema for the tray menu.
 // All monMu usage is confined to a fast snapshot at the top; the rest is lock-free.
 func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
+	// Locked Focus Mode menu (mirrors LockTrayMenu during Tune Image): strip all
+	// wallpaper/display actions so unavailable options cannot be clicked.
+	if wp.IsFocusModeAllowed() && wp.IsFocusModeActive() {
+		return &schema.MenuSchema{
+			Items: []schema.MenuItemSchema{
+				{
+					Label:      i18n.T("Focus Mode Active"),
+					IconName:   "focus.png",
+					IsDisabled: true,
+				},
+				{
+					Label: i18n.T("Exit Focus Mode"),
+					Action: func() {
+						_ = wp.SetFocusMode(false)
+					},
+				},
+			},
+		}
+	}
+
 	// ── Snapshot phase: read all needed monitor data under monMu ──
 	type monSnap struct {
 		id          int
@@ -355,6 +375,19 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 			SubMenu: &schema.MenuSchema{
 				Label: allDisplaysLabel,
 				Items: allDisplaysItems,
+			},
+		})
+	}
+
+	if wp.IsFocusModeAllowed() {
+		if len(items) > 0 {
+			items = append(items, schema.MenuItemSchema{IsSeparator: true})
+		}
+		items = append(items, schema.MenuItemSchema{
+			Label:    i18n.T("Enter Focus Mode"),
+			IconName: "focus.png",
+			Action: func() {
+				_ = wp.SetFocusMode(true)
 			},
 		})
 	}
