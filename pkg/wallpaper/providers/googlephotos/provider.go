@@ -13,13 +13,13 @@ import (
 
 	_ "embed"
 
-	"github.com/dixieflatline76/Spice/v2/config"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 	"github.com/google/uuid"
 )
 
@@ -176,23 +176,45 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 }
 
 func (p *Provider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
+	items := []schema.ItemSchema{
+		schema.LabelItem{
+			Text:       i18n.T("Google Photos is a photo sharing and storage service developed by Google."),
+			Importance: schema.ImportanceLow,
+		},
+	}
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		items = append(items,
+			schema.LabelItem{
+				Text:       i18n.T("Google Photos integration is available in Spice Full Edition."),
+				Importance: schema.ImportanceLow,
+			},
+			schema.ButtonItem{
+				Name:       "googlephotos_lite_upgrade",
+				ButtonText: i18n.T("Get Spice Full Edition"),
+				Importance: schema.ImportanceHigh,
+				OnPressed: func() {
+					if sm != nil {
+						sm.OpenURL(config.StoreUpgradeURL())
+					}
+				},
+			},
+		)
+	}
 	return &schema.PanelSchema{
 		Sections: []schema.SectionSchema{
 			{
 				Title:   i18n.T("Google Photos"),
 				Compact: true,
-				Items: []schema.ItemSchema{
-					schema.LabelItem{
-						Text:       i18n.T("Google Photos is a photo sharing and storage service developed by Google."),
-						Importance: schema.ImportanceLow,
-					},
-				},
+				Items:   items,
 			},
 		},
 	}
 }
 
 func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl string) *schema.PanelSchema {
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		return nil
+	}
 	return &schema.PanelSchema{
 		Sections: []schema.SectionSchema{
 			{

@@ -7,7 +7,7 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/config"
+	"github.com/dixieflatline76/Spice/v3/config"
 )
 
 const maxCrashLogBytes = 1 << 20 // 1 MiB

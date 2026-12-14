@@ -7,8 +7,8 @@ import (
 	"runtime"
 
 	"fyne.io/fyne/v2"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 	"github.com/harry1453/go-common-file-dialog/cfd"
 )
 

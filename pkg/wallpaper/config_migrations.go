@@ -4,7 +4,7 @@ import (
 	"log"
 	"strings"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/curation"
+	"github.com/dixieflatline76/Spice/v3/pkg/curation"
 )
 
 // MigrationFunc defines a single migration step.

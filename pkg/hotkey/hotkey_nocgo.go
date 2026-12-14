@@ -3,7 +3,7 @@
 package hotkey
 
 import (
-	"github.com/dixieflatline76/Spice/v2/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
 )
 
 // HasAccessibility reports false when cgo is disabled on darwin (e.g. cross-OS gopls views).

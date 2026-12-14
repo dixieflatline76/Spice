@@ -5,9 +5,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/activity"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/activity"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 const (

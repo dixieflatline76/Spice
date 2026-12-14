@@ -22,13 +22,13 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/config"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui"
-	"github.com/dixieflatline76/Spice/v2/util"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/util"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 	pigo "github.com/esimov/pigo/core"
 )
 
@@ -402,10 +402,10 @@ func (wp *Plugin) Init(manager ui.PluginManager) {
 	wp.store.SetDebounceDuration(1 * time.Second)
 
 	wp.store.SetQueryActiveFunc(func(queryID string) bool {
-		if queryID == "Favorites" {
+		if queryID == "Favorites" || queryID == FavoritesQueryID {
 			return true // Favorites are always considered active
 		}
-		activeQs := wp.cfg.GetActiveQueryIDs()
+		activeQs := wp.cfg.GetEffectiveActiveQueryIDs(wp.providerTypeMap())
 		return activeQs[queryID]
 	})
 	if imgStore, ok := wp.store.(*ImageStore); ok {
@@ -1658,8 +1658,21 @@ func (wp *Plugin) wireStoreCompatibilityCheck(imgStore *ImageStore) {
 	})
 }
 
+func (wp *Plugin) providerTypeMap() map[string]provider.ProviderType {
+	if wp == nil || len(wp.providers) == 0 {
+		return nil
+	}
+	types := make(map[string]provider.ProviderType, len(wp.providers))
+	for id, p := range wp.providers {
+		if p != nil {
+			types[id] = p.Type()
+		}
+	}
+	return types
+}
+
 func (wp *Plugin) syncStoreWithConfig() {
-	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), wp.cfg.BuildProcessingFlags(), wp.cfg.GetActiveQueryIDs())
+	wp.store.Sync(int(wp.cfg.GetCacheSize().Size()), wp.cfg.BuildProcessingFlags(), wp.cfg.GetEffectiveActiveQueryIDs(wp.providerTypeMap()))
 }
 
 func (wp *Plugin) GetProviderTitle(providerID string) string {
@@ -1694,6 +1707,14 @@ func (wp *Plugin) OpenAddCollectionUI(testURL string) error {
 		}
 		result, err := p.ParseURL(testURL)
 		if err == nil && result != "" {
+			if wp.cfg != nil && !wp.cfg.GetEditionPolicy().IsProviderAllowed(name) {
+				wp.pendingAddUrl = ""
+				wp.focusProviderName = name
+				if wp.manager != nil {
+					wp.manager.OpenPreferences("Wallpaper")
+				}
+				return nil
+			}
 			wp.pendingAddUrl = testURL
 			wp.focusProviderName = name
 			if wp.manager != nil {

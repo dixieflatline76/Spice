@@ -10,15 +10,15 @@ import (
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/favorites"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/googlephotos"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/localfolder"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/pexels"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/wallhaven"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/wikimedia"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/favorites"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/googlephotos"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/localfolder"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/pexels"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/wallhaven"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/wikimedia"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zalando/go-keyring"
@@ -81,6 +81,7 @@ func TestProviderQueryPanels_AllRowsVisibleInSingleScroll(t *testing.T) {
 	defer app.Quit()
 	w := app.NewWindow("ProviderPanels")
 	cfg := wallpaper.GetConfig(app.Preferences())
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
 	client := &http.Client{}
 	tmp := t.TempDir()
 
@@ -150,4 +151,132 @@ func TestProviderQueryPanels_AllRowsVisibleInSingleScroll(t *testing.T) {
 				"%s scroll content must grow by every added row (not collapse to a single row)", tc.name)
 		})
 	}
+}
+
+func TestLocalFolderPanel_LiteDisablesSecondFolderCheckboxAndSupportsSwap(t *testing.T) {
+	keyring.MockInit()
+
+	app := test.NewApp()
+	defer app.Quit()
+	w := app.NewWindow("LiteLocalFolder")
+	cfg := wallpaper.GetConfig(app.Preferences())
+	t.Cleanup(func() {
+		cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
+	})
+
+	// Simulate v2.8 user with 2 saved local folders (one inactive, one active — or both active)
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
+	for _, q := range cfg.GetLocalFolderQueries() {
+		_ = cfg.RemoveLocalFolderQuery(q.ID)
+	}
+	tmp := t.TempDir()
+	sfwID, err := cfg.AddLocalFolderQuery("SFW", filepath.Join(tmp, "SFW"), false)
+	require.NoError(t, err)
+	nsfwID, err := cfg.AddLocalFolderQuery("NSFW", filepath.Join(tmp, "NSFW"), true)
+	require.NoError(t, err)
+
+	// Switch to Lite and render the LocalFolder panel
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: true})
+	sm := NewSettingsManager(w).(*SettingsManager)
+	p := localfolder.NewProvider(cfg)
+	rendered := renderProviderPanel(sm, p)
+	scroll, ok := rendered.(*container.Scroll)
+	require.True(t, ok)
+
+	var lists []*queryListWidget
+	var nested []string
+	inspectTree(scroll.Content, &lists, &nested)
+	require.Len(t, lists, 1)
+	ql := lists[0]
+	require.Len(t, ql.rows, 2)
+
+	// Row 0 is NSFW (prepended most recently, Active=true); Row 1 is SFW (Active=false)
+	require.Equal(t, nsfwID, ql.rows[0].id)
+	require.Equal(t, sfwID, ql.rows[1].id)
+
+	assert.True(t, ql.rows[0].activeCheck.Checked, "Active folder must start checked")
+	assert.False(t, ql.rows[0].activeCheck.Disabled(), "Active folder must remain enabled so user can uncheck it")
+	assert.False(t, ql.rows[1].activeCheck.Checked, "Second folder must start unchecked")
+	assert.True(t, ql.rows[1].activeCheck.Disabled(), "Second folder checkbox MUST be disabled while 1 folder is already checked in Lite")
+
+	// Tapping the disabled second checkbox must NOT check it
+	test.Tap(ql.rows[1].activeCheck)
+	assert.False(t, ql.rows[1].activeCheck.Checked, "Tapping disabled second folder checkbox must not select 2 folders")
+
+	// Uncheck Row 0 (NSFW) -> Row 1 (SFW) immediately becomes enabled!
+	test.Tap(ql.rows[0].activeCheck)
+	assert.False(t, ql.rows[0].activeCheck.Checked)
+	assert.False(t, ql.rows[1].activeCheck.Disabled(), "Unchecking active folder must enable sibling folder checkboxes")
+
+	// Check Row 1 (SFW) -> Row 0 (NSFW) immediately becomes disabled!
+	test.Tap(ql.rows[1].activeCheck)
+	assert.True(t, ql.rows[1].activeCheck.Checked)
+	assert.False(t, ql.rows[1].activeCheck.Disabled())
+	assert.True(t, ql.rows[0].activeCheck.Disabled(), "Checking replacement folder must disable other unchecked folder checkboxes")
+
+	// Click Apply Changes -> two-pass commit deactivates NSFW first, then activates SFW!
+	require.False(t, sm.GetApplySettingsButton().Disabled())
+	test.Tap(sm.GetApplySettingsButton())
+
+	activeIDs := cfg.GetActiveQueryIDs()
+	assert.True(t, activeIDs[sfwID], "SFW folder must be committed as active after Apply Changes")
+	assert.False(t, activeIDs[nsfwID], "NSFW folder must be committed as inactive after Apply Changes")
+	assert.True(t, ql.rows[0].activeCheck.Disabled(), "NSFW checkbox remains disabled after commit")
+	assert.False(t, ql.rows[1].activeCheck.Disabled(), "SFW checkbox remains enabled after commit")
+}
+
+func TestWallhavenPanel_LiteDisablesSecondSearchCheckboxAndSupportsSwap(t *testing.T) {
+	keyring.MockInit()
+
+	app := test.NewApp()
+	defer app.Quit()
+	w := app.NewWindow("LiteWallhaven")
+	cfg := wallpaper.GetConfig(app.Preferences())
+	t.Cleanup(func() {
+		cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
+	})
+
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
+	for _, q := range cfg.GetImageQueries() {
+		if !q.Managed {
+			_ = cfg.RemoveImageQuery(q.ID)
+		}
+	}
+	q1ID, err := cfg.AddImageQuery("Minimal", "https://wallhaven.cc/api/v1/search?q=minimal", true)
+	require.NoError(t, err)
+	q2ID, err := cfg.AddImageQuery("Nature", "https://wallhaven.cc/api/v1/search?q=nature", true)
+	require.NoError(t, err)
+
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: true})
+	sm := NewSettingsManager(w).(*SettingsManager)
+	p := wallhaven.NewProvider(cfg, &http.Client{})
+	rendered := renderProviderPanel(sm, p)
+	scroll, ok := rendered.(*container.Scroll)
+	require.True(t, ok)
+
+	var lists []*queryListWidget
+	var nested []string
+	inspectTree(scroll.Content, &lists, &nested)
+	require.Len(t, lists, 1)
+	ql := lists[0]
+	require.Len(t, ql.rows, 2)
+
+	// Row 0 is Nature (q2ID, prepended most recently -> effective active); Row 1 is Minimal (q1ID -> effective inactive & disabled!)
+	require.Equal(t, q2ID, ql.rows[0].id)
+	require.Equal(t, q1ID, ql.rows[1].id)
+	assert.True(t, ql.rows[0].activeCheck.Checked)
+	assert.False(t, ql.rows[0].activeCheck.Disabled())
+	assert.False(t, ql.rows[1].activeCheck.Checked)
+	assert.True(t, ql.rows[1].activeCheck.Disabled(), "Second Wallhaven search checkbox must be disabled while 1 search is active in Lite")
+
+	// Uncheck Nature -> Minimal enables -> check Minimal -> Nature disables -> Apply Changes!
+	test.Tap(ql.rows[0].activeCheck)
+	assert.False(t, ql.rows[1].activeCheck.Disabled())
+	test.Tap(ql.rows[1].activeCheck)
+	assert.True(t, ql.rows[0].activeCheck.Disabled())
+	test.Tap(sm.GetApplySettingsButton())
+
+	activeIDs := cfg.GetActiveQueryIDs()
+	assert.True(t, activeIDs[q1ID], "Minimal search must be committed as active after Apply Changes")
+	assert.False(t, activeIDs[q2ID], "Nature search must be committed as inactive after Apply Changes")
 }

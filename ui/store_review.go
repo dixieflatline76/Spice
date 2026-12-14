@@ -6,9 +6,9 @@ import (
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver"
-	"github.com/dixieflatline76/Spice/v2/config"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui"
-	utilLog "github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	utilLog "github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 const defaultStoreReviewSettleDelay = 1200 * time.Millisecond

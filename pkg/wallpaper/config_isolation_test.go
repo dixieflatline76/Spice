@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"fyne.io/fyne/v2/test"
-	"github.com/dixieflatline76/Spice/v2/asset"
+	"github.com/dixieflatline76/Spice/v3/asset"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // extractFilenameFromURL extracts the filename from a URL, ignoring query parameters.

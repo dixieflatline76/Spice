@@ -15,10 +15,10 @@ import (
 	"time"
 
 	"github.com/disintegration/imaging"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
-	"github.com/dixieflatline76/Spice/v2/util"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -181,12 +181,13 @@ func TestNeverUpscale_Gate0RejectsBeforeDownloadingMaster(t *testing.T) {
 }
 
 // TestNeverUpscale_MultiDisplayTopOfFunnelWithResolution verifies that fetchFromProvider passes:
-// - component-wise (minW, minH) across connected monitors for unscoped (All Displays) queries so
-//   mixed-orientation portrait monitors (1600x2560) are never starved by ultrawide width (3440),
-// - exact targeted monitor dimensions for per-display pinned queries.
+//   - component-wise (minW, minH) across connected monitors for unscoped (All Displays) queries so
+//     mixed-orientation portrait monitors (1600x2560) are never starved by ultrawide width (3440),
+//   - exact targeted monitor dimensions for per-display pinned queries.
 func TestNeverUpscale_MultiDisplayTopOfFunnelWithResolution(t *testing.T) {
 	ResetConfig()
 	cfg := GetConfig(NewMockPreferences())
+	cfg.SetEditionPolicy(EditionPolicy{Lite: false})
 	cfg.Queries = nil
 
 	dualMonitors := []Monitor{

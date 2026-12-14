@@ -12,11 +12,12 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 )
 
 //go:embed localfolder.png
@@ -174,7 +175,7 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 }
 
 // CreateSettingsPanel returns the declarative UI for Local Folder settings.
-func (p *Provider) CreateSettingsPanel(_ setting.SettingsManager) *schema.PanelSchema {
+func (p *Provider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
 	items := []schema.ItemSchema{
 		schema.LabelItem{
 			Text:       i18n.T("Browse to a folder on your computer containing wallpaper images."),
@@ -187,6 +188,25 @@ func (p *Provider) CreateSettingsPanel(_ setting.SettingsManager) *schema.PanelS
 			Text:       i18n.T("Note (Windows): Due to OS limitations, to select a folder you must click on any image file inside the desired folder and then click 'Open'. The entire folder containing that image will be added."),
 			Importance: schema.ImportanceLow,
 		})
+	}
+
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		items = append(items,
+			schema.LabelItem{
+				Text:       i18n.T("Spice Lite includes 1 local folder. Remove your current folder to switch, or upgrade to Spice Full Edition for unlimited local folders and per-display pinning."),
+				Importance: schema.ImportanceLow,
+			},
+			schema.ButtonItem{
+				Name:       "localfolder_lite_upgrade",
+				ButtonText: i18n.T("Get Spice Full Edition"),
+				Importance: schema.ImportanceHigh,
+				OnPressed: func() {
+					if sm != nil {
+						sm.OpenURL(config.StoreUpgradeURL())
+					}
+				},
+			},
+		)
 	}
 
 	return &schema.PanelSchema{
@@ -202,7 +222,13 @@ func (p *Provider) CreateSettingsPanel(_ setting.SettingsManager) *schema.PanelS
 
 // CreateQueryPanel creates the image query management panel.
 func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schema.PanelSchema {
-	return &schema.PanelSchema{
+	var folderPickerEnabledIf func() bool
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		folderPickerEnabledIf = func() bool {
+			return len(p.cfg.GetLocalFolderQueries()) < wallpaper.LiteMaxActiveLocalFolders
+		}
+	}
+	panel := &schema.PanelSchema{
 		Sections: []schema.SectionSchema{
 			{
 				Title: i18n.T("Local Folder Sources"),
@@ -210,6 +236,7 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 					schema.FolderPickerItem{
 						Name:       "local_folder_add",
 						ButtonText: i18n.T("Add Folder"),
+						EnabledIf:  folderPickerEnabledIf,
 						OnFolderSelected: func(path string) (string, error) {
 							desc := path
 							if len(desc) > 100 {
@@ -221,7 +248,7 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 					},
 					schema.QueryListItem{
 						GetQueries: func() []schema.Query {
-							queries := p.cfg.GetLocalFolderQueries()
+							queries := p.cfg.GetEffectiveQueriesByProvider(p.ID())
 							abstracts := make([]schema.Query, len(queries))
 							for i, q := range queries {
 								abstracts[i] = schema.Query{
@@ -237,7 +264,13 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 						},
 						EnableQuery:  p.cfg.EnableImageQuery,
 						DisableQuery: p.cfg.DisableImageQuery,
-						RemoveQuery:  p.cfg.RemoveLocalFolderQuery,
+						RemoveQuery: func(id string) error {
+							err := p.cfg.RemoveLocalFolderQuery(id)
+							if err == nil && sm != nil {
+								sm.RefreshUI()
+							}
+							return err
+						},
 						GetDisplayURL: func(q schema.Query) *url.URL {
 							// Copy logic from Favorites provider for compatible file URIs
 							absPath, err := filepath.Abs(q.URL)
@@ -258,6 +291,8 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 			},
 		},
 	}
+	wallpaper.ApplyEditionQuotaToPanel(p.cfg, p.ID(), panel)
+	return panel
 }
 
 // ResolveNamespace is the DynamicNamespaceResolver callback for the API server.

@@ -100,7 +100,7 @@ func main() {
 // getEnabledProviders parses multiple Go files to find enabled providers
 func getEnabledProviders(paths ...string) ([]string, error) {
 	var providers []string
-	prefix := "github.com/dixieflatline76/Spice/v2/pkg/wallpaper/providers/"
+	prefix := "github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/"
 
 	fset := token.NewFileSet()
 	for _, path := range paths {

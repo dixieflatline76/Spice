@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/config"
-	"github.com/dixieflatline76/Spice/v2/docs/collections"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/docs/collections"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 	"golang.org/x/mod/semver"
 )
 

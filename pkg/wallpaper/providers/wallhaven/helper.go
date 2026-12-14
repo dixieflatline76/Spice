@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // CheckWallhavenUsername verifies if the username exists and has accessible collections.

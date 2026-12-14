@@ -3,7 +3,7 @@ package cleveland
 import (
 	"testing"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 )
 
 func TestObjectURLRegex(t *testing.T) {

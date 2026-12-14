@@ -5,7 +5,7 @@ package hotkey
 import (
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 	"golang.design/x/hotkey"
 )
 

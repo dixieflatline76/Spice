@@ -7,11 +7,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/curation"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/curation"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 )
 
 // PrefsPanelBuilder constructs the preferences UI.
@@ -581,6 +581,9 @@ func (b *PrefsPanelBuilder) buildProviderContent(p provider.ImageProvider, pendi
 	settingsPanel := p.CreateSettingsPanel(b.sm)
 	queryPanel := p.CreateQueryPanel(b.sm, pendingURL)
 	b.attachDisplayTargeting(queryPanel)
+	if b.plugin != nil {
+		ApplyEditionQuotaToPanel(b.plugin.cfg, p.ID(), queryPanel)
+	}
 
 	if settingsPanel != nil && queryPanel != nil {
 		return &schema.PanelSchema{
@@ -645,7 +648,7 @@ func (wp *Plugin) GetDisplayOptions() []schema.DisplayOption {
 // attachDisplayTargeting declaratively binds live display options and Config target
 // persistence hooks onto QueryListItem and DisplayTargetItem schemas across all providers.
 func (b *PrefsPanelBuilder) attachDisplayTargeting(panel *schema.PanelSchema) {
-	if panel == nil || b.plugin == nil || b.plugin.cfg == nil {
+	if panel == nil || b.plugin == nil || b.plugin.cfg == nil || !b.plugin.cfg.GetEditionPolicy().IsDisplayPinningAllowed() {
 		return
 	}
 	for sIdx := range panel.Sections {
@@ -686,6 +689,64 @@ func (b *PrefsPanelBuilder) bindItemDisplayTargeting(item schema.ItemSchema) sch
 	}
 }
 
+// ApplyEditionQuotaToPanel declaratively normalizes any schema.QueryListItem in panel
+// for providerID according to cfg's active EditionPolicy.
+// In Full Edition or for uncapped providers (e.g. Wikimedia, Favorites) it is a no-op.
+// In Spice Lite for capped providers (e.g. LocalFolder, Wallhaven), it binds MaxActive,
+// masks row Active flags against EffectiveActiveQueryIDs, and wires DisableQuery to
+// DisableQuotaGroupQueries so multi-entry upgraded configs swap cleanly via Apply Changes.
+func ApplyEditionQuotaToPanel(cfg *Config, providerID string, panel *schema.PanelSchema) {
+	if cfg == nil || panel == nil {
+		return
+	}
+	group, maxActive := cfg.GetEditionPolicy().QuotaGroup(providerID, nil)
+	if maxActive <= 0 {
+		return
+	}
+	for sIdx := range panel.Sections {
+		items := panel.Sections[sIdx].Items
+		for iIdx := range items {
+			items[iIdx] = bindItemEditionQuota(cfg, items[iIdx], group, maxActive)
+		}
+	}
+}
+
+func bindItemEditionQuota(cfg *Config, item schema.ItemSchema, group string, maxActive int) schema.ItemSchema {
+	switch v := item.(type) {
+	case schema.QueryListItem:
+		v.MaxActive = maxActive
+		if origGet := v.GetQueries; origGet != nil {
+			v.GetQueries = func() []schema.Query {
+				rows := origGet()
+				if !cfg.IsLiteEdition() {
+					return rows
+				}
+				activeIDs := cfg.GetActiveQueryIDs()
+				out := make([]schema.Query, len(rows))
+				for i, r := range rows {
+					r.Active = activeIDs[r.ID]
+					out[i] = r
+				}
+				return out
+			}
+		}
+		v.DisableQuery = func(_ string) error {
+			cfg.DisableQuotaGroupQueries(group)
+			return nil
+		}
+		return v
+	case schema.HorizontalRowItem:
+		copied := make([]schema.ItemSchema, len(v.Items))
+		for i, sub := range v.Items {
+			copied[i] = bindItemEditionQuota(cfg, sub, group, maxActive)
+		}
+		v.Items = copied
+		return v
+	default:
+		return item
+	}
+}
+
 func (b *PrefsPanelBuilder) createTitleFunc(p provider.ImageProvider) func() string {
 	return func() string {
 		title := p.Title()
@@ -695,13 +756,13 @@ func (b *PrefsPanelBuilder) createTitleFunc(p provider.ImageProvider) func() str
 		activeCount := 0
 
 		col := curation.GetManager().GetCollection(p.ID())
+		effectiveQueries := b.plugin.cfg.GetEffectiveQueries(b.plugin.providerTypeMap())
 		if col != nil {
-			// Curated museum provider: count active curated collection entries
-			queries := b.plugin.cfg.GetQueries()
+			// Curated museum provider: count effective active curated collection entries
 			for _, entry := range col.Entries {
 				settingKey := p.ID() + "_" + entry.Key
 				isActive := false
-				for _, q := range queries {
+				for _, q := range effectiveQueries {
 					if q.Provider == p.ID() && q.URL == entry.Key {
 						if q.Active {
 							isActive = true
@@ -709,7 +770,7 @@ func (b *PrefsPanelBuilder) createTitleFunc(p provider.ImageProvider) func() str
 						}
 					}
 				}
-				if b.sm.HasPendingChange(settingKey) {
+				if b.sm != nil && b.sm.HasPendingChange(settingKey) {
 					isActive = !isActive
 				}
 				if isActive {
@@ -718,10 +779,10 @@ func (b *PrefsPanelBuilder) createTitleFunc(p provider.ImageProvider) func() str
 			}
 		} else {
 			// General query list provider (Wallhaven, Pexels, etc.)
-			for _, q := range b.plugin.cfg.GetQueries() {
+			for _, q := range effectiveQueries {
 				if q.Provider == p.ID() {
 					isActive := q.Active
-					if b.sm.HasPendingChange(q.ID) {
+					if b.sm != nil && b.sm.HasPendingChange(q.ID) {
 						isActive = !q.Active
 					}
 					if isActive {

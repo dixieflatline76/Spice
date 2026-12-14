@@ -312,7 +312,7 @@ All user-facing strings in your provider **must** use the `i18n` package. This i
 ### 8.1 Usage
 
 ```go
-import "github.com/dixieflatline76/Spice/v2/pkg/i18n"
+import "github.com/dixieflatline76/Spice/v3/pkg/i18n"
 
 // Simple string
 label := i18n.T("My Provider Settings")

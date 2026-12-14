@@ -3,8 +3,8 @@
 package hotkey
 
 import (
-	"github.com/dixieflatline76/Spice/v2/pkg/ui"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // HasAccessibility reports whether global hotkey accessibility permission is active.

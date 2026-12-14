@@ -8,7 +8,7 @@
   <a href="https://apps.microsoft.com/detail/9NPBQ3C91WPF"><img src="https://img.shields.io/badge/Microsoft_Store-Download-0078D4?style=flat&logo=windows&logoColor=white" alt="Microsoft Store"></a>
   <a href="https://spicebox.dev"><img src="https://img.shields.io/badge/Website-spicebox.dev-ff4d00?style=flat" alt="Website"></a>
   <a href="https://github.com/dixieflatline76/Spice/actions/workflows/ci.yml"><img src="https://github.com/dixieflatline76/Spice/actions/workflows/ci.yml/badge.svg" alt="Build Status"></a>
-  <a href="https://pkg.go.dev/github.com/dixieflatline76/Spice/v2"><img src="https://pkg.go.dev/badge/github.com/dixieflatline76/Spice/v2.svg" alt="Go Reference"></a>
+  <a href="https://pkg.go.dev/github.com/dixieflatline76/Spice/v3"><img src="https://pkg.go.dev/badge/github.com/dixieflatline76/Spice/v3.svg" alt="Go Reference"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Source--Available-blue.svg" alt="License"></a>
   <a href="https://github.com/dixieflatline76/Spice/releases/latest"><img src="https://img.shields.io/github/v/release/dixieflatline76/Spice?include_prereleases&color=blue" alt="Latest Release"></a>
   <a href="https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb"><img src="https://img.shields.io/chrome-web-store/v/ekodikedjmhnganfcfleabcfohdjkoeb?style=flat&color=blue&label=Chrome%20Web%20Store" alt="Chrome Web Store"></a>

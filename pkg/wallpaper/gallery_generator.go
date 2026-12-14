@@ -19,10 +19,10 @@ import (
 
 	"golang.org/x/time/rate"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/curation"
-	"github.com/dixieflatline76/Spice/v2/pkg/gallery"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/pkg/curation"
+	"github.com/dixieflatline76/Spice/v3/pkg/gallery"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // GenerateGalleryForProvider processes a single curation entry and outputs the HTML cache file.

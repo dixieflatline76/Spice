@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/dixieflatline76/Spice/v2/config"
+	"github.com/dixieflatline76/Spice/v3/config"
 )
 
 var (

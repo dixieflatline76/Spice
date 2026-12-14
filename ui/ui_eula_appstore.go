@@ -5,8 +5,8 @@ package ui
 import (
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/util"
-	utilLog "github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/util"
+	utilLog "github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // verifyEULA checks if the End User License Agreement has been accepted.

@@ -16,11 +16,11 @@ import (
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
-	utilLog "github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
+	utilLog "github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 // SettingsManager handles UI elements for settings.
@@ -294,8 +294,23 @@ func createApplyButton(sm *SettingsManager) *widget.Button {
 			}()
 
 			if len(sm.chgPrefsCallbacks) > 0 {
-				for name, callback := range sm.chgPrefsCallbacks {
-					callback()
+				var deactivateNames []string
+				var otherNames []string
+				for name := range sm.chgPrefsCallbacks {
+					if baseline, isBool := sm.registry[name].(bool); isBool && baseline {
+						deactivateNames = append(deactivateNames, name)
+					} else {
+						otherNames = append(otherNames, name)
+					}
+				}
+				sort.Strings(deactivateNames)
+				sort.Strings(otherNames)
+				orderedNames := append(deactivateNames, otherNames...)
+				for _, name := range orderedNames {
+					callback := sm.chgPrefsCallbacks[name]
+					if callback != nil {
+						callback()
+					}
 					// Update registry baseline so subsequent changes are compared to NEW state
 					if getter, ok := sm.valueGetters[name]; ok {
 						sm.registry[name] = getter()
@@ -1426,6 +1441,13 @@ func (sm *SettingsManager) RenderSchema(p schema.PanelSchema) fyne.CanvasObject 
 					})
 				})
 				sectionContainer.Add(btn)
+				if v.EnabledIf != nil || v.VisibleIf != nil {
+					sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+						widget:    btn,
+						enabledIf: v.EnabledIf,
+						visibleIf: v.VisibleIf,
+					})
+				}
 				sm.allWidgets[v.Name] = btn
 				sectionHasItems = true
 
@@ -2306,7 +2328,16 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 	}
 	ql.ExtendBaseWidget(ql)
 
-	bindRow := func(rw *queryRowWidgets, query schema.Query) {
+	isRowChecked := func(query schema.Query) bool {
+		if sm.HasPendingChange(query.ID) {
+			if base, ok := sm.GetBaseline(query.ID).(bool); ok {
+				return !base
+			}
+		}
+		return query.Active
+	}
+
+	bindRow := func(rw *queryRowWidgets, query schema.Query, checkedCount int) {
 		queryKey := query.ID
 
 		// Set display text
@@ -2327,19 +2358,22 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 			}
 		}
 
-		// Seed baseline if not yet seeded
-		if sm.GetBaseline(queryKey) == nil {
+		// Keep committed baseline synced whenever there is no uncommitted pending edit on this row
+		if !sm.HasPendingChange(queryKey) {
 			sm.SeedBaseline(queryKey, query.Active)
 		}
 
 		// Clear OnChanged before SetChecked to prevent recursive callback triggers
 		rw.activeCheck.OnChanged = nil
 
-		if sm.HasPendingChange(queryKey) {
-			rw.activeCheck.SetChecked(!sm.GetBaseline(queryKey).(bool))
+		checked := isRowChecked(query)
+		rw.activeCheck.SetChecked(checked)
+		if v.MaxActive > 0 && !checked && checkedCount >= v.MaxActive {
+			rw.activeCheck.Disable()
 		} else {
-			rw.activeCheck.SetChecked(query.Active)
+			rw.activeCheck.Enable()
 		}
+		rw.activeCheck.Refresh()
 
 		// Wire checkbox toggle
 		rw.activeCheck.OnChanged = func(b bool) {
@@ -2388,6 +2422,7 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 
 			sm.ShowConfirm(confirmTitle, confirmMsg, func(b bool) {
 				if b {
+					sm.RemoveSettingChangedCallback(queryKey)
 					if query.Active {
 						sm.SetRefreshFlag(queryKey)
 						sm.checkAndEnableApply()
@@ -2503,6 +2538,13 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 
 	ql.syncFn = func() {
 		queries := v.GetQueries()
+		checkedCount := 0
+		for _, q := range queries {
+			if isRowChecked(q) {
+				checkedCount++
+			}
+		}
+
 		sameIDs := len(queries) == len(ql.rows)
 		if sameIDs {
 			for i, q := range queries {
@@ -2515,7 +2557,7 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 
 		if sameIDs {
 			for i, q := range queries {
-				bindRow(&ql.rows[i], q)
+				bindRow(&ql.rows[i], q, checkedCount)
 			}
 			ql.box.Refresh()
 			return
@@ -2545,7 +2587,7 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 				displayButton: displayButton,
 				deleteButton:  deleteButton,
 			}
-			bindRow(&newRows[i], q)
+			bindRow(&newRows[i], q, checkedCount)
 			objects[i] = row
 		}
 		ql.rows = newRows

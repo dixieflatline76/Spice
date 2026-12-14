@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/util"
+	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 )
 

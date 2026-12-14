@@ -283,6 +283,7 @@ type QueryListItem struct {
 	EnableQuery          func(id string) error
 	DisableQuery         func(id string) error
 	RemoveQuery          func(id string) error
+	MaxActive            int // Optional: when > 0, caps simultaneously checked rows (disabling unchecked rows at cap)
 	GetDisplays          func() []DisplayOption
 	GetTargetMonitors    func(id string) []string
 	SetTargetMonitors    func(id string, targets []string) error

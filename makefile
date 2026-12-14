@@ -153,6 +153,73 @@ endif
 	@echo "Moving final Spice.app to ./bin/..."
 	rm -rf ./bin/Spice.app && mv Spice.app ./bin/
 
+build-darwin-lite-arm64: build-extension
+	@echo "Building Go executable for darwin/arm64 (Spice Lite - zero OAuth secrets)..."
+	GOOS=darwin GOARCH=arm64 go build -tags "release lite" -o bin/Spice-darwin-lite-arm64 -ldflags "-X main.version=$(VERSION)" ./cmd/spice
+	@if strings bin/Spice-darwin-lite-arm64 | grep -q "GOCSPX"; then echo "ERROR: Google OAuth secret leaked into Spice Lite binary!" && exit 1; fi
+	@echo "Verified zero Google OAuth secrets in bin/Spice-darwin-lite-arm64."
+
+	@echo "Cleaning previous Spice.app bundle..."
+	rm -rf Spice.app
+	@echo "Packaging Spice.app (Lite)..."
+	fyne package --os darwin --executable ./bin/Spice-darwin-lite-arm64 --icon asset/icons/tray.png --name Spice --app-id com.dixieflatline76.spice
+
+	@echo "Modifying Info.plist to set LSUIElement=true..."
+	plutil -insert LSUIElement -bool true Spice.app/Contents/Info.plist
+
+ifneq ($(SIGNING_IDENTITY),)
+	@echo "Signing Spice Lite binary..."
+	codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp bin/Spice-darwin-lite-arm64
+	@echo "Signing the application bundle..."
+	codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp Spice.app
+	@echo "Verifying application bundle signature..."
+	codesign -dv --verbose=4 Spice.app
+else
+	@echo "No SIGNING_IDENTITY set, skipping code signing."
+endif
+
+	@echo "Creating styled DMG..."
+	mkdir -p dist/dmg-staging
+	rm -rf dist/dmg-staging/*
+
+	# Copy Main App to Staging
+	cp -R "Spice.app" dist/dmg-staging/
+
+	# Copy and Sign Extension in Staging if it exists
+ifneq ($(SIGNING_IDENTITY),)
+	if [ -d "Spice Wallpaper Manager Extension.app" ]; then \
+		echo "Found Safari Extension, verifying paths..."; \
+		ls -la "Spice Wallpaper Manager Extension.app/Contents/"; \
+		cp -R "Spice Wallpaper Manager Extension.app" dist/dmg-staging/; \
+		if [ -d "dist/dmg-staging/Spice Wallpaper Manager Extension.app/Contents/Frameworks" ]; then \
+			echo "Signing Extension Frameworks..."; \
+			codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp "dist/dmg-staging/Spice Wallpaper Manager Extension.app/Contents/Frameworks/"*.dylib; \
+		fi; \
+		echo "Signing Extension Appex..."; \
+		codesign --force --options=runtime --entitlements "Spice Wallpaper Manager Extension/macOS (Extension)/Spice Wallpaper Manager Extension.entitlements" --sign "$(SIGNING_IDENTITY)" --timestamp "dist/dmg-staging/Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex"; \
+		echo "Signing Extension Wrapper..."; \
+		codesign --force --options=runtime --entitlements "Spice Wallpaper Manager Extension/macOS (App)/Spice Wallpaper Manager Extension.entitlements" --sign "$(SIGNING_IDENTITY)" --timestamp "dist/dmg-staging/Spice Wallpaper Manager Extension.app"; \
+	fi
+else
+	if [ -d "Spice Wallpaper Manager Extension.app" ]; then \
+		echo "Found Safari Extension but no SIGNING_IDENTITY, skipping extension signing..."; \
+		cp -R "Spice Wallpaper Manager Extension.app" dist/dmg-staging/; \
+	fi
+endif
+
+	rm -f "dist/Spice-$(VERSION)-arm64.dmg"
+
+	@echo "Constructing create-dmg command..."
+	CMD="create-dmg --volname 'Spice Installer' --background 'images/Spice-dmg-bg.png' --window-pos 200 120 --window-size 640 480 --icon-size 130 --icon 'Spice.app' 175 200 --hide-extension 'Spice.app' --app-drop-link 465 200"; \
+	if [ -d "dist/dmg-staging/Spice Wallpaper Manager Extension.app" ]; then \
+		CMD="$$CMD --icon 'Spice Wallpaper Manager Extension.app' 175 350"; \
+	fi; \
+	CMD="$$CMD 'dist/Spice-$(VERSION)-arm64.dmg' 'dist/dmg-staging/'"; \
+	eval $$CMD
+
+	@echo "Moving final Spice.app to ./bin/..."
+	rm -rf ./bin/Spice.app && mv Spice.app ./bin/
+
 build-darwin-appstore-arm64: build-extension
 	@echo "Building Go executable for macOS App Store (arm64)..."
 	export MACOSX_DEPLOYMENT_TARGET=12.0; GOOS=darwin GOARCH=arm64 go build -tags "release appstore" -o bin/Spice-darwin-appstore-arm64 -ldflags "$(LDFLAGS_COMMON)" ./cmd/spice
@@ -211,6 +278,7 @@ build-msix:
 	
 	@echo "Building MSIX binary with msstore tag..."
 	set GOOS=windows&& set GOARCH=amd64&& go build -tags "release msstore" -o bin/Spice-msstore.exe -ldflags "-H=windowsgui $(LDFLAGS_COMMON)" ./cmd/spice
+	pwsh -NoProfile -Command "$$b = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-msstore.exe')); if ($$b.Contains('apps.googleusercontent.com') -and $$b.Contains('GOCSPX-')) { Write-Host '[OAuth] Verified Google Photos OAuth credentials injected into bin/Spice-msstore.exe' } else { Write-Warning '[OAuth] Google Photos OAuth credentials NOT found in bin/Spice-msstore.exe (set GOOGLE_PHOTOS_CLIENT_ID/SECRET in ~/.spice-secrets/store.env or .spice_secrets)' }"
 
 	@echo "Copying application and assets..."
 	pwsh -Command "Copy-Item bin/Spice-msstore.exe dist/msix-staging/Spice.exe"
@@ -227,6 +295,10 @@ build-msix:
 	@echo "MSIX package created: dist/Spice.msix"
 
 build-msix-dev: build-msix create-test-cert sign-msix
+
+install-msix-dev: build-msix-dev
+	@echo "Sideloading signed local MSIX package..."
+	pwsh -NoProfile -Command "Add-AppxPackage -ForceApplicationShutdown -Path dist/Spice.msix"
 
 sign-msix:
 	@echo "Signing MSIX package with local test cert..."
@@ -248,6 +320,18 @@ build-win-amd64-dev:
 
 build-win-console-amd64-dev:
 	set GOOS=windows&& set GOARCH=amd64&& go build -o bin/Spice-console.exe -ldflags "$(LDFLAGS_COMMON)" ./cmd/spice
+
+build-win-lite-dev:
+	set GOOS=windows&& set GOARCH=amd64&& go build -tags lite -o bin/Spice-lite.exe -ldflags "-H=windowsgui -X main.version=$(VERSION)" ./cmd/spice
+	pwsh -NoProfile -Command "$$b = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-lite.exe')); if ($$b.Contains('GOCSPX')) { Write-Error 'ERROR: Google OAuth secret leaked into bin/Spice-lite.exe!'; exit 1 }; Write-Host '[Lite] Built bin/Spice-lite.exe (verified zero Google OAuth secrets)'"
+
+build-win-console-lite-dev:
+	set GOOS=windows&& set GOARCH=amd64&& go build -tags lite -o bin/Spice-console-lite.exe -ldflags "-X main.version=$(VERSION)" ./cmd/spice
+	pwsh -NoProfile -Command "$$b = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-console-lite.exe')); if ($$b.Contains('GOCSPX')) { Write-Error 'ERROR: Google OAuth secret leaked into bin/Spice-console-lite.exe!'; exit 1 }; Write-Host '[Lite] Built bin/Spice-console-lite.exe (verified zero Google OAuth secrets)'"
+
+run-win-lite-sandbox: build-win-console-lite-dev
+	@echo "Launching Spice Lite in an isolated fresh-install sandbox (%TEMP%/spice-lite-qa)..."
+	pwsh -NoProfile -Command "$$qa = Join-Path $$env:TEMP 'spice-lite-qa'; Remove-Item -Recurse -Force $$qa -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $$qa | Out-Null; $$env:APPDATA = $$qa; $$env:LOCALAPPDATA = $$qa; Write-Host \"[Sandbox] Isolated profile: $$qa\"; & '.\bin\Spice-console-lite.exe'"
 
 build-linux-amd64-dev:
 	GOOS=linux GOARCH=amd64 go build -o bin/Spice-amd64 -ldflags "$(LDFLAGS_COMMON)" ./cmd/spice
@@ -280,6 +364,28 @@ build-darwin-arm64-dev:
 
 	@echo "Moving final Spice.app to ./bin/..."
 	rm -rf ./bin/Spice.app && mv Spice.app ./bin/
+
+build-darwin-lite-arm64-dev:
+	@echo "Building Go executable for darwin/arm64 (Spice Lite dev - zero OAuth secrets)..."
+	GOOS=darwin GOARCH=arm64 go build -tags lite -o bin/Spice-darwin-lite-arm64 -ldflags "-X main.version=$(VERSION)" ./cmd/spice
+	@if strings bin/Spice-darwin-lite-arm64 | grep -q "GOCSPX"; then echo "ERROR: Google OAuth secret leaked into Spice Lite binary!" && exit 1; fi
+	@echo "[Lite] Verified zero Google OAuth secrets in bin/Spice-darwin-lite-arm64."
+
+	@echo "Cleaning previous Spice.app bundle..."
+	rm -rf Spice.app
+	@echo "Packaging Spice.app (Lite dev)..."
+	fyne package --os darwin --executable ./bin/Spice-darwin-lite-arm64 --icon asset/icons/tray.png --name Spice --app-id com.dixieflatline76.spice
+
+	@echo "Modifying Info.plist to set LSUIElement=true..."
+	plutil -insert LSUIElement -bool true Spice.app/Contents/Info.plist
+
+	@echo "Moving final Spice.app to ./bin/..."
+	rm -rf ./bin/Spice.app && mv Spice.app ./bin/
+
+run-darwin-lite-sandbox: build-darwin-lite-arm64-dev
+	@echo "Launching Spice Lite in an isolated fresh-install sandbox (/tmp/spice-lite-qa)..."
+	rm -rf /tmp/spice-lite-qa && mkdir -p /tmp/spice-lite-qa
+	HOME=/tmp/spice-lite-qa ./bin/Spice.app/Contents/MacOS/Spice-darwin-lite-arm64
 
 # --- Other targets ---
 lint:
@@ -398,4 +504,4 @@ notarize-mac-arm64:
 	@echo "Stapling notarization ticket to DMG..."
 	xcrun stapler staple "dist/Spice-$(VERSION)-arm64.dmg"
 
-.PHONY: build-win-amd64 build-win-console-amd64 build-win-arm64 build-linux-amd64 build-darwin-amd64 build-darwin-arm64 build-win-amd64-dev build-win-console-amd64-dev build-linux-amd64-dev gen-i18n check-i18n lint test update-patch-deps update-minor-deps list-updates win-amd64 win-amd64-dev linux-amd64 linux-amd64-dev darwin-amd64 darwin-amd64-dev darwin-arm64 darwin-arm64-dev clean build-version-bump bump-patch bump-minor bump-major notarize-mac-arm64 coverage
+.PHONY: build-win-amd64 build-win-console-amd64 build-win-arm64 build-linux-amd64 build-darwin-amd64 build-darwin-arm64 build-darwin-lite-arm64 build-msix build-msix-dev install-msix-dev build-win-amd64-dev build-win-console-amd64-dev build-win-lite-dev build-win-console-lite-dev run-win-lite-sandbox build-darwin-lite-arm64-dev run-darwin-lite-sandbox build-linux-amd64-dev gen-i18n check-i18n lint test update-patch-deps update-minor-deps list-updates win-amd64 win-amd64-dev linux-amd64 linux-amd64-dev darwin-amd64 darwin-amd64-dev darwin-arm64 darwin-arm64-dev clean build-version-bump bump-patch bump-minor bump-major notarize-mac-arm64 coverage

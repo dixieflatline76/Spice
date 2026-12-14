@@ -5,7 +5,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 )
 
 // handleHealth returns the server health status.

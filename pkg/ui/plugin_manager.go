@@ -5,8 +5,8 @@ import (
 	"net/url"
 
 	"fyne.io/fyne/v2"
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 )
 
 // PluginManager is the interface that must be implemented by all UI plugin managers.

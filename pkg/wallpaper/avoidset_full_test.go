@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	util_log "github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	util_log "github.com/dixieflatline76/Spice/v3/util/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"

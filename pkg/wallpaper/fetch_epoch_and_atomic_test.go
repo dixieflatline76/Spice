@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/util"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -1289,7 +1289,3 @@ func TestRequestFetch_ProgressiveBackoffOnDryStarvation(t *testing.T) {
 	assert.Equal(t, int32(9), fetchRuns.Load(), "Simultaneous multi-monitor burst (<15s, same SeenCount) must still debounce")
 	assert.Equal(t, t5s, wp.lastTriggerTime)
 }
-
-
-
-

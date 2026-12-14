@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -266,4 +266,3 @@ func TestProvider_PopulatesDimensionsAndSafeWithResolution(t *testing.T) {
 	cdnURL := "https://images.pexels.com/photos/42/orig.jpeg?cs=srgb"
 	assert.Equal(t, cdnURL, p.WithResolution(cdnURL, 3440, 1440), "Must never mutate CDN image download URLs")
 }
-

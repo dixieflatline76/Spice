@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/pkg/activity"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/util"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/pkg/activity"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/util"
 )
 
 // fakeGateDetector is a test double that lets unit tests script exact
@@ -174,12 +174,12 @@ func (m *mockGatePluginManager) CreateToggleMenuItem(string, func(bool), string,
 
 func (m *mockGatePluginManager) OpenURL(*url.URL) error { return nil }
 
-func (m *mockGatePluginManager) OpenPreferences(string)            {}
-func (m *mockGatePluginManager) GetPreferences() fyne.Preferences  { return nil }
-func (m *mockGatePluginManager) GetAssetManager() *asset.Manager   { return nil }
-func (m *mockGatePluginManager) RefreshTrayMenu()                  {}
-func (m *mockGatePluginManager) RebuildTrayMenu()                  {}
-func (m *mockGatePluginManager) RebuildTrayMenuImmediate()         {}
+func (m *mockGatePluginManager) OpenPreferences(string)           {}
+func (m *mockGatePluginManager) GetPreferences() fyne.Preferences { return nil }
+func (m *mockGatePluginManager) GetAssetManager() *asset.Manager  { return nil }
+func (m *mockGatePluginManager) RefreshTrayMenu()                 {}
+func (m *mockGatePluginManager) RebuildTrayMenu()                 {}
+func (m *mockGatePluginManager) RebuildTrayMenuImmediate()        {}
 func (m *mockGatePluginManager) ShowTuneImagePopup(int, string, image.Rectangle, provider.TuningOptions, provider.TuningOptions, [9]string, [9]provider.CropAnchor, bool, func(provider.TuningOptions, func()), func()) {
 }
 
@@ -590,7 +590,7 @@ func TestGate_GpuBackgroundPIDIgnored(t *testing.T) {
 	wp, _ := newTestGatePlugin(t, 1)
 	det := &fakeGateDetector{}
 	det.setBusy(activity.BusyNone)
-	det.setForegroundPID(1234)                   // Foreground is PID 1234 (0% GPU)
+	det.setForegroundPID(1234)                    // Foreground is PID 1234 (0% GPU)
 	det.setGpu(map[int]float64{9999: 95.0}, true) // Background PID 9999 has 95% GPU
 
 	gate := NewActivityGate(wp, det)
@@ -875,4 +875,3 @@ func TestScheduler_NightlyRefreshDeferredWhenGateSuppressed(t *testing.T) {
 		t.Fatalf("expected checkAndRunRefresh to return -1 (deferred), got %d", result)
 	}
 }
-

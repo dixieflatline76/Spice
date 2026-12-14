@@ -13,12 +13,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 
-	"github.com/dixieflatline76/Spice/v2/asset"
-	"github.com/dixieflatline76/Spice/v2/config"
-	"github.com/dixieflatline76/Spice/v2/pkg/activity"
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/asset"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/activity"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/zalando/go-keyring"
 )
 
@@ -84,6 +85,7 @@ type Config struct {
 	MonitorPauseStates        map[string]bool      `json:"monitor_pause_states"`
 	KnownMonitors             map[string]string    `json:"known_monitors,omitempty"`
 	GameProcesses             []string             `json:"game_processes,omitempty"`
+	editionPolicy             EditionPolicy
 }
 
 type VirtualFramingMode int
@@ -187,41 +189,71 @@ func ParseSmartFitMode(s string) SmartFitMode {
 // GetConfig returns the singleton instance of Config.
 func GetConfig(p Preferences) *Config {
 	cfgOnce.Do(func() {
-		u, e := user.Current()
-		if e != nil {
-			// App Sandbox may restrict user database access (getpwuid_r).
-			// Fall back to environment variables instead of crashing.
-			log.Printf("Warning: user.Current() failed: %s. Using environment fallback.", e)
-			uid := os.Getenv("UID")
-			if uid == "" {
-				uid = "sandbox-user"
-			}
-			username := os.Getenv("USER")
-			if username == "" {
-				username = "sandbox"
-			}
-			u = &user.User{Uid: uid, Username: username}
-		}
-		cfgInstance = &Config{
-			Preferences:        p,
-			Queries:            make([]ImageQuery, 0),
-			ImageQueries:       make([]ImageQuery, 0),
-			PexelsQueries:      make([]ImageQuery, 0),
-			assetMgr:           asset.NewManager(),
-			AvoidSet:           make(map[string]bool),
-			MonitorPauseStates: make(map[string]bool),
-			KnownMonitors:      make(map[string]string),
-			GameProcesses:      make([]string, 0),
-			userid:             u.Uid,
-			Tuning:             LoadTuningConfig(config.GetWorkingDir()),
-		}
-		// Load config from file
-		if err := cfgInstance.loadFromPrefs(); err != nil {
-			// Handle error, e.g., log, use defaults
-			log.Printf("Error loading config: %v", err)
-		}
+		cfgInstance = newConfig(p, DefaultEditionPolicy())
 	})
 	return cfgInstance
+}
+
+func newConfig(p Preferences, policy EditionPolicy) *Config {
+	u, e := user.Current()
+	if e != nil {
+		// App Sandbox may restrict user database access (getpwuid_r).
+		// Fall back to environment variables instead of crashing.
+		log.Printf("Warning: user.Current() failed: %s. Using environment fallback.", e)
+		uid := os.Getenv("UID")
+		if uid == "" {
+			uid = "sandbox-user"
+		}
+		username := os.Getenv("USER")
+		if username == "" {
+			username = "sandbox"
+		}
+		u = &user.User{Uid: uid, Username: username}
+	}
+	cfg := &Config{
+		Preferences:        p,
+		Queries:            make([]ImageQuery, 0),
+		ImageQueries:       make([]ImageQuery, 0),
+		PexelsQueries:      make([]ImageQuery, 0),
+		assetMgr:           asset.NewManager(),
+		AvoidSet:           make(map[string]bool),
+		MonitorPauseStates: make(map[string]bool),
+		KnownMonitors:      make(map[string]string),
+		GameProcesses:      make([]string, 0),
+		userid:             u.Uid,
+		Tuning:             LoadTuningConfig(config.GetWorkingDir()),
+		editionPolicy:      policy,
+	}
+	// Load config from file
+	if err := cfg.loadFromPrefs(); err != nil {
+		// Handle error, e.g., log, use defaults
+		log.Printf("Error loading config: %v", err)
+	}
+	return cfg
+}
+
+// GetEditionPolicy returns the active EditionPolicy for this Config instance.
+func (c *Config) GetEditionPolicy() EditionPolicy {
+	if c == nil {
+		return DefaultEditionPolicy()
+	}
+	c.mu.RLock()
+	pol := c.editionPolicy
+	c.mu.RUnlock()
+	return pol
+}
+
+// IsLiteEdition reports whether this Config is enforcing Spice Lite limits.
+func (c *Config) IsLiteEdition() bool {
+	return c.GetEditionPolicy().Lite
+}
+
+// SetEditionPolicy updates the active EditionPolicy (used by tests to switch Full <-> Lite).
+func (c *Config) SetEditionPolicy(policy EditionPolicy) {
+	c.mu.Lock()
+	c.editionPolicy = policy
+	c.queryFilterEpoch.Add(1)
+	c.mu.Unlock()
 }
 
 // GetConfigInstance returns the already-initialized Config singleton.
@@ -247,10 +279,18 @@ func (c *Config) loadFromPrefs() error {
 	if err != nil {
 		return err
 	}
-	cfgText := c.StringWithFallback(WallhavenConfigPrefKey, defaultCfg)
+	rawSaved := c.StringWithFallback(WallhavenConfigPrefKey, "")
+	isFreshInstall := strings.TrimSpace(rawSaved) == ""
+	cfgText := rawSaved
+	if isFreshInstall {
+		cfgText = defaultCfg
+	}
 
 	if err := json.Unmarshal([]byte(cfgText), c); err != nil {
 		return err
+	}
+	if isFreshInstall {
+		seedFreshInstallQueriesForPolicy(c.Queries, c.editionPolicy)
 	}
 
 	if c.VirtualFrameSize == 0 || c.VirtualFrameSize == 0.8 {
@@ -304,10 +344,43 @@ func (c *Config) loadFromPrefs() error {
 	return nil
 }
 
+func (c *Config) countLocalFoldersLocked() int {
+	n := 0
+	for _, q := range c.Queries {
+		if q.Provider == LocalFolderProviderID {
+			n++
+		}
+	}
+	return n
+}
+
+func (c *Config) countActiveInQuotaGroupLocked(group, excludeID string) int {
+	n := 0
+	for _, q := range c.Queries {
+		if q.ID == excludeID || !q.Active {
+			continue
+		}
+		if !c.editionPolicy.IsProviderAllowed(q.Provider) || !c.editionPolicy.IsWallhavenQueryAllowed(q) {
+			continue
+		}
+		if g, _ := c.editionPolicy.QuotaGroup(q.Provider, nil); g == group {
+			n++
+		}
+	}
+	return n
+}
+
 // AddProviderQuery is the unified method for adding a query for ANY provider.
 func (c *Config) AddProviderQuery(description, url, provider string, active, managed bool) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if !c.editionPolicy.IsProviderAllowed(provider) {
+		return "", ErrEditionLimit
+	}
+	if !c.editionPolicy.IsWallhavenQueryAllowed(ImageQuery{Provider: provider, Managed: managed}) {
+		return "", ErrEditionLimit
+	}
 
 	var id string
 	if provider == "Favorites" {
@@ -337,6 +410,22 @@ func (c *Config) AddProviderQuery(description, url, provider string, active, man
 			return id, nil
 		}
 		return "", fmt.Errorf("duplicate query: this URL already exists")
+	}
+
+	if c.editionPolicy.Lite {
+		if provider == LocalFolderProviderID && c.countLocalFoldersLocked() >= LiteMaxActiveLocalFolders {
+			return "", ErrEditionLimit
+		}
+		if active {
+			if group, maxActive := c.editionPolicy.QuotaGroup(provider, nil); maxActive > 0 && c.countActiveInQuotaGroupLocked(group, "") >= maxActive {
+				if group == QuotaGroupMuseum {
+					return "", ErrEditionLimit
+				}
+				// User-added search queries (e.g. Wallhaven via dialog or browser extension) save cleanly
+				// as inactive when the active slot is already occupied.
+				active = false
+			}
+		}
 	}
 
 	newQuery := ImageQuery{
@@ -527,6 +616,16 @@ func (c *Config) EnableImageQuery(id string) error {
 		return err
 	}
 
+	q := c.Queries[index]
+	if !c.editionPolicy.IsProviderAllowed(q.Provider) || !c.editionPolicy.IsWallhavenQueryAllowed(q) {
+		return ErrEditionLimit
+	}
+	if group, maxActive := c.editionPolicy.QuotaGroup(q.Provider, nil); maxActive > 0 {
+		if c.countActiveInQuotaGroupLocked(group, q.ID) >= maxActive {
+			return ErrEditionLimit
+		}
+	}
+
 	c.Queries[index].Active = true
 	c.save()
 
@@ -576,17 +675,16 @@ func (c *Config) DisablePexelsQuery(id string) error {
 	return c.DisableImageQuery(id)
 }
 
-// GetActiveQueryIDs returns a map of all currently active query IDs.
+// GetActiveQueryIDs returns a map of all currently active query IDs after applying EditionPolicy.
 func (c *Config) GetActiveQueryIDs() map[string]bool {
+	return c.GetEffectiveActiveQueryIDs(nil)
+}
+
+// GetEffectiveActiveQueryIDs returns active query IDs after applying EditionPolicy with optional providerTypes.
+func (c *Config) GetEffectiveActiveQueryIDs(providerTypes map[string]provider.ProviderType) map[string]bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	active := make(map[string]bool)
-	for _, q := range c.Queries {
-		if q.Active {
-			active[q.ID] = true
-		}
-	}
-	return active
+	return c.editionPolicy.EffectiveActiveQueryIDs(c.Queries, providerTypes)
 }
 
 // InAvoidSet checks if the given ID is in the avoid set (exact match only).
@@ -737,9 +835,13 @@ func (c *Config) SetImgShuffle(enabled bool) {
 }
 
 // GetWallhavenAPIKey returns the Wallhaven API key from the config.
+// In Spice Lite it returns "" without modifying or deleting any stored keyring entry.
 func (c *Config) GetWallhavenAPIKey() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.editionPolicy.Lite {
+		return ""
+	}
 	apiKey, err := keyring.Get(WallhavenAPIKeyPrefKey, c.userid) // Try to get the API key from the keyring
 	if err != nil {
 		log.Printf("failed to retrieve Wallhaven API key from keyring: %v", err)
@@ -1351,17 +1453,30 @@ func (c *Config) GetQueries() []ImageQuery {
 	return cloneImageQueries(c.Queries)
 }
 
-// GetActiveQueries returns a copy of all active queries in a thread-safe manner.
+// GetEffectiveQueries returns all queries after applying active EditionPolicy rules.
+func (c *Config) GetEffectiveQueries(providerTypes map[string]provider.ProviderType) []ImageQuery {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.editionPolicy.EffectiveQueries(c.Queries, providerTypes)
+}
+
+// GetEffectiveQueriesByProvider returns all queries for providerID after applying active EditionPolicy rules.
+func (c *Config) GetEffectiveQueriesByProvider(providerID string) []ImageQuery {
+	effective := c.GetEffectiveQueries(nil)
+	var out []ImageQuery
+	for _, q := range effective {
+		if q.Provider == providerID {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// GetActiveQueries returns a copy of all active queries after applying active EditionPolicy rules.
 func (c *Config) GetActiveQueries() []ImageQuery {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	var active []ImageQuery
-	for _, q := range c.Queries {
-		if q.Active {
-			active = append(active, cloneImageQuery(q))
-		}
-	}
-	return active
+	return c.editionPolicy.EffectiveActiveQueries(c.Queries, nil)
 }
 
 // AddMetMuseumQuery adds a new Met Museum query.
@@ -1478,9 +1593,13 @@ func (c *Config) SetWallhavenSyncEnabled(enabled bool) {
 }
 
 // GetWallhavenSyncEnabled returns whether Wallhaven sync is enabled.
+// In Spice Lite it always returns false without modifying stored preferences.
 func (c *Config) GetWallhavenSyncEnabled() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.editionPolicy.Lite {
+		return false
+	}
 	return c.BoolWithFallback(WallhavenSyncEnabledPrefKey, false)
 }
 
@@ -1946,6 +2065,9 @@ func (c *Config) GetQueryFilterEpoch() uint64 {
 func (c *Config) DisallowedQueriesForMonitor(monitorKey string) (bool, map[string]bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if !c.editionPolicy.IsDisplayPinningAllowed() {
+		return false, nil
+	}
 
 	monitorKey = strings.TrimSpace(monitorKey)
 	scoped := false
@@ -1979,6 +2101,9 @@ func (c *Config) DisallowedQueriesForMonitor(monitorKey string) (bool, map[strin
 func (c *Config) HasMonitorScopedQueries() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if !c.editionPolicy.IsDisplayPinningAllowed() {
+		return false
+	}
 	for _, q := range c.Queries {
 		if len(q.TargetMonitors) > 0 {
 			return true
@@ -1992,6 +2117,9 @@ func (c *Config) HasMonitorScopedQueries() bool {
 func (c *Config) GetQueryTargetMonitors(queryID string) []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if !c.editionPolicy.IsDisplayPinningAllowed() {
+		return nil
+	}
 	idx, err := c.findQueryIndex(queryID)
 	if err != nil {
 		return nil
@@ -2004,11 +2132,15 @@ func (c *Config) GetQueryTargetMonitors(queryID string) []string {
 func (c *Config) SetQueryTargetMonitors(queryID string, targetMonitors []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	normalized := normalizeTargetMonitors(targetMonitors)
+	if len(normalized) > 0 && !c.editionPolicy.IsDisplayPinningAllowed() {
+		return ErrEditionLimit
+	}
 	idx, err := c.findQueryIndex(queryID)
 	if err != nil {
 		return err
 	}
-	c.Queries[idx].TargetMonitors = normalizeTargetMonitors(targetMonitors)
+	c.Queries[idx].TargetMonitors = normalized
 	c.save()
 	return nil
 }
@@ -2017,28 +2149,42 @@ func (c *Config) SetQueryTargetMonitors(queryID string, targetMonitors []string)
 // creating it if needed while preserving any pre-configured TargetMonitors.
 func (c *Config) SetOrCreateCuratedQueryActive(description, urlKey, providerID string, active bool) (string, error) {
 	c.mu.Lock()
+	if active && !c.editionPolicy.IsProviderAllowed(providerID) {
+		c.mu.Unlock()
+		return "", ErrEditionLimit
+	}
+
 	var fireEnabled, fireDisabled string
 	var resultID string
-
-	found := false
+	foundIdx := -1
 	for i := range c.Queries {
 		if c.Queries[i].Provider == providerID && c.Queries[i].URL == urlKey {
-			found = true
+			foundIdx = i
 			resultID = c.Queries[i].ID
-			if c.Queries[i].Active != active {
-				c.Queries[i].Active = active
-				c.save()
-				if active {
-					fireEnabled = resultID
-				} else {
-					fireDisabled = resultID
-				}
-			}
 			break
 		}
 	}
 
-	if !found && active {
+	if active {
+		if group, maxActive := c.editionPolicy.QuotaGroup(providerID, nil); maxActive > 0 {
+			if c.countActiveInQuotaGroupLocked(group, resultID) >= maxActive {
+				c.mu.Unlock()
+				return "", ErrEditionLimit
+			}
+		}
+	}
+
+	if foundIdx >= 0 {
+		if c.Queries[foundIdx].Active != active {
+			c.Queries[foundIdx].Active = active
+			c.save()
+			if active {
+				fireEnabled = resultID
+			} else {
+				fireDisabled = resultID
+			}
+		}
+	} else if active {
 		id := GenerateQueryID(providerID + ":" + urlKey)
 		newQ := ImageQuery{
 			ID:          id,
@@ -2067,6 +2213,47 @@ func (c *Config) SetOrCreateCuratedQueryActive(description, urlKey, providerID s
 	return resultID, nil
 }
 
+// DisableQuotaGroupQueries deactivates all currently active allowed queries in the specified
+// QuotaGroup in a single save, without deleting saved queries or mutating locked/managed entries.
+func (c *Config) DisableQuotaGroupQueries(group string) {
+	if group == "" {
+		return
+	}
+	c.mu.Lock()
+	var disabledIDs []string
+	for i := range c.Queries {
+		q := c.Queries[i]
+		if !q.Active || !c.editionPolicy.IsProviderAllowed(q.Provider) || !c.editionPolicy.IsWallhavenQueryAllowed(q) {
+			continue
+		}
+		if g, _ := c.editionPolicy.QuotaGroup(q.Provider, nil); g == group {
+			c.Queries[i].Active = false
+			disabledIDs = append(disabledIDs, q.ID)
+		}
+	}
+	if len(disabledIDs) > 0 {
+		c.save()
+	}
+	disabledCB := c.QueryDisabledCallback
+	c.mu.Unlock()
+
+	if disabledCB != nil {
+		for _, id := range disabledIDs {
+			go disabledCB(id)
+		}
+	}
+}
+
+// DisableAllMuseumQueries deactivates all currently active museum collection queries in a single save.
+func (c *Config) DisableAllMuseumQueries() {
+	c.DisableQuotaGroupQueries(QuotaGroupMuseum)
+}
+
+// DisableAllLocalFolderQueries deactivates all currently active LocalFolder queries in a single save.
+func (c *Config) DisableAllLocalFolderQueries() {
+	c.DisableQuotaGroupQueries(QuotaGroupLocalFolder)
+}
+
 // SetOrCreateCuratedQueryTargets updates TargetMonitors for a curated museum entry by (providerID, urlKey).
 // If the entry has not been enabled yet and targetMonitors is non-empty, it creates an inactive query
 // record so the display assignment is persisted without activating the collection.
@@ -2075,6 +2262,9 @@ func (c *Config) SetOrCreateCuratedQueryTargets(description, urlKey, providerID 
 	defer c.mu.Unlock()
 
 	normalized := normalizeTargetMonitors(targetMonitors)
+	if len(normalized) > 0 && !c.editionPolicy.IsDisplayPinningAllowed() {
+		return "", ErrEditionLimit
+	}
 	for i := range c.Queries {
 		if c.Queries[i].Provider == providerID && c.Queries[i].URL == urlKey {
 			c.Queries[i].TargetMonitors = normalized
@@ -2110,6 +2300,9 @@ func (c *Config) IsQueryAllowedOnMonitor(queryID, monitorKey string) bool {
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if !c.editionPolicy.IsDisplayPinningAllowed() {
+		return true
+	}
 	idx, err := c.findQueryIndex(queryID)
 	if err != nil {
 		return true

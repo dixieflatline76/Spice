@@ -14,12 +14,13 @@ import (
 
 	_ "embed"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
-	"github.com/dixieflatline76/Spice/v2/pkg/wallpaper"
-	"github.com/dixieflatline76/Spice/v2/util/log"
+	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 //go:embed Pexels.png
@@ -426,6 +427,36 @@ const pexAPIIdent = "pexelsAPIKey"
 
 // CreateSettingsPanel returns the declarative UI for Pexels settings.
 func (p *Provider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		return &schema.PanelSchema{
+			Sections: []schema.SectionSchema{
+				{
+					Title:   i18n.T("Pexels"),
+					Compact: true,
+					Items: []schema.ItemSchema{
+						schema.LabelItem{
+							Text:       i18n.T("Pexels provides high quality and completely free stock photos licensed under the Pexels license."),
+							Importance: schema.ImportanceLow,
+						},
+						schema.LabelItem{
+							Text:       i18n.T("Pexels integration is available in Spice Full Edition."),
+							Importance: schema.ImportanceLow,
+						},
+						schema.ButtonItem{
+							Name:       "pexels_lite_upgrade",
+							ButtonText: i18n.T("Get Spice Full Edition"),
+							Importance: schema.ImportanceHigh,
+							OnPressed: func() {
+								if sm != nil {
+									sm.OpenURL(config.StoreUpgradeURL())
+								}
+							},
+						},
+					},
+				},
+			},
+		}
+	}
 	return &schema.PanelSchema{
 		Sections: []schema.SectionSchema{
 			{
@@ -468,6 +499,9 @@ func (p *Provider) CreateSettingsPanel(sm setting.SettingsManager) *schema.Panel
 
 // CreateQueryPanel creates the image query management panel.
 func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl string) *schema.PanelSchema {
+	if p.cfg != nil && p.cfg.IsLiteEdition() {
+		return nil
+	}
 	addCfg := schema.AddQueryConfig{
 		Title:           i18n.T("Add Pexels Collection"),
 		URLPlaceholder:  "https://www.pexels.com/search/...",

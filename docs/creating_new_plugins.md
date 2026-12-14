@@ -94,10 +94,10 @@ package hello
 import (
     "fyne.io/fyne/v2"
     "fyne.io/fyne/v2/container"
-    "github.com/dixieflatline76/Spice/v2/pkg/i18n"
-    "github.com/dixieflatline76/Spice/v2/pkg/ui"
-    "github.com/dixieflatline76/Spice/v2/pkg/ui/schema"
-    "github.com/dixieflatline76/Spice/v2/pkg/ui/setting"
+    "github.com/dixieflatline76/Spice/v3/pkg/i18n"
+    "github.com/dixieflatline76/Spice/v3/pkg/ui"
+    "github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+    "github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 )
 
 type HelloPlugin struct {

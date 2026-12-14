@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dixieflatline76/Spice/v2/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1607,7 +1607,7 @@ func TestFavoritesUpsert_UpdatesDerivativesAndFlagsFromPipelineHeal(t *testing.T
 			"primary":   "/fitted/3440x1440/fav.jpg",
 		},
 		ProcessingFlags: map[string]bool{
-			"SmartFit":              true,
+			"SmartFit":               true,
 			"incompatible:1600x2560": true,
 		},
 		Width:  3440,
