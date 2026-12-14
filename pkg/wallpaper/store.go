@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
@@ -49,6 +50,8 @@ type ImageStore struct {
 	// DerivativeCompatibleFunc optionally validates whether a cached "WxH" derivative remains
 	// geometrically compatible with the active engine configuration during Store.Sync.
 	DerivativeCompatibleFunc func(img provider.Image, resW, resH int) bool
+
+	wipeEpoch atomic.Uint64
 }
 
 func NewImageStore() *ImageStore {
@@ -683,6 +686,7 @@ func (s *ImageStore) SeenCount() int {
 func (s *ImageStore) Clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.wipeEpoch.Add(1)
 	s.images = make([]provider.Image, 0)
 	s.idSet = make(map[string]bool)
 	s.idIndex = make(map[string]int)
@@ -711,6 +715,11 @@ func (s *ImageStore) Wipe() {
 	if s.fm != nil {
 		s.fm.AsyncCleanupOrphans(map[string]bool{})
 	}
+}
+
+// WipeEpoch returns a monotonically increasing counter bumped whenever Clear or Wipe resets the store.
+func (s *ImageStore) WipeEpoch() uint64 {
+	return s.wipeEpoch.Load()
 }
 
 func (s *ImageStore) GetKnownIDs() map[string]bool {
@@ -1133,7 +1142,11 @@ func (s *ImageStore) determineSyncAction(img provider.Image, activeQueryIDs map[
 }
 
 func (s *ImageStore) hasNowCompatibleRejectionTag(img provider.Image) bool {
-	if s.DerivativeCompatibleFunc == nil || img.Width <= 0 || img.Height <= 0 || len(img.ProcessingFlags) == 0 {
+	return anyRejectedResolutionCompatible(img, s.DerivativeCompatibleFunc)
+}
+
+func anyRejectedResolutionCompatible(img provider.Image, isCompatible func(provider.Image, int, int) bool) bool {
+	if isCompatible == nil || img.Width <= 0 || img.Height <= 0 || len(img.ProcessingFlags) == 0 {
 		return false
 	}
 	for k, v := range img.ProcessingFlags {
@@ -1148,7 +1161,7 @@ func (s *ImageStore) hasNowCompatibleRejectionTag(img provider.Image) bool {
 		resW, errW := strconv.Atoi(wStr)
 		resH, errH := strconv.Atoi(hStr)
 		if errW == nil && errH == nil && resW > 0 && resH > 0 {
-			if s.DerivativeCompatibleFunc(img, resW, resH) {
+			if isCompatible(img, resW, resH) {
 				return true
 			}
 		}
@@ -1322,6 +1335,10 @@ func (s *ImageStore) canSyncFramingFlagsInPlace(img provider.Image, target map[s
 }
 
 func (s *ImageStore) flagsMatch(img provider.Image, target map[string]bool) bool {
+	return processingFlagsMatch(img, target)
+}
+
+func processingFlagsMatch(img provider.Image, target map[string]bool) bool {
 	// Compare only the processing-mode keys from `target` that apply to this image.
 	// img.ProcessingFlags may also contain per-resolution metadata tags
 	// ("incompatible:<WxH>", "VirtualFramed:<WxH>"), and `target` may contain

@@ -220,8 +220,13 @@ func (m *MockImageStore) GetBucketSize(resolution string) int {
 }
 
 func (m *MockImageStore) GetByID(id string) (provider.Image, bool) {
-	args := m.Called(id)
-	return args.Get(0).(provider.Image), args.Bool(1)
+	for _, call := range m.ExpectedCalls {
+		if call.Method == "GetByID" {
+			args := m.Called(id)
+			return args.Get(0).(provider.Image), args.Bool(1)
+		}
+	}
+	return provider.Image{}, false
 }
 
 func (m *MockImageStore) SetFavorited(id string, favorited bool) bool {
