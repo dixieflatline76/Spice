@@ -159,21 +159,20 @@ build-darwin-lite-arm64: build-extension
 	@if strings bin/Spice-darwin-lite-arm64 | grep -q "GOCSPX"; then echo "ERROR: Google OAuth secret leaked into Spice Lite binary!" && exit 1; fi
 	@echo "Verified zero Google OAuth secrets in bin/Spice-darwin-lite-arm64."
 
-	@echo "Cleaning previous Spice.app bundle..."
-	rm -rf Spice.app
-	@echo "Packaging Spice.app (Lite)..."
-	fyne package --os darwin --executable ./bin/Spice-darwin-lite-arm64 --icon asset/icons/tray.png --name Spice --app-id com.dixieflatline76.spice
+	@echo "Cleaning previous Spice Lite.app bundle..."
+	rm -rf "Spice Lite.app"
+	@echo "Packaging Spice Lite.app..."
+	fyne package --os darwin --executable ./bin/Spice-darwin-lite-arm64 --icon asset/icons/tray.png --name "Spice Lite" --app-id com.dixieflatline76.spice
 
 	@echo "Modifying Info.plist to set LSUIElement=true..."
-	plutil -insert LSUIElement -bool true Spice.app/Contents/Info.plist
+	plutil -insert LSUIElement -bool true "Spice Lite.app/Contents/Info.plist"
 
 ifneq ($(SIGNING_IDENTITY),)
-	@echo "Signing Spice Lite binary..."
-	codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp bin/Spice-darwin-lite-arm64
-	@echo "Signing the application bundle..."
-	codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp Spice.app
+	@echo "Signing Spice Lite binary and application bundle..."
+	codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp "Spice Lite.app/Contents/MacOS/"*
+	codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp "Spice Lite.app"
 	@echo "Verifying application bundle signature..."
-	codesign -dv --verbose=4 Spice.app
+	codesign -dv --verbose=4 "Spice Lite.app"
 else
 	@echo "No SIGNING_IDENTITY set, skipping code signing."
 endif
@@ -183,7 +182,7 @@ endif
 	rm -rf dist/dmg-staging/*
 
 	# Copy Main App to Staging
-	cp -R "Spice.app" dist/dmg-staging/
+	cp -R "Spice Lite.app" dist/dmg-staging/
 
 	# Copy and Sign Extension in Staging if it exists
 ifneq ($(SIGNING_IDENTITY),)
@@ -207,18 +206,18 @@ else
 	fi
 endif
 
-	rm -f "dist/Spice-$(VERSION)-arm64.dmg"
+	rm -f "dist/Spice-Lite-$(VERSION)-arm64.dmg"
 
 	@echo "Constructing create-dmg command..."
-	CMD="create-dmg --volname 'Spice Installer' --background 'images/Spice-dmg-bg.png' --window-pos 200 120 --window-size 640 480 --icon-size 130 --icon 'Spice.app' 175 200 --hide-extension 'Spice.app' --app-drop-link 465 200"; \
+	CMD="create-dmg --volname 'Spice Lite Installer' --background 'images/Spice-dmg-bg.png' --window-pos 200 120 --window-size 640 480 --icon-size 130 --icon 'Spice Lite.app' 175 200 --hide-extension 'Spice Lite.app' --app-drop-link 465 200"; \
 	if [ -d "dist/dmg-staging/Spice Wallpaper Manager Extension.app" ]; then \
 		CMD="$$CMD --icon 'Spice Wallpaper Manager Extension.app' 175 350"; \
 	fi; \
-	CMD="$$CMD 'dist/Spice-$(VERSION)-arm64.dmg' 'dist/dmg-staging/'"; \
+	CMD="$$CMD 'dist/Spice-Lite-$(VERSION)-arm64.dmg' 'dist/dmg-staging/'"; \
 	eval $$CMD
 
-	@echo "Moving final Spice.app to ./bin/..."
-	rm -rf ./bin/Spice.app && mv Spice.app ./bin/
+	@echo "Moving final Spice Lite.app to ./bin/..."
+	rm -rf "./bin/Spice Lite.app" && mv "Spice Lite.app" ./bin/
 
 build-darwin-appstore-arm64: build-extension
 	@echo "Building Go executable for macOS App Store (arm64)..."
@@ -371,21 +370,21 @@ build-darwin-lite-arm64-dev:
 	@if strings bin/Spice-darwin-lite-arm64 | grep -q "GOCSPX"; then echo "ERROR: Google OAuth secret leaked into Spice Lite binary!" && exit 1; fi
 	@echo "[Lite] Verified zero Google OAuth secrets in bin/Spice-darwin-lite-arm64."
 
-	@echo "Cleaning previous Spice.app bundle..."
-	rm -rf Spice.app
-	@echo "Packaging Spice.app (Lite dev)..."
-	fyne package --os darwin --executable ./bin/Spice-darwin-lite-arm64 --icon asset/icons/tray.png --name Spice --app-id com.dixieflatline76.spice
+	@echo "Cleaning previous Spice Lite.app bundle..."
+	rm -rf "Spice Lite.app"
+	@echo "Packaging Spice Lite.app (Lite dev)..."
+	fyne package --os darwin --executable ./bin/Spice-darwin-lite-arm64 --icon asset/icons/tray.png --name "Spice Lite" --app-id com.dixieflatline76.spice
 
 	@echo "Modifying Info.plist to set LSUIElement=true..."
-	plutil -insert LSUIElement -bool true Spice.app/Contents/Info.plist
+	plutil -insert LSUIElement -bool true "Spice Lite.app/Contents/Info.plist"
 
-	@echo "Moving final Spice.app to ./bin/..."
-	rm -rf ./bin/Spice.app && mv Spice.app ./bin/
+	@echo "Moving final Spice Lite.app to ./bin/..."
+	rm -rf "./bin/Spice Lite.app" && mv "Spice Lite.app" ./bin/
 
 run-darwin-lite-sandbox: build-darwin-lite-arm64-dev
 	@echo "Launching Spice Lite in an isolated fresh-install sandbox (/tmp/spice-lite-qa)..."
 	rm -rf /tmp/spice-lite-qa && mkdir -p /tmp/spice-lite-qa
-	HOME=/tmp/spice-lite-qa ./bin/Spice.app/Contents/MacOS/Spice-darwin-lite-arm64
+	HOME=/tmp/spice-lite-qa "./bin/Spice Lite.app/Contents/MacOS/Spice-darwin-lite-arm64"
 
 # --- Other targets ---
 lint:
@@ -500,8 +499,8 @@ bump-major: build-version-bump
 
 notarize-mac-arm64:
 	@echo "Uploading DMG for notarization..."
-	xcrun notarytool submit "dist/Spice-$(VERSION)-arm64.dmg" --keychain-profile "AC_PASSWORD" --wait
+	xcrun notarytool submit "dist/Spice-Lite-$(VERSION)-arm64.dmg" --keychain-profile "AC_PASSWORD" --wait
 	@echo "Stapling notarization ticket to DMG..."
-	xcrun stapler staple "dist/Spice-$(VERSION)-arm64.dmg"
+	xcrun stapler staple "dist/Spice-Lite-$(VERSION)-arm64.dmg"
 
 .PHONY: build-win-amd64 build-win-console-amd64 build-win-arm64 build-linux-amd64 build-darwin-amd64 build-darwin-arm64 build-darwin-lite-arm64 build-msix build-msix-dev install-msix-dev build-win-amd64-dev build-win-console-amd64-dev build-win-lite-dev build-win-console-lite-dev run-win-lite-sandbox build-darwin-lite-arm64-dev run-darwin-lite-sandbox build-linux-amd64-dev gen-i18n check-i18n lint test update-patch-deps update-minor-deps list-updates win-amd64 win-amd64-dev linux-amd64 linux-amd64-dev darwin-amd64 darwin-amd64-dev darwin-arm64 darwin-arm64-dev clean build-version-bump bump-patch bump-minor bump-major notarize-mac-arm64 coverage
