@@ -15,9 +15,16 @@
   <a href="https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/"><img src="https://img.shields.io/amo/v/spice-wallpaper-manager?style=flat&color=orange&label=Firefox%20Add-ons" alt="Firefox Add-ons"></a>
 </p>
 
-Spice is a premium wallpaper manager that automatically cycles high-quality wallpapers from 13 sources: Wallhaven, Pexels, curated world museum collections (The Met, Art Institute of Chicago, Cleveland Museum of Art, Rijksmuseum, National Palace Museum, Statens Museum for Kunst, J. Paul Getty Museum), your personal Google Photos, Wikimedia Commons, local folders, and favorites. Official builds are available on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) and [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) and run quietly in the background, keeping every display fresh without interrupting your flow.
+Spice is a premium wallpaper manager that automatically cycles high-quality wallpapers from 12 sources: Wallhaven, Pexels, curated world museum collections (The Met, Art Institute of Chicago, Cleveland Museum of Art, Rijksmuseum, Statens Museum for Kunst, J. Paul Getty Museum), your personal Google Photos, Wikimedia Commons, local folders, and favorites. Official builds are available on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) and [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) and run quietly in the background, keeping every display fresh without interrupting your flow.
 
 **Note:** Spice lives in your **Windows system tray** or **macOS menu bar**, giving you instant control over your desktop environment.
+
+> [!IMPORTANT]
+> **How Spice Is Distributed Starting in `v3.0` (`v2.8.1` Was the Last Free Full GitHub Download)**
+> Keeping Spice fast, signed, notarized, and reliable across Windows and macOS takes ongoing development time and annual developer/certificate costs. Starting with **`v3.0.0`**, **Spice Full Edition** is a **one-time purchase (no subscriptions)** on the official app stores:
+> * **Windows:** Standalone `.exe` / WinGet downloads ended at `v2.8.1`. Get **Spice Full Edition** on the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) *(your existing `v2.8.1` settings and Favorites carry over automatically — just uninstall your old standalone copy afterward so both don't launch at login)*.
+> * **macOS:** Direct `.dmg` downloads on GitHub Releases and `brew install --cask spice` now install **Spice Lite** (`Spice Lite.app`) — free forever with core sources and Virtual Framing, while preserving your saved settings intact. For all 6 museum collections simultaneously, Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, and local MCP automation, get **Spice Full Edition** on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12).
+> * **Staying on `v2.8.1`?** `v2.8.1` remains available in [past GitHub releases](https://github.com/dixieflatline76/Spice/releases/tag/v2.8.1) — simply uncheck **Enable New Version Check** in `App` Preferences to turn off update reminders.
 
 <p align="center">
   <img src="images/screen4-jwst.webp" alt="Spice Screenshot" width="1000">
@@ -36,7 +43,7 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
 
 ### 🌎 Infinite Sources
 *   **🔗 Browser Companion:** Use our [**Chrome Extension**](https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb) or [**Firefox Add-on**](https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/) to seamlessly send any image from the web to your desktop.
-*   **🏛️ The Museum Experience:** Turn your desk into a gallery with 4K+ Open Access masterpieces from **The Met**, **Art Institute of Chicago**, **Cleveland Museum of Art**, the **Rijksmuseum** (Amsterdam), the **National Palace Museum** (Taiwan), **Statens Museum for Kunst** (Denmark), and the **J. Paul Getty Museum**.
+*   **🏛️ The Museum Experience:** Turn your desk into a gallery with 4K+ Open Access masterpieces from **The Met**, **Art Institute of Chicago**, **Cleveland Museum of Art**, the **Rijksmuseum** (Amsterdam), **Statens Museum for Kunst** (Denmark), and the **J. Paul Getty Museum**.
     *   **Offline Salon Galleries:** Browse curated collections directly in your browser with our stunning, locally-generated masonry preview galleries—available offline with a single click from the preferences panel.
 *   **📸 Curated Sources:** Native support for **Wallhaven**, **Pexels**, and **Wikimedia Commons**.
 *   **☁️ Personal Collections:** Seamlessly cycle your own memories with **Google Photos** integration.
@@ -49,11 +56,13 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
     *   **Flexibility Mode:** Accepts high-res images with a "Safe Fallback" for ultrawide monitors.
 *   **🧑‍🤝‍🧑 Face Boost:** Uses confidence-weighted scaling to ensure subjects are perfectly framed without zooming in on phantom shadows or knees.
 *   **⚡ Ultra-Responsive:** Engineered for zero-lag performance, ensuring the UI stays snappy even while handling high-resolution 4K content.
-*   **🖥️ Independent Multi-Monitor Suite:** Detects every connected display with its hardware name (e.g., `Display 1 (U34G2G1)` or `Display 2 (Studio Display)`), assigns each display an autonomous controller, and adapts its tray menu and window placement to the screen under your cursor.
+*   **🖥️ Independent Multi-Monitor Suite & Per-Display Sources:** Detects every connected display with its hardware name (e.g., `Display 1 (U34G2G1)` or `Display 2 (Studio Display)`), assigns each display an autonomous controller, and lets you pin specific collections, folders, or moods to individual monitors (*Full Edition*).
 *   **🎮 Activity Gate & Battery Saver:** Automatically pauses wallpaper rotation and background downloads whenever you are playing fullscreen or borderless-windowed games, presenting, driving sustained 3D GPU load, running allowlisted apps, or on low battery—without ever overwriting your manual per-display pause state.
+*   **🎯 Focus Mode:** Swap every connected display in an instant to a clean, understated slate-gray backdrop and pause wallpaper changes for calls, presentations, or focused work, then restore your exact prior wallpapers when done (*Full Edition*).
 *   **📐 Orientation Intelligence:** Spice understands the difference between landscape and portrait monitors. It picks images that match your screen's orientation before applying **SmartCrop**, so your vertical monitors get true portrait compositions.
-*   **🖼️ Virtual Museum Frame:** Display the entire uncropped image on a generated background. Automatically rescues extreme portraits and landscapes by framing them instead of cropping, preserving the original aspect ratio.
-*   **🎯 Tune Image:** Open the Tune Image popup to hint which region to keep when cropping using a 9-direction anchor grid, or manually enable the Virtual Museum Frame to adjust frame size, paper matting, and wall color.
+*   **🖼️ Virtual Museum Frame (5 Gallery Styles):** Display the entire uncropped artwork on a lit gallery wall using five tailored frame styles (Dark Sculpted Cabinet Wood, Gilded Museum Frame with Woven Linen Trim, Walnut & Gold Shadow-Box, Modern Floating Frame, and Archival Paper Mat / Woven Silk Mount) with 3-mode **Balanced / Aggressive / Disabled** framing.
+*   **🎯 Tune Image:** Open the Tune Image popup to hint which region to keep when cropping using a 9-direction anchor grid, or manually override Virtual Framing, frame size, paper matting, and wall color per image.
+*   **🔌 Local MCP Server:** Built-in local Model Context Protocol endpoint (`127.0.0.1:49452/mcp`) so MCP-compatible desktop clients (such as Claude Desktop or Cursor) can control displays privately on your machine (*Full Edition*).
 *   **🍃 Organic Staggering:** Handled via decentralized monitor Actor loops to prevent sudden CPU spikes across all displays.
 
 ### 🎮 Control & Experience
@@ -72,6 +81,7 @@ Target a specific monitor (**1-9**) by holding that number key while pressing th
 | **Pause Play** | `Command` + `1-9` + `P` | `Alt` + `1-9` + `P` |
 | **Shuffle** | `Command` + `1-9` + `R` | `Alt` + `1-9` + `R` |
 | **Info** | `Command` + `1-9` + `I` | `Alt` + `1-9` + `I` |
+| **Toggle Frame** | `Command` + `1-9` + `F` | `Alt` + `1-9` + `F` |
 | **Tune Up** | `Command` + `1-9` + `W` | `Alt` + `1-9` + `W` |
 | **Tune Down** | `Command` + `1-9` + `S` | `Alt` + `1-9` + `S` |
 | **Tune Left** | `Command` + `1-9` + `A` | `Alt` + `1-9` + `A` |
@@ -90,6 +100,7 @@ These actions affect all displays simultaneously.
 | **Info (Primary Display)** | `Cmd + Ctrl + I` | `Ctrl + Alt + I` |
 | **All Settings** | `Cmd + Ctrl + O` | `Ctrl + Alt + O` |
 | **Global Sync** | `Cmd + Ctrl + D` | `Ctrl + Alt + D` |
+| **Focus Mode** *(Full Edition)* | `Cmd + Ctrl + Z` | `Ctrl + Alt + Z` |
  
  > [!TIP]
 > **Shortcut Conflicts:** If these hotkeys conflict with your browser (e.g., `Alt + Arrow` on Windows or `Cmd + Arrow` on macOS for navigation) or other apps, you can disable **Global** or **Targeted** shortcuts independently in the **App** settings.
@@ -111,26 +122,20 @@ These actions affect all displays simultaneously.
 ## 📦 Installation
 
 ### For macOS
-Install the official signed & sandboxed build directly from the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) *(recommended — includes automatic updates, bundled Safari companion extension, and pre-configured Google Photos / Pexels OAuth credentials, while supporting ongoing development)*.
-
-Alternatively, install via Homebrew or download from [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest):
-```bash
-brew install --cask spice
-```
+* **Spice Full Edition (Recommended):** Install the official signed & sandboxed build (`Spice.app`) from the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) — one-time purchase (no subscriptions) with automatic updates, all 6 simultaneous museum collections, Google Photos, Pexels, Wallhaven account sync, Per-Display Sources, Focus Mode, and local MCP support.
+* **Spice Lite (Free):** Download `Spice-Lite-<version>-macos-arm64.dmg` (`Spice Lite.app`) from [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) or install via Homebrew:
+  ```bash
+  brew install --cask spice
+  ```
 
 ### For Windows
-Install the official build directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) *(recommended — includes automatic updates, signed package delivery, and pre-configured cloud OAuth credentials, while supporting ongoing development)*.
-
-Alternatively, install via WinGet or download from [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest):
-```powershell
-winget install DixieFlatline76.Spice
-```
+* **Spice Full Edition:** Install the official signed build directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) — one-time purchase (no subscriptions) with automatic updates and pre-configured cloud OAuth credentials. *(Standalone Windows `.exe` and WinGet releases ended at `v2.8.1`.)*
 
 ### 🌐 Browser Companion Extension
 
 *   **Chrome / Brave / Edge:** [**Install from Chrome Web Store**](https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb)
 *   **Firefox:** [**Install from Firefox Add-ons**](https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/)
-*   **Safari:** Included in the macOS App.
+*   **Safari (macOS — works with both Full & Lite):** Included inside `Spice-Lite-<version>-macos-arm64.dmg` on [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) as **`Spice Wallpaper Manager Extension.app`**. Drag **`Spice Wallpaper Manager Extension.app`** into `/Applications`, open it once, and enable it in **Safari → Settings → Extensions**.
 
 ## 🚀 Usage
 
