@@ -191,7 +191,10 @@ func TestConfig_FreshInstallLiteStarterSeed_PreservesExistingConfigs(t *testing.
 
 		activeMuseums := 0
 		totalMuseums := 0
+		activeWallhaven := 0
+		activeWikimedia := 0
 		var activeMuseumURL string
+		var activeWikimediaURL string
 		for _, q := range cfg.GetQueries() {
 			if pol.IsMuseumProvider(q.Provider, nil) {
 				totalMuseums++
@@ -200,9 +203,25 @@ func TestConfig_FreshInstallLiteStarterSeed_PreservesExistingConfigs(t *testing.
 					activeMuseumURL = q.URL
 				}
 			}
+			if q.Provider == "Wikimedia" && q.Active {
+				activeWikimedia++
+				activeWikimediaURL = q.URL
+			}
+			if q.Provider == "Wallhaven" {
+				assert.Contains(t, q.URL, "categories=100")
+				assert.Contains(t, q.URL, "purity=100")
+				assert.NotContains(t, q.URL, "atleast=", "Starter Wallhaven queries must let WithResolution adapt dynamically to the user's displays")
+				if q.Active {
+					activeWallhaven++
+					assert.Equal(t, "Toplist Landscapes", q.Description)
+				}
+			}
 		}
 		assert.Equal(t, 7, totalMuseums, "All 7 starter museum entries should still exist in Config")
 		assert.Equal(t, 1, activeMuseums, "Fresh Lite install must seed only 1 active museum so UI checkboxes match reality")
+		assert.Equal(t, 1, activeWallhaven, "Fresh Lite install must seed 1 active clean Wallhaven starter query")
+		assert.Equal(t, 1, activeWikimedia, "Fresh install must enable only Wikimedia Featured Astronomy by default")
+		assert.Equal(t, "page:Commons:Featured_pictures/Astronomy", activeWikimediaURL)
 		assert.Equal(t, "metmuseum_best_of", activeMuseumURL)
 	})
 
