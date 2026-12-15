@@ -60,7 +60,8 @@ func TestConfigMigration_PrunesAndMigratesStaleCuratedQueries(t *testing.T) {
 			{"id": "3", "desc": "European Old Masters (1300-1800)", "url": "European Old Masters (1300-1800)", "active": false, "provider": "StatensMuseumForKunst"},
 			{"id": "4", "desc": "⭐ Best of The Met", "url": "spice_melange", "active": true, "provider": "MetMuseum"},
 			{"id": "5", "desc": "Direct Met Object", "url": "object:436535", "active": true, "provider": "MetMuseum"},
-			{"id": "6", "desc": "Dutch Golden Age", "url": "rijks_golden_age", "active": false, "provider": "Rijksmuseum"}
+			{"id": "6", "desc": "Dutch Golden Age", "url": "rijks_golden_age", "active": false, "provider": "Rijksmuseum"},
+			{"id": "7", "desc": "⭐ NPM Masterpieces", "url": "npm_masterpieces", "active": true, "provider": "NationalPalaceMuseum"}
 		]
 	}`
 
@@ -86,4 +87,8 @@ func TestConfigMigration_PrunesAndMigratesStaleCuratedQueries(t *testing.T) {
 	assert.True(t, byProviderURL["MetMuseum:metmuseum_best_of"].Active)
 	assert.NotContains(t, byProviderURL, "MetMuseum:spice_melange")
 	assert.Contains(t, byProviderURL, "MetMuseum:object:436535")
+
+	// Disabled canonical museum provider (NationalPalaceMuseum) must be preserved non-destructively with Active=false
+	assert.Contains(t, byProviderURL, "NationalPalaceMuseum:npm_masterpieces")
+	assert.False(t, byProviderURL["NationalPalaceMuseum:npm_masterpieces"].Active)
 }

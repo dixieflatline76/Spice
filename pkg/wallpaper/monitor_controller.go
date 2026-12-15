@@ -957,7 +957,10 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	width, height := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
 	ctx := context.Background()
 	virtualFramed := false
+	virtualMatted := false
 	ctx = context.WithValue(ctx, provider.VirtualFramedKey, &virtualFramed)
+	ctx = context.WithValue(ctx, provider.VirtualMattedKey, &virtualMatted)
+	ctx = context.WithValue(ctx, provider.ProviderIDKey, effectiveFramingProviderID(img.Provider, img.ID))
 
 	processedImg, err := mc.processor.FitImage(ctx, srcImg, width, height, opts)
 	if err != nil {
@@ -967,14 +970,25 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 
 	resKey = fmt.Sprintf("%dx%d", width, height)
 
-	// Keep the UI sync state fresh by tracking if VirtualFramer actually framed it
+	// Keep the UI sync state fresh by tracking if VirtualFramer actually framed/matted it
 	if img.ProcessingFlags == nil {
 		img.ProcessingFlags = make(map[string]bool)
 	}
 	if virtualFramed {
 		img.ProcessingFlags["VirtualFramed:"+resKey] = true
+		if virtualMatted {
+			img.ProcessingFlags["VirtualMatted:"+resKey] = true
+		} else {
+			delete(img.ProcessingFlags, "VirtualMatted:"+resKey)
+		}
 	} else {
 		delete(img.ProcessingFlags, "VirtualFramed:"+resKey)
+		delete(img.ProcessingFlags, "VirtualMatted:"+resKey)
+	}
+	if flagStore, ok := mc.Store.(interface {
+		SetVirtualFramingFlags(id string, resKey string, framed, matted bool) bool
+	}); ok {
+		flagStore.SetVirtualFramingFlags(img.ID, resKey, virtualFramed, virtualMatted)
 	}
 
 	// 5. Determine derivative path and overwrite

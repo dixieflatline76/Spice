@@ -32,7 +32,7 @@ func showFirstLaunchLiteNotice(isLite bool, prefs fyne.Preferences, parent fyne.
 	if parent == nil || !claimFirstLaunchLiteNotice(isLite, prefs) {
 		return false, nil
 	}
-	body := widget.NewLabel(i18n.T("Spice Lite includes unlimited Wikimedia Commons, unlimited Favorites, 1 active wallhaven search, 1 active museum collection, and 1 local folder. Upgrade to Spice Full Edition for all 7 museums simultaneously, multiple wallhaven searches and local folders, Google Photos, Pexels, wallhaven account sync, and per-display source pinning."))
+	body := widget.NewLabel(i18n.T("Spice Lite includes unlimited Wikimedia Commons, unlimited Favorites, 1 active wallhaven search, 1 active museum collection, and 1 local folder. Upgrade to Spice Full Edition for all 6 museums simultaneously, multiple wallhaven searches and local folders, Google Photos, Pexels, wallhaven account sync, and per-display source pinning."))
 	body.Wrapping = fyne.TextWrapWord
 
 	onAction := func(upgrade bool) {

@@ -368,11 +368,7 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 			continue
 		}
 		info := pageData.ImageInfo[0]
-		lowerURL := strings.ToLower(info.URL)
-		if strings.HasSuffix(lowerURL, ".svg") || strings.HasSuffix(lowerURL, ".gif") ||
-			strings.HasSuffix(lowerURL, ".pdf") || strings.HasSuffix(lowerURL, ".ogg") ||
-			strings.HasSuffix(lowerURL, ".ogv") || strings.HasSuffix(lowerURL, ".webm") ||
-			strings.HasSuffix(lowerURL, ".tif") || strings.HasSuffix(lowerURL, ".tiff") {
+		if isUnsupportedWikimediaExtension(info.URL) {
 			continue
 		}
 
@@ -420,6 +416,22 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 	}
 
 	return allImages, nil
+}
+
+func isUnsupportedWikimediaExtension(rawURL string) bool {
+	lowerPath := strings.ToLower(strings.TrimSpace(rawURL))
+	if qIdx := strings.IndexByte(lowerPath, '?'); qIdx >= 0 {
+		lowerPath = lowerPath[:qIdx]
+	}
+	if hIdx := strings.IndexByte(lowerPath, '#'); hIdx >= 0 {
+		lowerPath = lowerPath[:hIdx]
+	}
+	for _, ext := range []string{".svg", ".gif", ".pdf", ".ogg", ".ogv", ".webm", ".tif", ".tiff"} {
+		if strings.HasSuffix(lowerPath, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Provider) doWithRetry(ctx context.Context, fullURL string, target interface{}) error {

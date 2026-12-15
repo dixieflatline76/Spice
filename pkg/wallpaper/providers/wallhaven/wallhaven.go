@@ -311,8 +311,10 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 	q := u.Query()
 	if p.testAPIKey != "" {
 		q.Set("apikey", p.testAPIKey)
-	} else {
-		q.Set("apikey", p.cfg.GetWallhavenAPIKey())
+	} else if p.cfg != nil {
+		if key := p.cfg.GetWallhavenAPIKey(); key != "" {
+			q.Set("apikey", key)
+		}
 	}
 	q.Set("page", fmt.Sprint(page))
 

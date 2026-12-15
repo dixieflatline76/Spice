@@ -9,7 +9,6 @@ var ProviderIDToFilename = map[string]string{
 	"ClevelandMuseum":       "cleveland.json",
 	"Getty":                 "getty.json",
 	"MetMuseum":             "metmuseum.json",
-	"NationalPalaceMuseum":  "npm.json",
 	"Rijksmuseum":           "rijksmuseum.json",
 	"StatensMuseumForKunst": "smk.json",
 }

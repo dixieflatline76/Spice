@@ -312,6 +312,37 @@ func TestProvider_FetchImages(t *testing.T) {
 	_, err = pBad.FetchImages(context.Background(), "https://wallhaven.cc/api/v1/search", 1)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "status: 401")
+
+	// Test nil Config (unauthenticated public search does not panic and omits empty apikey)
+	pNilCfg := NewProvider(nil, client)
+	_, err = pNilCfg.FetchImages(context.Background(), "https://wallhaven.cc/api/v1/search", 1)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "status: 401")
+
+	// Test invalid URL, bad JSON, and Rate Limit (429)
+	_, err = pNilCfg.FetchImages(context.Background(), "://invalid-url", 1)
+	assert.Error(t, err)
+
+	rlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("badjson") == "1" {
+			_, _ = w.Write([]byte(`{invalid`))
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer rlSrv.Close()
+	pRL := NewProvider(nil, rlSrv.Client())
+	_, err = pRL.FetchImages(context.Background(), rlSrv.URL+"/api/v1/search", 1)
+	assert.ErrorContains(t, err, "status: 429")
+	_, err = pRL.FetchImages(context.Background(), rlSrv.URL+"/api/v1/search?badjson=1", 1)
+	assert.Error(t, err)
+
+	// Test non-nil Config without testAPIKey and canceled context transport error
+	pCfg := NewProvider(&wallpaper.Config{}, rlSrv.Client())
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = pCfg.FetchImages(canceledCtx, rlSrv.URL+"/api/v1/search", 1)
+	assert.Error(t, err)
 }
 
 // mockTransport allows mocking HTTP responses

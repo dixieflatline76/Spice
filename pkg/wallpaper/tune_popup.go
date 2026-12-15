@@ -68,7 +68,13 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 		effectiveOpts.FrameSize = wp.cfg.GetVirtualFrameSize()
 	}
 	if effectiveOpts.Matting == provider.MattingOverrideInherit {
-		if wp.cfg.GetVirtualPaperMatting() {
+		if img.ProcessingFlags["VirtualFramed:"+resKey] {
+			if img.ProcessingFlags["VirtualMatted:"+resKey] {
+				effectiveOpts.Matting = provider.MattingOverrideOn
+			} else {
+				effectiveOpts.Matting = provider.MattingOverrideOff
+			}
+		} else if wp.cfg.GetVirtualPaperMatting() {
 			effectiveOpts.Matting = provider.MattingOverrideOn
 		} else {
 			effectiveOpts.Matting = provider.MattingOverrideOff

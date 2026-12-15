@@ -184,3 +184,93 @@ func TestDownloader_Consecutive403TripsEngineProviderCooldown(t *testing.T) {
 	assert.Equal(t, int32(3), hits.Load())
 	assert.True(t, wp.isProviderThrottled(prov), "3 consecutive HTTP 403 master download failures must trip Engine provider cooldown")
 }
+
+func TestProviderCooldownTracker_BatchCatalogErrorsAndMidStreamEOF(t *testing.T) {
+	tracker := NewProviderCooldownTracker()
+	tuning := DefaultTuningConfig() // Threshold: 3, Cooldown: 15m
+	ctx := context.Background()
+
+	// 1. Guard clauses on nil/empty arguments and context.Canceled wrapped error with live callerCtx
+	var nilTracker *ProviderCooldownTracker
+	trippedNil, _ := nilTracker.RecordFailureError("NPM", ctx, errors.New("500 Internal Server Error"), tuning)
+	assert.False(t, trippedNil)
+	trippedEmpty, _ := tracker.RecordFailureError("", ctx, errors.New("500 Internal Server Error"), tuning)
+	assert.False(t, trippedEmpty)
+	trippedNilErr, _ := tracker.RecordFailureError("NPM", ctx, nil, tuning)
+	assert.False(t, trippedNilErr)
+	trippedWrapCancel, _ := tracker.RecordFailureError("NPM", ctx, fmt.Errorf("aborted: %w", context.Canceled), tuning)
+	assert.False(t, trippedWrapCancel)
+
+	// 2. Multi-item catalog UpstreamBatchError{Count: 3} trips cooldown immediately on 1st FetchImages return
+	batch403 := &provider.UpstreamBatchError{
+		Count: 3,
+		Err:   errors.New("bad status from IIIF manifest: 403 Forbidden"),
+	}
+	tripped, cd := tracker.RecordFailureError("NationalPalaceMuseum", ctx, batch403, tuning)
+	assert.True(t, tripped, "3 consecutive item 403s inside FetchImages must trip cooldown in one cycle")
+	assert.Equal(t, 15*time.Minute, cd)
+	assert.True(t, tracker.IsOpen("NationalPalaceMuseum"))
+
+	// Calling again while already open returns (false, remaining > 0)
+	trippedAgain, rem := tracker.RecordFailureError("NationalPalaceMuseum", ctx, batch403, tuning)
+	assert.False(t, trippedAgain)
+	assert.Greater(t, rem, time.Duration(0))
+	assert.Greater(t, tracker.RemainingCooldown("NationalPalaceMuseum"), time.Duration(0))
+	tracker.Reset("NationalPalaceMuseum")
+	assert.Equal(t, time.Duration(0), tracker.RemainingCooldown("NationalPalaceMuseum"))
+
+	// 2. Artwork ID containing "403" or "500" with a benign 404 Not Found must NEVER trip cooldown
+	for i := 0; i < 6; i++ {
+		tripped404, _ := tracker.RecordFailureError("ClevelandMuseum", ctx, errors.New("error fetching artwork 403: status 404 not found"), tuning)
+		assert.False(t, tripped404)
+	}
+	assert.False(t, tracker.IsOpen("ClevelandMuseum"))
+
+	// 3. Prefixed status codes (e.g. "unexpected status code: 500", "status 401") and 429 variants work
+	tripped429, _ := tracker.RecordFailureError("Wikimedia", ctx, errors.New("api returned status code: 429"), tuning)
+	assert.True(t, tripped429)
+
+	_, _ = tracker.RecordFailureError("SMK", ctx, errors.New("unexpected status code: 500"), tuning)
+	_, _ = tracker.RecordFailureError("SMK", ctx, errors.New("request failed: status 401"), tuning)
+	trippedSMK, _ := tracker.RecordFailureError("SMK", ctx, errors.New("500 Internal Server Error"), tuning)
+	assert.True(t, trippedSMK)
+
+	// 4. Mid-stream io.ErrUnexpectedEOF during downloadMasterFile trips cooldown after 3 hits
+	truncatedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "102400")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("partial-jpeg-stream"))
+	}))
+	defer truncatedSrv.Close()
+
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+	store.SetFileManager(fm, filepath.Join(tmpDir, "cache.json"))
+
+	wp := &Plugin{
+		cfg:        cfg,
+		fm:         fm,
+		store:      store,
+		httpClient: truncatedSrv.Client(),
+	}
+	provGetty := &MockPacedProvider{id: "Getty"}
+
+	for i := 0; i < 3; i++ {
+		_, err := wp.ProcessImageJob(ctx, DownloadJob{
+			Ctx:      ctx,
+			Provider: provGetty,
+			Image: provider.Image{
+				ID:       fmt.Sprintf("Getty_trunc_%d", i),
+				Provider: "Getty",
+				Path:     fmt.Sprintf("%s/trunc_%d.jpg", truncatedSrv.URL, i),
+			},
+		})
+		require.Error(t, err)
+	}
+	assert.True(t, wp.isProviderThrottled(provGetty), "3 consecutive mid-stream unexpected EOF downloads must trip cooldown")
+}

@@ -345,3 +345,223 @@ func TestVirtualFramer_CheckCompatibility_PassesThroughCompatible(t *testing.T) 
 	assert.NoError(t, err)
 	mockProcessor.AssertExpectations(t)
 }
+
+func TestVirtualFramer_FiveMuseumArchetypesAndCuratorialSelection(t *testing.T) {
+	// 1. Archetype String labels & provenance extraction
+	assert.Equal(t, "DutchCabinet", ArchetypeDutchCabinet.String())
+	assert.Equal(t, "FrenchSalon", ArchetypeFrenchSalon.String())
+	assert.Equal(t, "ItalianCassetta", ArchetypeItalianCassetta.String())
+	assert.Equal(t, "ModernFloater", ArchetypeModernFloater.String())
+	assert.Equal(t, "ArchivalMat", ArchetypeArchivalMat.String())
+	assert.Equal(t, "Unknown", MuseumArchetype(99).String())
+
+	assert.Equal(t, "MetMuseum", effectiveFramingProviderID("MetMuseum", "MetMuseum_436535"))
+	assert.Equal(t, "StatensMuseumForKunst", effectiveFramingProviderID("StatensMuseumForKunst", "StatensMuseumForKunst_KMS1"))
+	assert.Equal(t, "statensmuseumforkunst", effectiveFramingProviderID("Favorites", "LocalFolder_favorite_images_StatensMuseumForKunst_KMS1"))
+	assert.Equal(t, "rijksmuseum", effectiveFramingProviderID("Favorites", "LocalFolder_favorite_images_Rijksmuseum_200107928"))
+	assert.Equal(t, "nationalpalacemuseum", effectiveFramingProviderID("LocalFolder", "LocalFolder_fav_NationalPalaceMuseum_223"))
+	assert.Equal(t, "Wallhaven", effectiveFramingProviderID("Wallhaven", "Wallhaven_12345"))
+
+	// 2. Curatorial auto-selection across all 5 archetypes, 3 mat stocks, and 3 floater finishes
+	darkChiaroscuro := artworkVisualStats{lum: 0.16, darkFrac: 0.65, warmFrac: 0.40, chromaAvg: 0.18, borderLight: 0.14, borderChroma: 0.10}
+	arch, _, _ := selectMuseumArchetype(darkChiaroscuro, "Rijksmuseum", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeDutchCabinet, arch)
+
+	impressionistEven := artworkVisualStats{lum: 0.52, chromaAvg: 0.28, warmFrac: 0.25, borderLight: 0.48, borderChroma: 0.24, hash: 10}
+	arch, _, _ = selectMuseumArchetype(impressionistEven, "MetMuseum", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeFrenchSalon, arch)
+
+	renaissanceOdd := artworkVisualStats{lum: 0.50, chromaAvg: 0.26, warmFrac: 0.48, borderLight: 0.46, borderChroma: 0.20, hash: 11}
+	arch, _, _ = selectMuseumArchetype(renaissanceOdd, "ClevelandMuseum", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeItalianCassetta, arch)
+
+	// Mid-tone subtle museum canvas branches (hash % 3 == 0, 1, 2)
+	subtleMuseum := artworkVisualStats{lum: 0.38, darkFrac: 0.20, chromaAvg: 0.14, borderLight: 0.40, borderChroma: 0.20}
+	subtleMuseum.hash = 0
+	arch, _, _ = selectMuseumArchetype(subtleMuseum, "Getty", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeItalianCassetta, arch)
+	subtleMuseum.hash = 1
+	arch, _, _ = selectMuseumArchetype(subtleMuseum, "Getty", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeFrenchSalon, arch)
+	subtleMuseum.hash = 2
+	arch, _, _ = selectMuseumArchetype(subtleMuseum, "Getty", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeDutchCabinet, arch)
+
+	// East Asian silk mount vs MattingOverrideOff
+	asianScroll := artworkVisualStats{lum: 0.42, warmFrac: 0.18, borderLight: 0.45, borderChroma: 0.04, hash: 2}
+	arch, stock, _ := selectMuseumArchetype(asianScroll, "NationalPalaceMuseum", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeArchivalMat, arch)
+	assert.Equal(t, MatStockAsianSilk, stock)
+	archNoMat, _, _ := selectMuseumArchetype(asianScroll, "NationalPalaceMuseum", true, provider.MattingOverrideOff)
+	assert.NotEqual(t, ArchetypeArchivalMat, archNoMat)
+
+	// Works on paper: cool cotton rag vs warm antique vellum
+	coolPaper := artworkVisualStats{lum: 0.78, warmFrac: 0.02, borderLight: 0.90, borderChroma: 0.04, domR: 210, domG: 210, domB: 212}
+	arch, stock, _ = selectMuseumArchetype(coolPaper, "Rijksmuseum", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeArchivalMat, arch)
+	assert.Equal(t, MatStockCoolRag, stock)
+
+	warmParchment := artworkVisualStats{lum: 0.62, warmFrac: 0.58, borderLight: 0.63, borderChroma: 0.20, domR: 195, domG: 168, domB: 120}
+	arch, stock, _ = selectMuseumArchetype(warmParchment, "MetMuseum", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeArchivalMat, arch)
+	assert.Equal(t, MatStockWarmVellum, stock)
+
+	// Non-museum sources: Monochrome photo -> ArchivalMat; color photos -> ModernFloater (Walnut / WhiteOak / PewterGraphite)
+	monoPhoto := artworkVisualStats{lum: 0.48, chromaAvg: 0.02, borderLight: 0.45, borderChroma: 0.02}
+	arch, _, _ = selectMuseumArchetype(monoPhoto, "Pexels", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeArchivalMat, arch)
+
+	warmPhoto := artworkVisualStats{lum: 0.40, chromaAvg: 0.22, warmFrac: 0.45, borderLight: 0.35, borderChroma: 0.25}
+	arch, _, fin := selectMuseumArchetype(warmPhoto, "Pexels", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeModernFloater, arch)
+	assert.Equal(t, FloaterWalnut, fin)
+
+	coolPhotoOak := artworkVisualStats{lum: 0.45, chromaAvg: 0.20, warmFrac: 0.10, borderLight: 0.40, borderChroma: 0.20, hash: 4}
+	arch, _, fin = selectMuseumArchetype(coolPhotoOak, "Wallhaven", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeModernFloater, arch)
+	assert.Equal(t, FloaterWhiteOak, fin)
+
+	coolPhotoPewter := artworkVisualStats{lum: 0.45, chromaAvg: 0.20, warmFrac: 0.10, borderLight: 0.40, borderChroma: 0.20, hash: 5}
+	arch, _, fin = selectMuseumArchetype(coolPhotoPewter, "Wallhaven", true, provider.MattingOverrideInherit)
+	assert.Equal(t, ArchetypeModernFloater, arch)
+	assert.Equal(t, FloaterPewterGraphite, fin)
+
+	// Explicit MattingOverrideOn forces ArchivalMat (including MatStockAsianSilk on Asian providers)
+	arch, _, _ = selectMuseumArchetype(darkChiaroscuro, "Rijksmuseum", false, provider.MattingOverrideOn)
+	assert.Equal(t, ArchetypeArchivalMat, arch)
+	arch, stock, _ = selectMuseumArchetype(asianScroll, "NationalPalaceMuseum", false, provider.MattingOverrideOn)
+	assert.Equal(t, ArchetypeArchivalMat, arch)
+	assert.Equal(t, MatStockAsianSilk, stock)
+
+	// Edge helpers: clampFrameU8 (<0, >255), nil-cfg VirtualFramer, WallColorOverrideAlgorithmic & lum==0
+	assert.Equal(t, uint8(0), clampFrameU8(-5))
+	assert.Equal(t, uint8(255), clampFrameU8(300))
+	nilCfgFramer := NewVirtualFramer(new(MockImageProcessor), nil)
+	m, _ := nilCfgFramer.framingModeAndTuning()
+	assert.Equal(t, FramingOff, m)
+	wc := nilCfgFramer.calculateWallColorFromStats(artworkVisualStats{}, provider.TuningOptions{WallColor: provider.WallColorOverrideAlgorithmic})
+	assert.NotNil(t, wc)
+	wcHiNeutral := nilCfgFramer.calculateWallColorFromStats(artworkVisualStats{lum: 0.8}, provider.TuningOptions{WallColor: provider.WallColorOverrideNeutral})
+	assert.Equal(t, color.RGBA{40, 40, 45, 255}, wcHiNeutral)
+}
+
+func TestVirtualFramer_RenderAllFiveArchetypesEndToEnd(t *testing.T) {
+	ResetConfig()
+	cfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+	cfg.SetVirtualFramingMode(FramingBalanced)
+	cfg.SetVirtualPaperMatting(true)
+	cfg.SetVirtualFrameSize(0.88)
+	cfg.SetVirtualWallColor(WallAlgorithmic)
+	cfg.SetMuseumFraming("NationalPalaceMuseum", true)
+
+	mockProc := new(MockImageProcessor)
+	framer := NewVirtualFramer(mockProc, cfg)
+
+	// Passthrough DecodeImage / EncodeImage coverage
+	mockProc.On("DecodeImage", mock.Anything, []byte("abc"), "image/jpeg").Return(createColoredTestImage(16, 16, color.Black), "jpeg", nil).Once()
+	_, fmtStr, decErr := framer.DecodeImage(context.Background(), []byte("abc"), "image/jpeg")
+	assert.NoError(t, decErr)
+	assert.Equal(t, "jpeg", fmtStr)
+
+	sample16 := createColoredTestImage(16, 16, color.White)
+	mockProc.On("EncodeImage", mock.Anything, sample16, "image/png").Return([]byte("png"), nil).Once()
+	encBytes, encErr := framer.EncodeImage(context.Background(), sample16, "image/png")
+	assert.NoError(t, encErr)
+	assert.Equal(t, []byte("png"), encBytes)
+
+	// CheckCompatibility rescue when MuseumFraming is enabled even if fallback mode is Off
+	cfg.SetVirtualFramingMode(FramingOff)
+	mockProc.On("CheckCompatibility", 400, 400, 688, 288).Return(fmt.Errorf("aspect mismatch")).Once()
+	assert.ErrorIs(t, framer.CheckCompatibility(400, 400, 688, 288), ErrRequiresVirtualFraming)
+	cfg.SetVirtualFramingMode(FramingBalanced)
+
+	// Helper to render an image with provider context and capture VirtualFramed + VirtualMatted flags
+	renderWithProvider := func(src image.Image, prov string, opts provider.TuningOptions) (image.Image, bool, bool) {
+		var framed, matted bool
+		ctx := context.WithValue(context.Background(), provider.ProviderIDKey, prov)
+		ctx = context.WithValue(ctx, provider.VirtualFramedKey, &framed)
+		ctx = context.WithValue(ctx, provider.VirtualMattedKey, &matted)
+		out, err := framer.FitImage(ctx, src, 320, 200, opts)
+		assert.NoError(t, err)
+		assert.NotNil(t, out)
+		return out, framed, matted
+	}
+
+	// 1. Dutch Cabinet (low-key dark Rijksmuseum canvas, WallNeutral -> bright Slate White wall vignette branch)
+	darkCanvas := createColoredTestImage(220, 220, color.RGBA{22, 18, 16, 255}).(*image.RGBA)
+	for y := 70; y < 150; y++ {
+		for x := 70; x < 150; x++ {
+			darkCanvas.SetRGBA(x, y, color.RGBA{110, 75, 42, 255})
+		}
+	}
+	outDutch, framed, matted := renderWithProvider(darkCanvas, "Rijksmuseum", provider.TuningOptions{
+		FrameOverride: provider.FrameOverrideForceOn,
+		WallColor:     provider.WallColorOverrideNeutral,
+	})
+	assert.True(t, framed)
+	assert.False(t, matted)
+	assert.Equal(t, 320, outDutch.Bounds().Dx())
+
+	// 2. French Salon & Italian Cassetta (exercise both blue-dominant Prussian cassetta, warm sienna cassetta, and French 3-flute + Belgian linen)
+	blueCanvas := createColoredTestImage(220, 220, color.RGBA{95, 130, 185, 255}).(*image.RGBA)
+	warmCanvas := createColoredTestImage(220, 220, color.RGBA{185, 118, 72, 255}).(*image.RGBA)
+	// Deterministically render both FrenchSalon and ItalianCassetta directly via renderGalleryWall
+	outFrench, fMat, fArch, err := framer.renderGalleryWall(warmCanvas, 320, 200, "MetMuseum", provider.TuningOptions{
+		FrameOverride: provider.FrameOverrideForceOn,
+		WallColor:     provider.WallColorOverrideNeutral,
+	})
+	assert.NoError(t, err)
+	assert.False(t, fMat)
+	assert.Contains(t, []MuseumArchetype{ArchetypeFrenchSalon, ArchetypeItalianCassetta}, fArch)
+	assert.NotNil(t, outFrench)
+
+	// Explicitly exercise shadeArchetypeRailPixel & buildArchetypeInterior across all 5 archetypes and sub-variants
+	blueStats := analyzeArtworkStats(blueCanvas)
+	warmStats := analyzeArtworkStats(warmCanvas)
+	darkStats := analyzeArtworkStats(darkCanvas)
+	smallArt := imaging.Resize(warmCanvas, 120, 100, imaging.Linear)
+
+	for _, tc := range []struct {
+		arch MuseumArchetype
+		mat  ArchivalMatStock
+		fin  FloaterFinish
+		st   artworkVisualStats
+	}{
+		{ArchetypeDutchCabinet, MatStockCoolRag, FloaterPewterGraphite, darkStats},
+		{ArchetypeFrenchSalon, MatStockWarmVellum, FloaterWalnut, darkStats},
+		{ArchetypeFrenchSalon, MatStockWarmVellum, FloaterWalnut, warmStats},
+		{ArchetypeItalianCassetta, MatStockWarmVellum, FloaterWalnut, blueStats},
+		{ArchetypeItalianCassetta, MatStockWarmVellum, FloaterWalnut, warmStats},
+		{ArchetypeItalianCassetta, MatStockCoolRag, FloaterPewterGraphite, artworkVisualStats{lum: 0.45, warmFrac: 0.10, domR: 120, domG: 120, domB: 120}},
+		{ArchetypeModernFloater, MatStockCoolRag, FloaterWhiteOak, warmStats},
+		{ArchetypeModernFloater, MatStockCoolRag, FloaterWalnut, warmStats},
+		{ArchetypeModernFloater, MatStockCoolRag, FloaterPewterGraphite, blueStats},
+		{ArchetypeArchivalMat, MatStockAsianSilk, FloaterWalnut, warmStats},
+		{ArchetypeArchivalMat, MatStockWarmVellum, FloaterWalnut, warmStats},
+		{ArchetypeArchivalMat, MatStockCoolRag, FloaterPewterGraphite, artworkVisualStats{lum: 0.74, chromaAvg: 0.04}},
+	} {
+		inter := buildArchetypeInterior(smallArt, tc.arch, 24, 24, tc.mat, tc.st)
+		assert.NotNil(t, inter)
+		// Sample top, bottom, left, right rails and 45-degree corner miter
+		for _, pt := range [][2]int{{60, 2}, {60, 12}, {60, 22}, {60, 145}, {4, 70}, {164, 70}, {8, 8}} {
+			c := shadeArchetypeRailPixel(pt[0], pt[1], 168, 148, 24.0, -0.46, -0.69, 0.56, tc.arch, tc.mat, tc.fin, tc.st)
+			assert.Equal(t, uint8(255), c.A)
+		}
+	}
+
+	// 3. East Asian NationalPalaceMuseum triggers MuseumFraming mode automatically (FrameOverrideInherit) + Mulberry Silk Mount
+	npmScroll := createColoredTestImage(220, 180, color.RGBA{150, 138, 112, 255})
+	_, npmFramed, npmMatted := renderWithProvider(npmScroll, "NationalPalaceMuseum", provider.TuningOptions{})
+	assert.True(t, npmFramed)
+	assert.True(t, npmMatted)
+
+	// 4. Non-museum Pexels color image -> ModernFloater (unmatted)
+	pexelsColor := createColoredTestImage(220, 220, color.RGBA{180, 60, 50, 255})
+	_, pexFramed, pexMatted := renderWithProvider(pexelsColor, "Pexels", provider.TuningOptions{FrameOverride: provider.FrameOverrideForceOn})
+	assert.True(t, pexFramed)
+	assert.False(t, pexMatted)
+
+	// 5. Store FrameArchetypesV1 appearance flag triggers derivative healing on framed images while syncing unframed in-place
+	assert.True(t, isFrameAppearanceFlag("FrameArchetypesV1"))
+	assert.True(t, isProcessingMetadataFlag("VirtualMatted:3440x1440"))
+}

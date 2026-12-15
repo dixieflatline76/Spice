@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -203,16 +203,36 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 	batch := ids[start:end]
 
 	var images []provider.Image
+	var firstErr error
+	consecutiveErrs := 0
 
 	for _, id := range batch {
+		if ctx.Err() != nil {
+			if len(images) == 0 {
+				return nil, ctx.Err()
+			}
+			break
+		}
 		img, err := p.fetchArtworkDetails(ctx, id)
 		if err != nil {
 			log.Printf("AIC: Error fetching artwork %d: %v", id, err)
-			continue // Don't fail the whole batch
+			if firstErr == nil {
+				firstErr = err
+			}
+			consecutiveErrs++
+			if consecutiveErrs >= 3 {
+				break
+			}
+			continue
 		}
+		consecutiveErrs = 0
 		if img != nil {
 			images = append(images, *img)
 		}
+	}
+
+	if len(images) == 0 && firstErr != nil {
+		return nil, &provider.UpstreamBatchError{Count: consecutiveErrs, Err: firstErr}
 	}
 
 	return images, nil
@@ -318,9 +338,11 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.I
 		return nil, nil // No image available
 	}
 
-	// Use AIC's highest public IIIF allowlisted width tier (3000,). Requests using !4096,4096
-	// or widths > 3000 are rejected by www.artic.edu/iiif/2 with HTTP 403 ("Request blocked by IIIF allowlist policy.").
-	imgURL := getIIIFWidthURL(result.Data.ImageID, AICMasterIIIFWidth)
+	// Select AIC's highest allowlisted public IIIF tier:
+	// - High-res landscapes (nativeW > nativeH && nativeH >= 3000) use ",3000" (height=3000),
+	//   yielding 3800-5000+ px widths allowed by www.artic.edu/iiif/2 without triggering HTTP 403.
+	// - All other artworks use "3000," (width=3000, clamped by AIC to native/3000 box).
+	imgURL, effW, effH := buildAICMasterIIIF(result.Data.ImageID, result.Data.Thumbnail.Width, result.Data.Thumbnail.Height)
 
 	return &provider.Image{
 		ID:          fmt.Sprintf("%d", result.Data.ID),
@@ -332,6 +354,8 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.I
 		Year:        result.Data.DateDisplay,
 		Provider:    p.ID(),
 		FileType:    "image/jpeg",
+		Width:       effW,
+		Height:      effH,
 	}, nil
 }
 
@@ -393,15 +417,52 @@ func (p *Provider) searchArtworkIDs(ctx context.Context, query string) ([]int, e
 }
 
 const (
-	// AICMasterIIIFWidth is the highest public width permitted by Art Institute of Chicago's IIIF allowlist.
+	// AICMasterIIIFWidth is the highest public dimension (width "3000," or height ",3000")
+	// permitted by Art Institute of Chicago's IIIF allowlist.
 	AICMasterIIIFWidth = 3000
 	// AICThumbnailIIIFWidth is AIC's standard allowlisted web display thumbnail width.
 	AICThumbnailIIIFWidth = 843
+	// aicMaxIIIFArea guards against AIC's IIIF maxArea ceiling (~58 MP) on extreme panoramic scrolls.
+	aicMaxIIIFArea = 58_000_000
 )
 
 // getIIIFWidthURL constructs an allowlist-compliant width-scaled IIIF Image API URL ("{width},").
 func getIIIFWidthURL(imageID string, width int) string {
 	return fmt.Sprintf("https://www.artic.edu/iiif/2/%s/full/%d,/0/default.jpg", imageID, width)
+}
+
+// getIIIFHeightURL constructs an allowlist-compliant height-scaled IIIF Image API URL (",{height}").
+func getIIIFHeightURL(imageID string, height int) string {
+	return fmt.Sprintf("https://www.artic.edu/iiif/2/%s/full/,%d/0/default.jpg", imageID, height)
+}
+
+// buildAICMasterIIIF selects the highest allowlist-safe AIC IIIF URL and computes the expected
+// delivered pixel dimensions for pre-download Gate 0 compatibility checks.
+func buildAICMasterIIIF(imageID string, nativeW, nativeH int) (string, int, int) {
+	if nativeW <= 0 || nativeH <= 0 {
+		return getIIIFWidthURL(imageID, AICMasterIIIFWidth), 0, 0
+	}
+	if nativeW > nativeH && nativeH >= AICMasterIIIFWidth {
+		scaledW := int(math.Round(float64(nativeW) * float64(AICMasterIIIFWidth) / float64(nativeH)))
+		if scaledW > 0 && scaledW*AICMasterIIIFWidth <= aicMaxIIIFArea {
+			return getIIIFHeightURL(imageID, AICMasterIIIFWidth), scaledW, AICMasterIIIFWidth
+		}
+	}
+	if nativeW <= AICMasterIIIFWidth && nativeH <= AICMasterIIIFWidth {
+		return getIIIFWidthURL(imageID, AICMasterIIIFWidth), nativeW, nativeH
+	}
+	if nativeW >= nativeH {
+		scaledH := int(math.Round(float64(nativeH) * float64(AICMasterIIIFWidth) / float64(nativeW)))
+		if scaledH < 1 {
+			scaledH = 1
+		}
+		return getIIIFWidthURL(imageID, AICMasterIIIFWidth), AICMasterIIIFWidth, scaledH
+	}
+	scaledW := int(math.Round(float64(nativeW) * float64(AICMasterIIIFWidth) / float64(nativeH)))
+	if scaledW < 1 {
+		scaledW = 1
+	}
+	return getIIIFWidthURL(imageID, AICMasterIIIFWidth), scaledW, AICMasterIIIFWidth
 }
 
 // FetchThumbnails implements provider.ThumbnailProvider.

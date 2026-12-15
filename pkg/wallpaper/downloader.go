@@ -572,6 +572,7 @@ func (wp *Plugin) downloadMasterFile(ctx context.Context, client *http.Client, r
 	closeErr := file.Close()
 	if copyErr != nil {
 		_ = os.Remove(tmpPath)
+		wp.recordProviderError(imgProvider, ctx, copyErr)
 		return "", copyErr
 	}
 	if closeErr != nil {
@@ -844,9 +845,10 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 		}
 
 		// Generate
-		var framed bool
+		var framed, matted bool
 		fitCtx := context.WithValue(ctx, provider.VirtualFramedKey, &framed)
-		fitCtx = context.WithValue(fitCtx, provider.ProviderIDKey, img.Provider)
+		fitCtx = context.WithValue(fitCtx, provider.VirtualMattedKey, &matted)
+		fitCtx = context.WithValue(fitCtx, provider.ProviderIDKey, effectiveFramingProviderID(img.Provider, img.ID))
 		processedImg, err := wp.imgProcessor.FitImage(fitCtx, srcImg, res.Width, res.Height, img.GetTuning(resDir))
 
 		if err == nil {
@@ -855,8 +857,14 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 					img.ProcessingFlags = make(map[string]bool)
 				}
 				img.ProcessingFlags["VirtualFramed:"+resDir] = true
+				if matted {
+					img.ProcessingFlags["VirtualMatted:"+resDir] = true
+				} else {
+					delete(img.ProcessingFlags, "VirtualMatted:"+resDir)
+				}
 			} else if img.ProcessingFlags != nil {
 				delete(img.ProcessingFlags, "VirtualFramed:"+resDir)
+				delete(img.ProcessingFlags, "VirtualMatted:"+resDir)
 			}
 		}
 		if err != nil {

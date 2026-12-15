@@ -307,6 +307,7 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 	}
 
 	log.Debugf("[Fetch] Provider %s returned %d images. Submitting to pipeline.", q.Provider, len(images))
+	wp.recordProviderSuccess(p)
 
 	// Track source
 	sourcesMutex.Lock()
