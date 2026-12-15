@@ -28,14 +28,14 @@ const homebrewCaskTmpl = `cask "spice" do
   version "{{.Version}}"
   sha256 "{{.DMGHash}}"
 
-  url "https://github.com/dixieflatline76/Spice/releases/download/v#{version}/Spice-#{version}-macos-#{arch}.dmg"
-  name "Spice"
+  url "https://github.com/dixieflatline76/Spice/releases/download/v#{version}/Spice-Lite-#{version}-macos-#{arch}.dmg"
+  name "Spice Lite"
   desc "Highly-concurrent, plugin-driven desktop environment engine"
   homepage "https://spicebox.dev"
 
   auto_updates true
 
-  app "Spice.app"
+  app "Spice Lite.app"
   app "Spice Wallpaper Manager Extension.app"
 
   zap trash: [
@@ -56,7 +56,7 @@ type releaseArtifact struct {
 // Windows Full Edition ships exclusively via the Microsoft Store (9NPBQ3C91WPF).
 func expectedReleaseArtifacts(version string) []releaseArtifact {
 	paths := []string{
-		fmt.Sprintf("dist/Spice-%s-macos-arm64.dmg", version),
+		fmt.Sprintf("dist/Spice-Lite-%s-macos-arm64.dmg", version),
 		fmt.Sprintf("dist/Spice-Extension-%s-chrome.zip", version),
 		fmt.Sprintf("dist/Spice-Extension-%s-firefox.zip", version),
 	}
@@ -135,7 +135,7 @@ func main() {
 	}
 	log.Println("Successfully generated checksums.txt")
 
-	dmgHash := hashes[fmt.Sprintf("Spice-%s-macos-arm64.dmg", version)]
+	dmgHash := hashes[fmt.Sprintf("Spice-Lite-%s-macos-arm64.dmg", version)]
 
 	// 2. GitHub Release Management
 	release, resp, err := client.Repositories.GetReleaseByTag(ctx, repoOwner, repoName, tag)

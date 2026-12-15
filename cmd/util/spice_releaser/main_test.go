@@ -21,7 +21,7 @@ func TestExpectedReleaseArtifacts_V3ExcludesWindowsExeAndInstaller(t *testing.T)
 		assert.False(t, strings.HasSuffix(a.BaseName, ".msix"), "Public GitHub Release must not ship Windows .msix: %s", a.BaseName)
 	}
 	assert.Equal(t, []string{
-		"Spice-3.0.0-macos-arm64.dmg",
+		"Spice-Lite-3.0.0-macos-arm64.dmg",
 		"Spice-Extension-3.0.0-chrome.zip",
 		"Spice-Extension-3.0.0-firefox.zip",
 	}, names)
@@ -29,7 +29,7 @@ func TestExpectedReleaseArtifacts_V3ExcludesWindowsExeAndInstaller(t *testing.T)
 
 func TestHashAndWriteChecksums_AndHomebrewCaskRender(t *testing.T) {
 	tmp := t.TempDir()
-	dmg := filepath.Join(tmp, "Spice-3.0.0-macos-arm64.dmg")
+	dmg := filepath.Join(tmp, "Spice-Lite-3.0.0-macos-arm64.dmg")
 	chrome := filepath.Join(tmp, "Spice-Extension-3.0.0-chrome.zip")
 	require.NoError(t, os.WriteFile(dmg, []byte("dmg-bytes"), 0o600))
 	require.NoError(t, os.WriteFile(chrome, []byte("chrome-bytes"), 0o600))
@@ -45,7 +45,7 @@ func TestHashAndWriteChecksums_AndHomebrewCaskRender(t *testing.T) {
 
 	raw, err := os.ReadFile(checksumPath)
 	require.NoError(t, err)
-	assert.Contains(t, string(raw), "Spice-3.0.0-macos-arm64.dmg")
+	assert.Contains(t, string(raw), "Spice-Lite-3.0.0-macos-arm64.dmg")
 	assert.Contains(t, string(raw), "Spice-Extension-3.0.0-chrome.zip")
 
 	// Missing artifact and unwritable destination return errors
@@ -60,12 +60,14 @@ func TestHashAndWriteChecksums_AndHomebrewCaskRender(t *testing.T) {
 	_, err = renderTemplate("{{.Missing}}", struct{}{})
 	assert.Error(t, err)
 
-	// Homebrew Cask template renders cleanly
+	// Homebrew Cask template renders cleanly with Spice Lite.app & Spice-Lite DMG URL
 	cask, err := renderTemplate(homebrewCaskTmpl, struct {
 		Version string
 		DMGHash string
-	}{"3.0.0", hashes["Spice-3.0.0-macos-arm64.dmg"]})
+	}{"3.0.0", hashes["Spice-Lite-3.0.0-macos-arm64.dmg"]})
 	require.NoError(t, err)
 	assert.Contains(t, cask, `version "3.0.0"`)
-	assert.Contains(t, cask, hashes["Spice-3.0.0-macos-arm64.dmg"])
+	assert.Contains(t, cask, `Spice-Lite-#{version}-macos-#{arch}.dmg`)
+	assert.Contains(t, cask, `app "Spice Lite.app"`)
+	assert.Contains(t, cask, hashes["Spice-Lite-3.0.0-macos-arm64.dmg"])
 }

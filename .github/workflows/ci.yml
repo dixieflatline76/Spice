@@ -265,8 +265,8 @@ jobs:
           $tagName = '${{ github.event.release.tag_name }}'
           $version = $tagName -replace '^v'
 
-          $rawDmg = "Spice-${tagName}-arm64.dmg"
-          $newDmg = "Spice-${version}-macos-arm64.dmg"
+          $rawDmg = "Spice-Lite-${tagName}-arm64.dmg"
+          $newDmg = "Spice-Lite-${version}-macos-arm64.dmg"
 
           $rawChrome = "spice-extension-chrome.zip"
           $newChrome = "Spice-Extension-${version}-chrome.zip"
@@ -309,7 +309,7 @@ jobs:
           $tagName = '${{ github.event.release.tag_name }}'
           New-Item -ItemType Directory -Force -Path dist
 
-          gh release download $tagName --pattern "Spice-*-macos-arm64.dmg" --dir dist
+          gh release download $tagName --pattern "Spice-Lite-*-macos-arm64.dmg" --dir dist
           gh release download $tagName --pattern "Spice-Extension-*-chrome.zip" --dir dist
           gh release download $tagName --pattern "Spice-Extension-*-firefox.zip" --dir dist
         env:
