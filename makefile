@@ -277,7 +277,7 @@ build-msix:
 	
 	@echo "Building MSIX binary with msstore tag..."
 	set GOOS=windows&& set GOARCH=amd64&& go build -tags "release msstore" -o bin/Spice-msstore.exe -ldflags "-H=windowsgui $(LDFLAGS_COMMON)" ./cmd/spice
-	pwsh -NoProfile -Command "$$b = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-msstore.exe')); if ($$b.Contains('apps.googleusercontent.com') -and $$b.Contains('GOCSPX-')) { Write-Host '[OAuth] Verified Google Photos OAuth credentials injected into bin/Spice-msstore.exe' } else { Write-Warning '[OAuth] Google Photos OAuth credentials NOT found in bin/Spice-msstore.exe (set GOOGLE_PHOTOS_CLIENT_ID/SECRET in ~/.spice-secrets/store.env or .spice_secrets)' }"
+	pwsh -NoProfile -Command "if ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-msstore.exe')).Contains('apps.googleusercontent.com') -and [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-msstore.exe')).Contains('GOCSPX-')) { Write-Host '[OAuth] Verified Google Photos OAuth credentials injected into bin/Spice-msstore.exe' } else { Write-Warning '[OAuth] Google Photos OAuth credentials NOT found in bin/Spice-msstore.exe (set GOOGLE_PHOTOS_CLIENT_ID/SECRET in ~/.spice-secrets/store.env or .spice_secrets)' }"
 
 	@echo "Copying application and assets..."
 	pwsh -Command "Copy-Item bin/Spice-msstore.exe dist/msix-staging/Spice.exe"
@@ -322,11 +322,11 @@ build-win-console-amd64-dev:
 
 build-win-lite-dev:
 	set GOOS=windows&& set GOARCH=amd64&& go build -tags lite -o bin/Spice-lite.exe -ldflags "-H=windowsgui -X main.version=$(VERSION)" ./cmd/spice
-	pwsh -NoProfile -Command "$$b = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-lite.exe')); if ($$b.Contains('GOCSPX')) { Write-Error 'ERROR: Google OAuth secret leaked into bin/Spice-lite.exe!'; exit 1 }; Write-Host '[Lite] Built bin/Spice-lite.exe (verified zero Google OAuth secrets)'"
+	pwsh -NoProfile -Command "if ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-lite.exe')).Contains('GOCSPX')) { Write-Error 'ERROR: Google OAuth secret leaked into bin/Spice-lite.exe!'; exit 1 }; Write-Host '[Lite] Built bin/Spice-lite.exe (verified zero Google OAuth secrets)'"
 
 build-win-console-lite-dev:
 	set GOOS=windows&& set GOARCH=amd64&& go build -tags lite -o bin/Spice-console-lite.exe -ldflags "-X main.version=$(VERSION)" ./cmd/spice
-	pwsh -NoProfile -Command "$$b = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-console-lite.exe')); if ($$b.Contains('GOCSPX')) { Write-Error 'ERROR: Google OAuth secret leaked into bin/Spice-console-lite.exe!'; exit 1 }; Write-Host '[Lite] Built bin/Spice-console-lite.exe (verified zero Google OAuth secrets)'"
+	pwsh -NoProfile -Command "if ([System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes('bin/Spice-console-lite.exe')).Contains('GOCSPX')) { Write-Error 'ERROR: Google OAuth secret leaked into bin/Spice-console-lite.exe!'; exit 1 }; Write-Host '[Lite] Built bin/Spice-console-lite.exe (verified zero Google OAuth secrets)'"
 
 run-win-lite-sandbox: build-win-console-lite-dev
 	@echo "Launching Spice Lite in an isolated fresh-install sandbox (%TEMP%/spice-lite-qa)..."
