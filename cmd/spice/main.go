@@ -82,14 +82,18 @@ func main() {
 	wallpaper.LoadPlugin(pm) // Initialize the wallpaper plugin
 	breadcrumb("wallpaper plugin loaded")
 
-	// --- BROWSER INTEGRATION START ---
+	// --- BROWSER & MCP INTEGRATION START ---
 	// Start the Local API Server
 	apiServer := api.NewServer()
+	wp := wallpaper.GetInstance()
+	if wp.IsMCPAllowed() {
+		apiServer.EnableMCP(wp)
+	}
 
 	// Register Add Handler
 	apiServer.SetAddCollectionHandler(func(url string) error {
 		// Use the singleton instance to open UI
-		return wallpaper.GetInstance().OpenAddCollectionUI(url)
+		return wp.OpenAddCollectionUI(url)
 	})
 
 	go func() {
@@ -123,12 +127,11 @@ func main() {
 	}()
 
 	// Wire up Chrome OS Bridge if active
-	wp := wallpaper.GetInstance()
 	if bridge, ok := wp.GetOS().(*wallpaper.ChromeOS); ok {
 		log.Printf("Chrome OS Bridge Activated. Wiring WebSocket Broadcaster...")
 		bridge.RegisterBridge(apiServer.BroadcastWallpaper)
 	}
-	// --- BROWSER INTEGRATION END ---
+	// --- BROWSER & MCP INTEGRATION END ---
 
 	// Start the listener in a separate goroutine
 	go func() {
