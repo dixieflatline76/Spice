@@ -295,7 +295,6 @@ Art has no borders. Spice integrates with the world’s leading cultural institu
 - **Cleveland Museum of Art** (Cleveland, OH, USA)
 - **Rijksmuseum** (Amsterdam, Netherlands)
 - **Statens Museum for Kunst** (Copenhagen, Denmark)
-- **National Palace Museum** (Taipei, Taiwan)
 - **J. Paul Getty Museum** (Los Angeles, CA, USA)
 
 **The "Director's Cut" Collections:**
@@ -398,7 +397,7 @@ The Spice Browser Extension is the ultimate companion for discovery. It bridges 
 Spice is available for all major desktop browsers:
 - **Chrome / Edge / Brave**: Install from the [Chrome Web Store](https://chromewebstore.google.com).
 - **Firefox**: Install from [Firefox AMO](https://addons.mozilla.org).
-- **Safari**: Included with the Spice macOS app. Activate it in **Safari → Settings → Extensions**.
+- **Safari (macOS)**: Included inside `Spice-Lite-<version>-macos-arm64.dmg` on GitHub Releases as **`Spice Wallpaper Manager Extension.app`** (works with both **Spice Full Edition** from the Mac App Store and **Spice Lite**). Drag **`Spice Wallpaper Manager Extension.app`** into `/Applications`, open it once, and activate it in **Safari → Settings → Extensions**.
 
 ### Supported Sites
 The extension is pre-tuned for high-resolution discovery on:
@@ -414,7 +413,7 @@ The extension is pre-tuned for high-resolution discovery on:
 
 *(Spice Full Edition)*
 
-Spice includes a built-in **Model Context Protocol (MCP)** server over Streamable HTTP on your local loopback interface (`http://127.0.0.1:49452/mcp`), letting AI desktop assistants and coding agents (Claude Desktop, Claude Code, Cursor, Antigravity, VS Code) inspect and control your wallpapers directly.
+Spice includes a built-in **Model Context Protocol (MCP)** server over Streamable HTTP on your local loopback interface (`http://127.0.0.1:49452/mcp`), letting MCP-compatible desktop clients (Claude Desktop, Claude Code, Cursor, Antigravity, VS Code) inspect and control your wallpapers directly.
 
 ### Client Configuration
 
