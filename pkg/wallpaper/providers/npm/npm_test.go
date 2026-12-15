@@ -2,12 +2,21 @@ package npm
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"sync/atomic"
 	"testing"
+
+	"github.com/dixieflatline76/Spice/v3/pkg/curation"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 )
+
+func init() {
+	// Register npm.json for isolated package unit tests while the provider is marked .disabled in cmd/spice.
+	curation.ProviderIDToFilename[ProviderName] = "npm.json"
+}
 
 func TestNPMProvider_fetchImageByCID(t *testing.T) {
 	if os.Getenv("SPICE_LIVE_TESTS") == "" {
@@ -162,6 +171,9 @@ func (f npmRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { r
 func TestNPMProvider_FetchImages_AbortsEarlyAndReturnsErrorOnConsecutive403(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("User-Agent") == "SpiceWallpaper/2.0" {
+			t.Errorf("unexpected legacy User-Agent SpiceWallpaper/2.0 sent to NPM")
+		}
 		hits.Add(1)
 		w.WriteHeader(http.StatusForbidden)
 	}))
@@ -185,5 +197,86 @@ func TestNPMProvider_FetchImages_AbortsEarlyAndReturnsErrorOnConsecutive403(t *t
 	}
 	if got := hits.Load(); got != 3 {
 		t.Fatalf("expected early abort after 3 consecutive 403s, got %d requests", got)
+	}
+	var batchErr *provider.UpstreamBatchError
+	if !errors.As(err, &batchErr) || batchErr.Count != 3 {
+		t.Fatalf("expected UpstreamBatchError{Count: 3}, got %T (%v)", err, err)
+	}
+}
+
+func TestNPMProvider_FetchImages_SuccessCacheAndEdgeCases(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Query().Get("cid") == "999991" {
+			_, _ = w.Write([]byte(`{invalid`))
+			return
+		}
+		if r.URL.Query().Get("cid") == "999992" {
+			_, _ = w.Write([]byte(`{"sequences":[]}`))
+			return
+		}
+		if r.URL.Query().Get("cid") == "999993" {
+			_, _ = w.Write([]byte(`{"sequences":[{"canvases":[{"width":"1000","height":"1000","images":[{"resource":{"service":{"@id":""}}}]}]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{
+			"metadata": [
+				{"label": "Chinese Title", "value": "谿山行旅"},
+				{"label": "English Title", "value": "Travelers Among Mountains and Streams"},
+				{"label": "Author", "value": "Fan Kuan"},
+				{"label": "Dynasty", "value": "Northern Song"}
+			],
+			"sequences": [{
+				"canvases": [{
+					"width": "2000",
+					"height": "3000",
+					"images": [{
+						"resource": {
+							"service": {"@id": "https://iiifod.npm.gov.tw/iiif/2/TEST"}
+						}
+					}]
+				}]
+			}]
+		}`))
+	}))
+	defer srv.Close()
+
+	p := NewProvider(nil, srv.Client())
+	p.apiEndpointFmt = srv.URL + "/Integrate/GetJson?cid=%d&dept=U"
+
+	imgs, err := p.FetchImages(context.Background(), "npm_masterpieces", 1)
+	if err != nil || len(imgs) == 0 {
+		t.Fatalf("expected curated NPM images, got len=%d err=%v", len(imgs), err)
+	}
+	if imgs[0].Title != "Travelers Among Mountains and Streams" || imgs[0].Artist != "Fan Kuan" || imgs[0].Year != "Northern Song" {
+		t.Fatalf("unexpected metadata: %+v", imgs[0])
+	}
+
+	// Second call for page 1 hits poolCache without extra network requests
+	before := hits.Load()
+	imgsCached, err := p.FetchImages(context.Background(), "npm_masterpieces", 1)
+	if err != nil || len(imgsCached) != len(imgs) || hits.Load() != before {
+		t.Fatalf("expected poolCache hit, hits %d -> %d", before, hits.Load())
+	}
+
+	// Out-of-range page & unknown query fallback
+	emptyPage, err := p.FetchImages(context.Background(), "unknown_npm_key", 9999)
+	if err != nil || emptyPage != nil {
+		t.Fatalf("expected nil, nil for out-of-range page, got %v, %v", emptyPage, err)
+	}
+
+	// Canceled context
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	pFresh := NewProvider(nil, srv.Client())
+	pFresh.apiEndpointFmt = p.apiEndpointFmt
+	if _, err := pFresh.FetchImages(canceledCtx, "npm_masterpieces", 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	for _, badCID := range []int{999991, 999992, 999993} {
+		if _, err := pFresh.fetchImageByCID(context.Background(), badCID); err == nil {
+			t.Fatalf("expected error for malformed CID %d", badCID)
+		}
 	}
 }

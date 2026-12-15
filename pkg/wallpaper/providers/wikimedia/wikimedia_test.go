@@ -302,3 +302,61 @@ func TestWikimediaPaginationState(t *testing.T) {
 	// 3. Assert call count to ensure exactly 2 distinct HTTP hits occurred
 	assert.Equal(t, 2, callCount)
 }
+
+func TestWikimediaFetchImages_SkipsUnsupportedExtensionsWithUTMQueryParams(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		response := `{
+			"query": {
+				"pages": {
+					"10": {
+						"pageid": 10,
+						"title": "File:Icon.svg",
+						"imageinfo": [{
+							"url": "https://upload.wikimedia.org/wikipedia/commons/a/ae/Icon.svg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+							"width": 2000,
+							"height": 1200,
+							"extmetadata": {}
+						}]
+					},
+					"11": {
+						"pageid": 11,
+						"title": "File:Archive.tif",
+						"imageinfo": [{
+							"url": "https://upload.wikimedia.org/wikipedia/commons/b/bf/Archive.TIF?utm_source=commons.wikimedia.org#frag",
+							"width": 4000,
+							"height": 3000,
+							"extmetadata": {}
+						}]
+					},
+					"12": {
+						"pageid": 12,
+						"title": "File:Nebula.jpg",
+						"imageinfo": [{
+							"url": "https://upload.wikimedia.org/wikipedia/commons/c/cd/Nebula.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+							"width": 3840,
+							"height": 2160,
+							"extmetadata": {
+								"Artist": {"value": "ESO"},
+								"LicenseShortName": {"value": "CC BY 4.0"}
+							}
+						}]
+					}
+				}
+			}
+		}`
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(response))
+	}))
+	defer ts.Close()
+
+	wp := NewProvider(&wallpaper.Config{}, ts.Client())
+	wp.baseURL = ts.URL
+
+	imgs, err := wp.FetchImages(context.Background(), "page:Commons:Featured_pictures/Astronomy", 1)
+	assert.NoError(t, err)
+	assert.Len(t, imgs, 1, "SVG and TIF attachments with ?utm_source=... query parameters must be filtered out")
+	assert.Equal(t, "12", imgs[0].ID)
+
+	assert.True(t, isUnsupportedWikimediaExtension("https://upload.wikimedia.org/File.SVG#section"))
+	assert.False(t, isUnsupportedWikimediaExtension("https://upload.wikimedia.org/File.png#section"))
+}

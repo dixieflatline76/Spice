@@ -3,15 +3,19 @@ package artic
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParseURL(t *testing.T) {
@@ -61,6 +65,53 @@ func TestGetIIIFURL_UsesAllowlistedWidthSyntax(t *testing.T) {
 	got := getIIIFWidthURL(imageID, AICMasterIIIFWidth)
 	expected := "https://www.artic.edu/iiif/2/e9667990-97ee-173f-29f9-55d9aff5d918/full/3000,/0/default.jpg"
 	assert.Equal(t, expected, got)
+
+	// High-res landscape (nativeH >= 3000) upgrades to ",3000" for 4K/ultrawide resolution (> 3000px wide)
+	uLand, wLand, hLand := buildAICMasterIIIF(imageID, 9310, 6237)
+	assert.Equal(t, "https://www.artic.edu/iiif/2/e9667990-97ee-173f-29f9-55d9aff5d918/full/,3000/0/default.jpg", uLand)
+	assert.Equal(t, 4478, wLand)
+	assert.Equal(t, 3000, hLand)
+	assert.Equal(t, "https://www.artic.edu/iiif/2/e9667990-97ee-173f-29f9-55d9aff5d918/full/843,/0/default.jpg", scaleIIIFThumbnail(uLand, AICThumbnailIIIFWidth))
+
+	// Extreme panoramic scroll exceeding maxArea falls back safely to "3000,"
+	uScroll, wScroll, hScroll := buildAICMasterIIIF(imageID, 80000, 3000)
+	assert.Equal(t, expected, uScroll)
+	assert.Equal(t, 3000, wScroll)
+	assert.Equal(t, 113, hScroll)
+
+	// Landscape with nativeH < 3000 (where ",3000" would 403) stays on "3000,"
+	uWideLowH, wWideLowH, hWideLowH := buildAICMasterIIIF(imageID, 4000, 2000)
+	assert.Equal(t, expected, uWideLowH)
+	assert.Equal(t, 3000, wWideLowH)
+	assert.Equal(t, 1500, hWideLowH)
+
+	// Portrait > 3000 stays on "3000," (AIC clamps max height to 3000)
+	uPort, wPort, hPort := buildAICMasterIIIF(imageID, 19848, 24629)
+	assert.Equal(t, expected, uPort)
+	assert.Equal(t, 2418, wPort)
+	assert.Equal(t, 3000, hPort)
+
+	// Thin vertical ribbon exercises scaledW < 1 clamp
+	_, wThinV, hThinV := buildAICMasterIIIF(imageID, 1, 10000000)
+	assert.Equal(t, 1, wThinV)
+	assert.Equal(t, 3000, hThinV)
+
+	// Thin horizontal ribbon exercises scaledH < 1 clamp
+	_, wThinH, hThinH := buildAICMasterIIIF(imageID, 10000000, 1)
+	assert.Equal(t, 3000, wThinH)
+	assert.Equal(t, 1, hThinH)
+
+	// Smaller artwork <= 3000 on both axes preserves exact native dimensions
+	uSmall, wSmall, hSmall := buildAICMasterIIIF(imageID, 1817, 2250)
+	assert.Equal(t, expected, uSmall)
+	assert.Equal(t, 1817, wSmall)
+	assert.Equal(t, 2250, hSmall)
+
+	// Unknown dimensions (0x0) falls back to "3000," with 0x0
+	uZero, wZero, hZero := buildAICMasterIIIF(imageID, 0, 0)
+	assert.Equal(t, expected, uZero)
+	assert.Equal(t, 0, wZero)
+	assert.Equal(t, 0, hZero)
 }
 
 type mockRoundTripper struct{}
@@ -130,4 +181,45 @@ func TestFetchThumbnails_TDD(t *testing.T) {
 	assert.Equal(t, "456", thumbnails[1].ID)
 	assert.Equal(t, "https://www.artic.edu/iiif/2/img-456/full/843,/0/default.jpg", thumbnails[1].URL)
 	assert.Equal(t, "https://www.artic.edu/artworks/456", thumbnails[1].ViewURL)
+}
+
+type failingAICRoundTripper struct {
+	hits atomic.Int32
+}
+
+func (f *failingAICRoundTripper) RoundTrip(_ *http.Request) (*http.Response, error) {
+	f.hits.Add(1)
+	return &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Status:     "503 Service Unavailable",
+		Body:       io.NopCloser(bytes.NewBufferString("unavailable")),
+	}, nil
+}
+
+func TestFetchImages_ConsecutiveErrorsAbortAndReturnBatchError(t *testing.T) {
+	rt := &failingAICRoundTripper{}
+	p := &Provider{
+		httpClient: &http.Client{Transport: rt},
+		idCache:    make(map[string][]int),
+	}
+
+	imgs, err := p.FetchImages(context.Background(), "artic_impressionism", 1)
+	assert.Nil(t, imgs)
+	require.Error(t, err)
+	assert.Equal(t, int32(3), rt.hits.Load())
+
+	var batchErr *provider.UpstreamBatchError
+	require.True(t, errors.As(err, &batchErr))
+	assert.Equal(t, 3, batchErr.Count)
+
+	// Out-of-range page returns nil, nil
+	imgs, err = p.FetchImages(context.Background(), "artic_impressionism", 9999)
+	assert.NoError(t, err)
+	assert.Nil(t, imgs)
+
+	// Canceled context before fetch returns ctx.Err()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = p.FetchImages(canceledCtx, "artic_impressionism", 1)
+	assert.ErrorIs(t, err, context.Canceled)
 }

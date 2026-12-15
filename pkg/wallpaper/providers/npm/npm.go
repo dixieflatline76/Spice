@@ -25,8 +25,9 @@ const WebBaseURL = "https://theme.npm.edu.tw/opendata/"
 
 // Provider implements the National Palace Museum wallpaper provider.
 type Provider struct {
-	cfg    *wallpaper.Config
-	client *http.Client
+	cfg            *wallpaper.Config
+	client         *http.Client
+	apiEndpointFmt string
 
 	// Cache for resolved image details
 	poolCache   map[int]*provider.Image
@@ -152,10 +153,17 @@ func (p *Provider) fetchCurated(ctx context.Context, entry *curation.CollectionE
 	}
 
 	if len(images) == 0 && firstErr != nil {
-		return nil, firstErr
+		return nil, &provider.UpstreamBatchError{Count: consecutiveErrs, Err: firstErr}
 	}
 
 	return images, nil
+}
+
+func (p *Provider) endpointFormat() string {
+	if p.apiEndpointFmt != "" {
+		return p.apiEndpointFmt
+	}
+	return "https://digitalarchive.npm.gov.tw/Integrate/GetJson?cid=%d&dept=U"
 }
 
 func (p *Provider) fetchImageByCID(ctx context.Context, cid int) (*provider.Image, error) {
@@ -166,13 +174,12 @@ func (p *Provider) fetchImageByCID(ctx context.Context, cid int) (*provider.Imag
 		return cached, nil
 	}
 
-	manifestURL := fmt.Sprintf("https://digitalarchive.npm.gov.tw/Integrate/GetJson?cid=%d&dept=U", cid)
+	manifestURL := fmt.Sprintf(p.endpointFormat(), cid)
 
 	req, err := http.NewRequestWithContext(ctx, "GET", manifestURL, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "SpiceWallpaper/2.0")
 
 	resp, err := p.client.Do(req)
 	if err != nil {

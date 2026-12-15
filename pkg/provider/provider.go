@@ -119,6 +119,7 @@ type TuningOptions struct {
 type ContextKey string
 
 const VirtualFramedKey ContextKey = "virtual_framed_result"
+const VirtualMattedKey ContextKey = "virtual_matted_result"
 const ProviderIDKey ContextKey = "provider_id"
 
 // Image represents a generic wallpaper image.
@@ -386,4 +387,26 @@ type ThrottledProvider interface {
 type PacedProvider interface {
 	GetAPIPacing() time.Duration
 	GetProcessPacing() time.Duration
+}
+
+// UpstreamBatchError wraps the first upstream error when a multi-item catalog fetch
+// aborts after N consecutive upstream failures, allowing the Engine's ProviderCooldownTracker
+// to credit the exact consecutive failure streak already observed by the provider.
+type UpstreamBatchError struct {
+	Count int
+	Err   error
+}
+
+func (e *UpstreamBatchError) Error() string {
+	if e == nil || e.Err == nil {
+		return ""
+	}
+	return e.Err.Error()
+}
+
+func (e *UpstreamBatchError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }

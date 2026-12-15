@@ -1756,6 +1756,7 @@ func (c *Config) BuildProcessingFlags() map[string]bool {
 		"FaceBoost":                              c.GetFaceBoostEnabled(),
 		"FrameFallback":                          framingMode != FramingOff,
 		"FrameMiter3D":                           framingMode != FramingOff,
+		"FrameArchetypesV1":                      framingMode != FramingOff,
 		"FrameBalanced":                          framingMode == FramingBalanced,
 		"FrameAggressive":                        framingMode == FramingAggressive,
 		"WallNeutral":                            wallColor == WallNeutral,

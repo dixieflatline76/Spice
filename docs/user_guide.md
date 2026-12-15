@@ -96,7 +96,7 @@ Hold a **number key (1–9)** alongside the modifier to target a specific displa
 | **Pause / Play** | `Alt` + `N` + `P` | `Command` + `N` + `P` |
 | **Shuffle** | `Alt` + `N` + `R` | `Command` + `N` + `R` |
 | **Info** | `Alt` + `N` + `I` | `Command` + `N` + `I` |
-| **Toggle Virtual Frame** *(Full Edition)* | `Alt` + `N` + `F` | `Command` + `N` + `F` |
+| **Toggle Virtual Frame** | `Alt` + `N` + `F` | `Command` + `N` + `F` |
 | **Tune Up** | `Alt` + `N` + `W` | `Command` + `N` + `W` |
 | **Tune Down** | `Alt` + `N` + `S` | `Command` + `N` + `S` |
 | **Tune Left** | `Alt` + `N` + `A` | `Command` + `N` + `A` |

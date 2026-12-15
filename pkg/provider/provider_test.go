@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -131,4 +132,22 @@ func TestMergeExistingMetadata_EmptyExisting(t *testing.T) {
 	assert.Equal(t, 100, img.Width, "Width should not be cleared by zero-value existing")
 	assert.Equal(t, 200, img.Height, "Height should not be cleared by zero-value existing")
 	assert.Nil(t, img.Tuning, "CropAnchors should remain nil")
+}
+
+func TestUpstreamBatchError(t *testing.T) {
+	var nilBatch *UpstreamBatchError
+	assert.Equal(t, "", nilBatch.Error())
+	assert.Nil(t, nilBatch.Unwrap())
+
+	emptyBatch := &UpstreamBatchError{Count: 3}
+	assert.Equal(t, "", emptyBatch.Error())
+	assert.Nil(t, emptyBatch.Unwrap())
+
+	inner := errors.New("bad status from IIIF manifest: 403 Forbidden")
+	batch := &UpstreamBatchError{Count: 3, Err: inner}
+	assert.Equal(t, inner.Error(), batch.Error())
+	assert.True(t, errors.Is(batch, inner))
+	var extracted *UpstreamBatchError
+	assert.True(t, errors.As(batch, &extracted))
+	assert.Equal(t, 3, extracted.Count)
 }

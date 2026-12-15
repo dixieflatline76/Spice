@@ -150,6 +150,17 @@ func TestSMK_FetchImages_PageBatchAndConsecutiveFailurePropagation(t *testing.T)
 	page1, err := okProv.FetchImages(context.Background(), CollectionHighlights, 1)
 	require.NoError(t, err)
 	assert.Len(t, page1, 15, "SMK page size should be capped at 15 items per page")
+
+	// Out-of-range page returns nil, nil
+	pageOut, err := okProv.FetchImages(context.Background(), CollectionHighlights, 9999)
+	require.NoError(t, err)
+	assert.Nil(t, pageOut)
+
+	// Canceled context returns ctx.Err()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = okProv.FetchImages(canceledCtx, CollectionHighlights, 1)
+	assert.ErrorIs(t, err, context.Canceled)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

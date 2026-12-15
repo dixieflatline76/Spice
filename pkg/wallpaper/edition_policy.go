@@ -53,7 +53,7 @@ func (p EditionPolicy) IsDisplayPinningAllowed() bool {
 
 // IsFrameToggleShortcutAllowed reports whether the per-display virtual frame shortcut is available.
 func (p EditionPolicy) IsFrameToggleShortcutAllowed() bool {
-	return !p.Lite
+	return true
 }
 
 // IsFocusModeAllowed reports whether Focus Mode (instant distraction-free screen swap) is available.

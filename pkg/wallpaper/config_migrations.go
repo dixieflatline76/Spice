@@ -267,6 +267,11 @@ func MigrateAndPruneCuratedQueriesStep(cfg *Config) (bool, error) {
 
 	for _, q := range cfg.Queries {
 		if _, isCuratedMuseum := curation.ProviderIDToFilename[q.Provider]; !isCuratedMuseum {
+			if canonicalMuseumProviders[q.Provider] && q.Active {
+				log.Printf("Migration: Deactivating disabled museum query for %s: %s", q.Provider, q.URL)
+				q.Active = false
+				changed = true
+			}
 			filtered = append(filtered, q)
 			continue
 		}

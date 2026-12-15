@@ -63,7 +63,7 @@ func TestEditionPolicy_FullIdentity(t *testing.T) {
 func TestEditionPolicy_LiteProviderAndQueryRules(t *testing.T) {
 	pol := EditionPolicy{Lite: true}
 	assert.False(t, pol.IsDisplayPinningAllowed())
-	assert.False(t, pol.IsFrameToggleShortcutAllowed())
+	assert.True(t, pol.IsFrameToggleShortcutAllowed())
 	assert.False(t, pol.IsFocusModeAllowed())
 	assert.False(t, pol.IsMCPAllowed())
 
@@ -209,11 +209,26 @@ func TestConfig_FreshInstallLiteStarterSeed_PreservesExistingConfigs(t *testing.
 	t.Run("ExistingPersistedConfigIsNeverOverwrittenOnLiteUpgrade", func(t *testing.T) {
 		ResetConfig()
 		prefs := NewMockPreferences()
-		// Simulate pre-existing v2.8 user with 7 active starter museums saved in Preferences
 		fullCfg := newConfig(prefs, EditionPolicy{Lite: false})
+
+		// Verify fresh Full install seeds 6 active museums (NPM is inactive by default)
+		defaultActiveMuseums := 0
+		for _, q := range fullCfg.GetQueries() {
+			if fullCfg.GetEditionPolicy().IsMuseumProvider(q.Provider, nil) {
+				if q.Active {
+					defaultActiveMuseums++
+				} else {
+					assert.Equal(t, "npm_masterpieces", q.URL)
+					// Simulate user enabling all 7 museums in Full before saving
+					assert.NoError(t, fullCfg.EnableImageQuery(q.ID))
+				}
+			}
+		}
+		assert.Equal(t, 6, defaultActiveMuseums, "Fresh Full install should seed 6 active museums with NPM disabled by default")
 		fullCfg.Save()
 
-		// Now boot Lite against those same saved preferences
+		// Now boot Lite against those same saved preferences:
+		// disabled NPM is auto-deactivated on load while all 6 active museums are preserved non-destructively
 		liteCfg := newConfig(prefs, EditionPolicy{Lite: true})
 		rawActiveMuseums := 0
 		for _, q := range liteCfg.GetQueries() {
@@ -221,7 +236,7 @@ func TestConfig_FreshInstallLiteStarterSeed_PreservesExistingConfigs(t *testing.
 				rawActiveMuseums++
 			}
 		}
-		assert.Equal(t, 7, rawActiveMuseums, "Saved user config must never be destructively overwritten on Lite launch")
+		assert.Equal(t, 6, rawActiveMuseums, "Saved enabled museum queries must never be destructively overwritten on Lite launch")
 
 		// Effective active query IDs enforce the 1-museum cap non-destructively
 		effectiveIDs := liteCfg.GetActiveQueryIDs()

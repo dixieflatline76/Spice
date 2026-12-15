@@ -1922,6 +1922,9 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 			if checked {
 				activeOpts.FrameOverride = provider.FrameOverrideForceOn
 				activeOpts.Anchor = provider.AnchorAuto
+				if currentOpts.Matting == provider.MattingOverrideInherit {
+					activeOpts.Matting = provider.MattingOverrideInherit
+				}
 			} else {
 				activeOpts.FrameOverride = provider.FrameOverrideForceOff
 			}

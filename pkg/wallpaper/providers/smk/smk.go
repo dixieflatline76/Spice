@@ -159,7 +159,7 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 	}
 
 	if len(images) == 0 && firstErr != nil {
-		return nil, firstErr
+		return nil, &provider.UpstreamBatchError{Count: consecutiveErrs, Err: firstErr}
 	}
 
 	return images, nil

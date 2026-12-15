@@ -153,7 +153,7 @@ func TestToggleVirtualFrame_FullOnlyAndLockFrameRules(t *testing.T) {
 		imgProcessor: liteProc,
 		Monitors:     make(map[int]*MonitorController),
 	}
-	assert.False(t, liteWP.IsFrameToggleShortcutAllowed())
+	assert.True(t, liteWP.IsFrameToggleShortcutAllowed())
 	assert.Empty(t, liteWP.ToggleVirtualFrame(0))
 
 	// 2. Spice Full: setup live MonitorController actor on 688x288

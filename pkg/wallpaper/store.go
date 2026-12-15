@@ -265,6 +265,32 @@ func (s *ImageStore) SetTuningOptions(id string, resKey string, opts provider.Tu
 	return false
 }
 
+// SetVirtualFramingFlags persists the per-resolution VirtualFramed and VirtualMatted metadata flags.
+func (s *ImageStore) SetVirtualFramingFlags(id string, resKey string, framed, matted bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx, ok := s.idIndex[id]
+	if !ok || idx < 0 || idx >= len(s.images) || s.images[idx].ID != id {
+		return false
+	}
+	if s.images[idx].ProcessingFlags == nil {
+		s.images[idx].ProcessingFlags = make(map[string]bool)
+	}
+	if framed {
+		s.images[idx].ProcessingFlags["VirtualFramed:"+resKey] = true
+		if matted {
+			s.images[idx].ProcessingFlags["VirtualMatted:"+resKey] = true
+		} else {
+			delete(s.images[idx].ProcessingFlags, "VirtualMatted:"+resKey)
+		}
+	} else {
+		delete(s.images[idx].ProcessingFlags, "VirtualFramed:"+resKey)
+		delete(s.images[idx].ProcessingFlags, "VirtualMatted:"+resKey)
+	}
+	s.scheduleSaveLocked()
+	return true
+}
+
 // SetDerivativePath updates the derivative path for a specific resolution.
 func (s *ImageStore) SetDerivativePath(id string, resKey string, path string) bool {
 	s.mu.Lock()
@@ -1249,7 +1275,9 @@ func (s *ImageStore) masterFileExists(id string) bool {
 }
 
 func isProcessingMetadataFlag(key string) bool {
-	return strings.HasPrefix(key, "incompatible:") || strings.HasPrefix(key, "VirtualFramed:")
+	return strings.HasPrefix(key, "incompatible:") ||
+		strings.HasPrefix(key, "VirtualFramed:") ||
+		strings.HasPrefix(key, "VirtualMatted:")
 }
 
 func isOtherProviderMuseumFlag(key, imgProvider string) bool {
@@ -1261,6 +1289,7 @@ func isFrameAppearanceFlag(key string) bool {
 		key == "Matting" ||
 		key == "PaperMatting" ||
 		key == "FrameMiter3D" ||
+		key == "FrameArchetypesV1" ||
 		strings.HasPrefix(key, "FrameSize_")
 }
 
