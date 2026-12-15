@@ -19,6 +19,9 @@ func TestEditionPolicy_FullIdentity(t *testing.T) {
 	pol := EditionPolicy{Lite: false}
 	assert.Equal(t, config.IsLite(), DefaultEditionPolicy().Lite)
 	assert.True(t, pol.IsDisplayPinningAllowed())
+	assert.True(t, pol.IsFrameToggleShortcutAllowed())
+	assert.True(t, pol.IsFocusModeAllowed())
+	assert.True(t, pol.IsMCPAllowed())
 
 	for _, prov := range []string{
 		"Wikimedia", "Favorites", LocalFolderProviderID, "Wallhaven",
@@ -60,6 +63,9 @@ func TestEditionPolicy_FullIdentity(t *testing.T) {
 func TestEditionPolicy_LiteProviderAndQueryRules(t *testing.T) {
 	pol := EditionPolicy{Lite: true}
 	assert.False(t, pol.IsDisplayPinningAllowed())
+	assert.False(t, pol.IsFrameToggleShortcutAllowed())
+	assert.False(t, pol.IsFocusModeAllowed())
+	assert.False(t, pol.IsMCPAllowed())
 
 	assert.False(t, pol.IsProviderAllowed("GooglePhotos"))
 	assert.False(t, pol.IsProviderAllowed("Pexels"))

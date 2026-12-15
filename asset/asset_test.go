@@ -21,6 +21,12 @@ func TestAssetManager(t *testing.T) {
 		assert.NoError(t, err)
 		assert.NotNil(t, img)
 
+		emblemImg, err := am.GetImage("focus_emblem.png")
+		require.NoError(t, err)
+		require.NotNil(t, emblemImg)
+		assert.Equal(t, 1024, emblemImg.Bounds().Dx())
+		assert.Equal(t, 1024, emblemImg.Bounds().Dy())
+
 		// Test loading a non-existent image
 		_, err = am.GetImage("non_existent.png")
 		assert.Error(t, err)
@@ -36,6 +42,25 @@ func TestAssetManager(t *testing.T) {
 
 		// Test loading a non-existent icon
 		_, err = am.GetIcon("non_existent.png")
+		assert.Error(t, err)
+	})
+
+	t.Run("GetIconImage", func(t *testing.T) {
+		trayImg, err := am.GetIconImage("tray.png")
+		require.NoError(t, err)
+		require.NotNil(t, trayImg)
+		assert.Greater(t, trayImg.Bounds().Dx(), 0)
+
+		focusIcon, err := am.GetIconImage("focus.png")
+		require.NoError(t, err)
+		require.NotNil(t, focusIcon)
+		assert.Equal(t, 64, focusIcon.Bounds().Dx())
+		assert.Equal(t, 64, focusIcon.Bounds().Dy())
+
+		_, err = am.GetIconImage("")
+		assert.Error(t, err)
+
+		_, err = am.GetIconImage("non_existent.png")
 		assert.Error(t, err)
 	})
 

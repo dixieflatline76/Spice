@@ -41,6 +41,8 @@ When one display is connected, the tray menu shows actions directly:
 | **Tune Image** | Open the Tune Image popup to manually toggle the Virtual Museum Frame or fine-tune crop anchors *(only visible when Smart Fit is active)* |
 | **Delete And Block** | Delete the image from cache and prevent it from ever appearing again |
 | *(separator)* | |
+| **Enter Focus Mode** | *(Full Edition)* Instantly swap every connected display (including hot-plugged projectors) to a calm, distraction-free neutral slate backdrop and collapse wallpaper controls; click **Exit Focus Mode** to restore your wallpapers |
+| *(separator)* | |
 | **Preferences** | Open the settings window |
 | **About Spice** | Version info and credits |
 | **Quit** | Exit Spice completely |
@@ -78,6 +80,7 @@ These shortcuts perform actions across every connected monitor simultaneously.
 | **Shuffle (All Displays)** | `Ctrl` + `Alt` + `R` | `Cmd` + `Ctrl` + `R` |
 | **Info (Primary Display)** | `Ctrl` + `Alt` + `I` | `Cmd` + `Ctrl` + `I` |
 | **Sync / Detect Displays** | `Ctrl` + `Alt` + `D` | `Cmd` + `Ctrl` + `D` |
+| **Focus Mode (All Displays)** *(Full Edition)* | `Ctrl` + `Alt` + `Z` | `Cmd` + `Ctrl` + `Z` |
 | **Open Preferences** | `Ctrl` + `Alt` + `O` | `Cmd` + `Ctrl` + `O` |
 
 ### Targeted Actions — Precision Monitor Control
@@ -92,6 +95,7 @@ Hold a **number key (1–9)** alongside the modifier to target a specific displa
 | **Pause / Play** | `Alt` + `N` + `P` | `Command` + `N` + `P` |
 | **Shuffle** | `Alt` + `N` + `R` | `Command` + `N` + `R` |
 | **Info** | `Alt` + `N` + `I` | `Command` + `N` + `I` |
+| **Toggle Virtual Frame** *(Full Edition)* | `Alt` + `N` + `F` | `Command` + `N` + `F` |
 | **Tune Up** | `Alt` + `N` + `W` | `Command` + `N` + `W` |
 | **Tune Down** | `Alt` + `N` + `S` | `Command` + `N` + `S` |
 | **Tune Left** | `Alt` + `N` + `A` | `Command` + `N` + `A` |

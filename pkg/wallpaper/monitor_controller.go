@@ -34,6 +34,10 @@ const (
 	CmdTuningStart
 	CmdTuningEnd
 
+	// Focus Mode Commands
+	CmdFocusModeOn
+	CmdFocusModeOff
+
 	// Legacy Anchor commands
 	CmdAnchorAuto Command = 200
 	CmdAnchorTL   Command = 201
@@ -92,6 +96,7 @@ type MonitorState struct {
 	CurrentImage     provider.Image
 	WaitingForImages bool
 	Paused           bool
+	FocusMode        bool
 	TuningInProgress bool
 	ManualRecovery   bool // True if WaitingForImages was triggered by a manual request
 	// DuplicateFallback is true when the current image is also shown on another
@@ -216,7 +221,7 @@ func (mc *MonitorController) Run(ctx context.Context) {
 		}
 
 		mc.mu.Lock()
-		if extraSkips > 0 && len(mc.State.ShuffleIDs) > 0 {
+		if !mc.State.FocusMode && extraSkips > 0 && len(mc.State.ShuffleIDs) > 0 {
 			mc.State.RandomPos = (mc.State.RandomPos + extraSkips) % len(mc.State.ShuffleIDs)
 			log.Debugf("[Monitor %d] Coalesced %d queued CmdNext burst presses", mc.ID, extraSkips)
 		}
@@ -250,19 +255,19 @@ func (mc *MonitorController) Run(ctx context.Context) {
 		case <-updateCh:
 			// Refresh channel immediately for next event (broadcast pattern)
 			updateCh = mc.Store.GetUpdateChannel()
+			mc.mu.Lock()
 			mc.pendingUpdate = true
-			if mc.State.WaitingForImages {
-				log.Debugf("[Monitor %d] Store updated while starving. Retrying next(manual=%v)...", mc.ID, mc.State.ManualRecovery)
-				mc.mu.Lock()
-				mc.next(mc.State.ManualRecovery)
-				mc.mu.Unlock()
-			} else if mc.State.DuplicateFallback {
-				// Automatic (manual=false) so a paused or gate-suppressed monitor stays put.
-				log.Debugf("[Monitor %d] Store updated while showing a duplicate. Retrying next...", mc.ID)
-				mc.mu.Lock()
-				mc.next(false)
-				mc.mu.Unlock()
+			if !mc.State.FocusMode {
+				if mc.State.WaitingForImages {
+					log.Debugf("[Monitor %d] Store updated while starving. Retrying next(manual=%v)...", mc.ID, mc.State.ManualRecovery)
+					mc.next(mc.State.ManualRecovery)
+				} else if mc.State.DuplicateFallback {
+					// Automatic (manual=false) so a paused or gate-suppressed monitor stays put.
+					log.Debugf("[Monitor %d] Store updated while showing a duplicate. Retrying next...", mc.ID)
+					mc.next(false)
+				}
 			}
+			mc.mu.Unlock()
 		case cmd, ok := <-commandsCh:
 			if !ok {
 				log.Debugf("[Monitor %d] Commands channel closed; stopping controller", mc.ID)
@@ -274,7 +279,9 @@ func (mc *MonitorController) Run(ctx context.Context) {
 				return
 			}
 			mc.mu.Lock()
-			mc.reprocessWithTuning(tuning)
+			if !mc.State.FocusMode {
+				mc.reprocessWithTuning(tuning)
+			}
 			mc.mu.Unlock()
 		}
 	}
@@ -283,8 +290,20 @@ func (mc *MonitorController) Run(ctx context.Context) {
 func (mc *MonitorController) handleCommand(cmd Command) {
 	log.Debugf("[Monitor %d] Actor received command %v (Pending: %d)", mc.ID, cmd, len(mc.Commands))
 
+	switch cmd {
+	case CmdFocusModeOn:
+		mc.enterFocusMode()
+		return
+	case CmdFocusModeOff:
+		mc.exitFocusMode()
+		return
+	}
+
 	// Legacy Anchor commands (200-209)
 	if cmd >= CmdAnchorAuto && cmd <= CmdAnchorBR {
+		if mc.State.FocusMode {
+			return
+		}
 		img := mc.State.CurrentImage
 		if img.ID == "" {
 			return
@@ -298,15 +317,25 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 
 	switch cmd {
 	case CmdNext:
-		mc.next(true)
+		if !mc.State.FocusMode {
+			mc.next(true)
+		}
 	case CmdNextAuto:
-		mc.next(false)
+		if !mc.State.FocusMode {
+			mc.next(false)
+		}
 	case CmdPrev:
-		mc.prev()
+		if !mc.State.FocusMode {
+			mc.prev()
+		}
 	case CmdDelete:
-		mc.deleteCurrent()
+		if !mc.State.FocusMode {
+			mc.deleteCurrent()
+		}
 	case CmdFavorite:
-		mc.toggleFavorite()
+		if !mc.State.FocusMode {
+			mc.toggleFavorite()
+		}
 	case CmdUpdateShuffle:
 		mc.updateShuffle()
 	case CmdSyncState:
@@ -324,6 +353,31 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 	}
 }
 
+func (mc *MonitorController) enterFocusMode() {
+	mc.State.FocusMode = true
+	focusPath, err := ensureFocusModeImageFile(mc.fm, mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
+	if err != nil {
+		log.Printf("[ERROR] [Monitor %d] Failed to prepare Focus Mode wallpaper: %v", mc.ID, err)
+		return
+	}
+	if err := mc.os.SetWallpaper(focusPath, mc.ID); err != nil {
+		log.Printf("[ERROR] [Monitor %d] Failed to set Focus Mode wallpaper: %v", mc.ID, err)
+	}
+}
+
+func (mc *MonitorController) exitFocusMode() {
+	if !mc.State.FocusMode {
+		return
+	}
+	mc.State.FocusMode = false
+	if mc.State.CurrentImage.ID != "" {
+		if mc.applyImage(mc.State.CurrentImage) {
+			return
+		}
+	}
+	mc.next(true)
+}
+
 func (mc *MonitorController) setPaused(paused bool) {
 	if mc.State.Paused == paused {
 		return
@@ -339,6 +393,10 @@ func (mc *MonitorController) setPaused(paused bool) {
 }
 
 func (mc *MonitorController) next(manual bool) {
+	if mc.State.FocusMode {
+		log.Debugf("[Monitor %d] Skipping Next while Focus Mode is active", mc.ID)
+		return
+	}
 	if !manual && (mc.State.Paused || mc.State.TuningInProgress || (mc.IsGateSuppressed != nil && mc.IsGateSuppressed())) {
 		log.Debugf("[Monitor %d] Skipping automatic Next (Monitor is paused, tuning, or gate-suppressed)", mc.ID)
 		return

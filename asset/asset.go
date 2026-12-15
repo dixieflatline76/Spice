@@ -68,6 +68,22 @@ func (am *Manager) GetIcon(name string) (fyne.Resource, error) {
 	return res, nil
 }
 
+// GetIconImage loads and decodes an embedded icon asset as a standard Go image.Image.
+func (am *Manager) GetIconImage(name string) (image.Image, error) {
+	if name == "" {
+		return nil, fmt.Errorf("icon name is empty")
+	}
+
+	iconData, err := assets.ReadFile("icons/" + name)
+	if err != nil {
+		log.Println("Error loading icon image:", err)
+		return nil, err
+	}
+
+	img, _, err := image.Decode(bytes.NewReader(iconData))
+	return img, err
+}
+
 // GetText loads and returns embedded text asset by name.
 func (am *Manager) GetText(name string) (string, error) {
 	textBytes, err := assets.ReadFile("text/" + name)
