@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"golang.design/x/hotkey"
 )
 
 type spyTargetedNavigator struct {
@@ -102,4 +103,36 @@ func TestFullOnlyHotkeys_FrameToggleFocusModeAndFocusSilence(t *testing.T) {
 	fullSpy.focusErr = errors.New("simulated failure")
 	runGlobalFocusModeToggle(fullSpy)
 	assert.Equal(t, 2, fullSpy.focusToggleCalls)
+}
+
+func TestTargetedHotkeySpecs_ExcludesCropAnchorKeys(t *testing.T) {
+	forbidden := map[hotkey.Key]string{
+		hotkey.KeyQ: "Q",
+		hotkey.KeyW: "W",
+		hotkey.KeyE: "E",
+		hotkey.KeyA: "A",
+		hotkey.KeyS: "S",
+		hotkey.KeyD: "D",
+	}
+
+	fullSpecs := targetedHotkeySpecs(true)
+	assert.Len(t, fullSpecs, 8)
+
+	seen := make(map[hotkey.Key]bool, len(fullSpecs))
+	for _, spec := range fullSpecs {
+		if label, blocked := forbidden[spec.key]; blocked {
+			t.Errorf("removed crop anchor key %s (%s) must not be registered as a targeted hotkey", label, spec.name)
+		}
+		seen[spec.key] = true
+	}
+
+	for _, expected := range []hotkey.Key{keyRight, keyLeft, keyDown, keyUp, keyP, keyR, keyI, keyF} {
+		assert.True(t, seen[expected], "expected targeted key %v to remain registered", expected)
+	}
+
+	liteSpecs := targetedHotkeySpecs(false)
+	assert.Len(t, liteSpecs, 7)
+	for _, spec := range liteSpecs {
+		assert.NotEqual(t, keyF, spec.key, "Targeted Virtual Frame must be omitted when frame toggle is disallowed")
+	}
 }

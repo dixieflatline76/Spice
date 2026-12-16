@@ -82,12 +82,6 @@ Target a specific monitor (**1-9**) by holding that number key while pressing th
 | **Shuffle** | `Command` + `1-9` + `R` | `Alt` + `1-9` + `R` |
 | **Info** | `Command` + `1-9` + `I` | `Alt` + `1-9` + `I` |
 | **Toggle Frame** | `Command` + `1-9` + `F` | `Alt` + `1-9` + `F` |
-| **Tune Up** | `Command` + `1-9` + `W` | `Alt` + `1-9` + `W` |
-| **Tune Down** | `Command` + `1-9` + `S` | `Alt` + `1-9` + `S` |
-| **Tune Left** | `Command` + `1-9` + `A` | `Alt` + `1-9` + `A` |
-| **Tune Right** | `Command` + `1-9` + `D` | `Alt` + `1-9` + `D` |
-| **Tune Center** | `Command` + `1-9` + `E` | `Alt` + `1-9` + `E` |
-| **Tune Auto** | `Command` + `1-9` + `Q` | `Alt` + `1-9` + `Q` |
 
 #### Global Actions (All Monitors)
 These actions affect all displays simultaneously.
