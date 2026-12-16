@@ -8,8 +8,11 @@ typedef struct {
     int boundsY; // Quartz global origin Y in points
     int boundsW; // Width in points
     int boundsH; // Height in points
-    int width;   // Physical pixels (frame.width * backingScaleFactor)
-    int height;  // Physical pixels (frame.height * backingScaleFactor)
+    int width;        // Backing pixels (frame.width * backingScaleFactor)
+    int height;       // Backing pixels (frame.height * backingScaleFactor)
+    int nativeWidth;  // Physical panel native mode width (0 if unavailable)
+    int nativeHeight; // Physical panel native mode height (0 if unavailable)
+    double scale;     // NSScreen backingScaleFactor (1.0 for standard, 2.0 for Retina/HiDPI)
     char name[256];
     char deviceID[128]; // Persistent hardware display key (vendor-model-serial/unit)
 } NativeMonitorInfo;

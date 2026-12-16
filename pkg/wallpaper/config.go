@@ -1254,8 +1254,9 @@ func (c *Config) GetSmartFitMode() SmartFitMode {
 		return SmartFitOff
 	}
 
-	// Default to Flexibility (Aggressive) if not explicitly set to unlock=false
-	unlock := c.BoolWithFallback("UnlockAspectRatio", true) // Default: true for Flexibility
+	// Default to Quality (SmartFitNormal) so fresh installs pair cleanly with Balanced Virtual Framing,
+	// while still migrating legacy users who explicitly enabled UnlockAspectRatio=true.
+	unlock := c.BoolWithFallback("UnlockAspectRatio", false)
 	if unlock {
 		return SmartFitAggressive
 	}
