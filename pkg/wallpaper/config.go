@@ -59,9 +59,11 @@ type Config struct {
 	AvoidSet          map[string]bool `json:"avoid_set"` // Set of image URLs to avoid
 	avoidMap          sync.Map        // Thread-safe map for InAvoidSet checks
 	userid            string
-	mu                sync.RWMutex  // Mutex for thread-safe access
-	queryFilterEpoch  atomic.Uint64 // Monotonic epoch bumped whenever config/query filters change
-	ratingRotations   atomic.Int64  // Lock-free rotation counter cached for O(1) Store rating milestone checks
+	mu                sync.RWMutex      // Mutex for thread-safe access
+	secretMu          sync.RWMutex      // Leaf mutex guarding secretCache & keyring I/O
+	secretCache       map[string]string // In-memory keyring cache (presence == loaded, including ErrNotFound -> "")
+	queryFilterEpoch  atomic.Uint64     // Monotonic epoch bumped whenever config/query filters change
+	ratingRotations   atomic.Int64      // Lock-free rotation counter cached for O(1) Store rating milestone checks
 	// Advanced
 	LogLevel                string             `json:"-"`
 	MaxConcurrentProcessors int                `json:"-"`
@@ -221,6 +223,7 @@ func newConfig(p Preferences, policy EditionPolicy) *Config {
 		KnownMonitors:      make(map[string]string),
 		GameProcesses:      make([]string, 0),
 		userid:             u.Uid,
+		secretCache:        make(map[string]string),
 		Tuning:             LoadTuningConfig(config.GetWorkingDir()),
 		editionPolicy:      policy,
 	}
@@ -834,138 +837,121 @@ func (c *Config) SetImgShuffle(enabled bool) {
 	// No-op: Permanent Shuffle is active
 }
 
+// getSecret returns a cached keyring secret, querying the OS keyring at most once
+// per key until mutated via setSecret. This avoids spawning /usr/bin/security on
+// macOS during every Preferences open or provider fetch.
+func (c *Config) getSecret(prefKey, label string, logNotFound bool) string {
+	c.secretMu.RLock()
+	if val, ok := c.secretCache[prefKey]; ok {
+		c.secretMu.RUnlock()
+		return val
+	}
+	c.secretMu.RUnlock()
+
+	c.mu.RLock()
+	uid := c.userid
+	c.mu.RUnlock()
+
+	c.secretMu.Lock()
+	defer c.secretMu.Unlock()
+	if c.secretCache == nil {
+		c.secretCache = make(map[string]string)
+	}
+	if val, ok := c.secretCache[prefKey]; ok {
+		return val
+	}
+	val, err := keyring.Get(prefKey, uid)
+	if err != nil {
+		if logNotFound || !errors.Is(err, keyring.ErrNotFound) {
+			log.Printf("failed to retrieve %s from keyring: %v", label, err)
+		}
+		if errors.Is(err, keyring.ErrNotFound) {
+			c.secretCache[prefKey] = ""
+		}
+		return ""
+	}
+	c.secretCache[prefKey] = val
+	return val
+}
+
+func (c *Config) setSecret(prefKey, label, val string, deleteOnEmpty bool) {
+	c.mu.RLock()
+	uid := c.userid
+	c.mu.RUnlock()
+
+	c.secretMu.Lock()
+	defer c.secretMu.Unlock()
+	if c.secretCache == nil {
+		c.secretCache = make(map[string]string)
+	}
+	if deleteOnEmpty && val == "" {
+		_ = keyring.Delete(prefKey, uid)
+		c.secretCache[prefKey] = ""
+		return
+	}
+	if err := keyring.Set(prefKey, uid, val); err != nil {
+		log.Printf("failed to save %s to keyring: %v", label, err)
+		delete(c.secretCache, prefKey)
+		return
+	}
+	c.secretCache[prefKey] = val
+}
+
 // GetWallhavenAPIKey returns the Wallhaven API key from the config.
 // In Spice Lite it returns "" without modifying or deleting any stored keyring entry.
 func (c *Config) GetWallhavenAPIKey() string {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.editionPolicy.Lite {
+	isLite := c.editionPolicy.Lite
+	c.mu.RUnlock()
+	if isLite {
 		return ""
 	}
-	apiKey, err := keyring.Get(WallhavenAPIKeyPrefKey, c.userid) // Try to get the API key from the keyring
-	if err != nil {
-		log.Printf("failed to retrieve Wallhaven API key from keyring: %v", err)
-		return "" // Return an empty string if the keyring lookup fails
-	}
-	return apiKey // Return the API key from the keyring
+	return c.getSecret(WallhavenAPIKeyPrefKey, "Wallhaven API key", true)
 }
 
 // SetWallhavenAPIKey sets the Wallhaven API key.
 func (c *Config) SetWallhavenAPIKey(apiKey string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	err := keyring.Set(WallhavenAPIKeyPrefKey, c.userid, apiKey) // Save the API key to the keyring
-	if err != nil {
-		log.Printf("failed to save Wallhaven API key to keyring: %v", err)
-	}
+	c.setSecret(WallhavenAPIKeyPrefKey, "Wallhaven API key", apiKey, false)
 }
 
 // GetPexelsAPIKey returns the Pexels API key from the config.
 func (c *Config) GetPexelsAPIKey() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	apiKey, err := keyring.Get(PexelsAPIKeyPrefKey, c.userid)
-	if err != nil {
-		if !errors.Is(err, keyring.ErrNotFound) {
-			log.Printf("failed to retrieve Pexels API key from keyring: %v", err)
-		}
-		return ""
-	}
-	return apiKey
+	return c.getSecret(PexelsAPIKeyPrefKey, "Pexels API key", false)
 }
 
 // SetPexelsAPIKey sets the Pexels API key.
 func (c *Config) SetPexelsAPIKey(apiKey string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	err := keyring.Set(PexelsAPIKeyPrefKey, c.userid, apiKey)
-	if err != nil {
-		log.Printf("failed to save Pexels API key to keyring: %v", err)
-	}
+	c.setSecret(PexelsAPIKeyPrefKey, "Pexels API key", apiKey, false)
 }
 
 // GetWikimediaPersonalToken returns the Wikimedia Personal API Token from the keyring.
 func (c *Config) GetWikimediaPersonalToken() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	token, err := keyring.Get(WikimediaTokenPrefKey, c.userid)
-	if err != nil {
-		if !errors.Is(err, keyring.ErrNotFound) {
-			log.Printf("failed to retrieve Wikimedia personal token from keyring: %v", err)
-		}
-		return ""
-	}
-	return token
+	return c.getSecret(WikimediaTokenPrefKey, "Wikimedia personal token", false)
 }
 
 // SetWikimediaPersonalToken sets the Wikimedia Personal API Token in the keyring.
 func (c *Config) SetWikimediaPersonalToken(token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if token == "" {
-		_ = keyring.Delete(WikimediaTokenPrefKey, c.userid)
-		return
-	}
-	err := keyring.Set(WikimediaTokenPrefKey, c.userid, token)
-	if err != nil {
-		log.Printf("failed to save Wikimedia personal token to keyring: %v", err)
-	}
+	c.setSecret(WikimediaTokenPrefKey, "Wikimedia personal token", token, true)
 }
 
 // GetWikimediaToken returns the Wikimedia OAuth Access Token from the keyring.
 func (c *Config) GetWikimediaToken() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	token, err := keyring.Get(WikimediaAccessTokenPrefKey, c.userid)
-	if err != nil {
-		if !errors.Is(err, keyring.ErrNotFound) {
-			log.Printf("failed to retrieve Wikimedia access token from keyring: %v", err)
-		}
-		return ""
-	}
-	return token
+	return c.getSecret(WikimediaAccessTokenPrefKey, "Wikimedia access token", false)
 }
 
 // SetWikimediaToken sets the Wikimedia OAuth Access Token in the keyring.
 func (c *Config) SetWikimediaToken(token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if token == "" {
-		_ = keyring.Delete(WikimediaAccessTokenPrefKey, c.userid)
-		return
-	}
-	err := keyring.Set(WikimediaAccessTokenPrefKey, c.userid, token)
-	if err != nil {
-		log.Printf("failed to save Wikimedia access token to keyring: %v", err)
-	}
+	c.setSecret(WikimediaAccessTokenPrefKey, "Wikimedia access token", token, true)
 }
 
 // GetWikimediaRefreshToken returns the Wikimedia OAuth Refresh Token from the keyring.
 func (c *Config) GetWikimediaRefreshToken() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	token, err := keyring.Get(WikimediaRefreshTokenPrefKey, c.userid)
-	if err != nil {
-		if !errors.Is(err, keyring.ErrNotFound) {
-			log.Printf("failed to retrieve Wikimedia refresh token from keyring: %v", err)
-		}
-		return ""
-	}
-	return token
+	return c.getSecret(WikimediaRefreshTokenPrefKey, "Wikimedia refresh token", false)
 }
 
 // SetWikimediaRefreshToken sets the Wikimedia OAuth Refresh Token in the keyring.
 func (c *Config) SetWikimediaRefreshToken(token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if token == "" {
-		_ = keyring.Delete(WikimediaRefreshTokenPrefKey, c.userid)
-		return
-	}
-	err := keyring.Set(WikimediaRefreshTokenPrefKey, c.userid, token)
-	if err != nil {
-		log.Printf("failed to save Wikimedia refresh token to keyring: %v", err)
-	}
+	c.setSecret(WikimediaRefreshTokenPrefKey, "Wikimedia refresh token", token, true)
 }
 
 // GetWikimediaTokenExpiry returns the Wikimedia OAuth Token Expiry from the keyring.
@@ -993,50 +979,22 @@ func (c *Config) SetWikimediaTokenExpiry(expiry time.Time) {
 
 // GetGooglePhotosToken returns the Google Photos Access Token from the keyring.
 func (c *Config) GetGooglePhotosToken() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	token, err := keyring.Get(GooglePhotosTokenPrefKey, c.userid)
-	if err != nil {
-		if !errors.Is(err, keyring.ErrNotFound) {
-			log.Printf("failed to retrieve Google Photos token from keyring: %v", err)
-		}
-		return ""
-	}
-	return token
+	return c.getSecret(GooglePhotosTokenPrefKey, "Google Photos token", false)
 }
 
 // SetGooglePhotosToken sets the Google Photos Access Token in the keyring.
 func (c *Config) SetGooglePhotosToken(token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	err := keyring.Set(GooglePhotosTokenPrefKey, c.userid, token)
-	if err != nil {
-		log.Printf("failed to save Google Photos token to keyring: %v", err)
-	}
+	c.setSecret(GooglePhotosTokenPrefKey, "Google Photos token", token, false)
 }
 
 // GetGooglePhotosRefreshToken returns the Google Photos Refresh Token from the keyring.
 func (c *Config) GetGooglePhotosRefreshToken() string {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	token, err := keyring.Get(GooglePhotosRefreshTokenPrefKey, c.userid)
-	if err != nil {
-		if !errors.Is(err, keyring.ErrNotFound) {
-			log.Printf("failed to retrieve Google Photos refresh token from keyring: %v", err)
-		}
-		return ""
-	}
-	return token
+	return c.getSecret(GooglePhotosRefreshTokenPrefKey, "Google Photos refresh token", false)
 }
 
 // SetGooglePhotosRefreshToken sets the Google Photos Refresh Token in the keyring.
 func (c *Config) SetGooglePhotosRefreshToken(token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	err := keyring.Set(GooglePhotosRefreshTokenPrefKey, c.userid, token)
-	if err != nil {
-		log.Printf("failed to save Google Photos refresh token to keyring: %v", err)
-	}
+	c.setSecret(GooglePhotosRefreshTokenPrefKey, "Google Photos refresh token", token, false)
 }
 
 // GetGooglePhotosTokenExpiry returns the Google Photos Token Expiry from the keyring.

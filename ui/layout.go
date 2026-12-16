@@ -171,9 +171,12 @@ type tabularRowEntry struct {
 // (query lists and curated collection sections) so checkboxes and buttons stay
 // vertically aligned regardless of per-row badge text length.
 type tabularRowGroup struct {
-	rows        []tabularRowEntry
-	colMinWidth map[int]float32
-	onRefresh   func()
+	rows         []tabularRowEntry
+	colMinWidth  map[int]float32
+	onRefresh    func()
+	cachedWidths []float32
+	cachedTextSz float32
+	dirty        bool
 }
 
 func newTabularRowGroup(colMinWidth map[int]float32, onRefresh func()) *tabularRowGroup {
@@ -184,6 +187,13 @@ func newTabularRowGroup(colMinWidth map[int]float32, onRefresh func()) *tabularR
 	return &tabularRowGroup{
 		colMinWidth: copied,
 		onRefresh:   onRefresh,
+		dirty:       true,
+	}
+}
+
+func (g *tabularRowGroup) invalidate() {
+	if g != nil {
+		g.dirty = true
 	}
 }
 
@@ -193,11 +203,16 @@ func (g *tabularRowGroup) setColMinWidth(col int, minW float32) {
 	}
 	if minW > g.colMinWidth[col] {
 		g.colMinWidth[col] = minW
+		g.dirty = true
 	}
 }
 
 func (g *tabularRowGroup) refresh() {
-	if g != nil && g.onRefresh != nil {
+	if g == nil {
+		return
+	}
+	g.dirty = true
+	if g.onRefresh != nil {
 		g.onRefresh()
 	}
 }
@@ -209,6 +224,7 @@ func (g *tabularRowGroup) addRow(lead fyne.CanvasObject, cols ...fyne.CanvasObje
 		lead: lead,
 		cols: copiedCols,
 	})
+	g.dirty = true
 
 	objs := make([]fyne.CanvasObject, 0, 1+len(copiedCols))
 	if lead != nil {
@@ -223,6 +239,11 @@ func (g *tabularRowGroup) addRow(lead fyne.CanvasObject, cols ...fyne.CanvasObje
 }
 
 func (g *tabularRowGroup) colWidths() []float32 {
+	textSz := theme.TextSize()
+	if !g.dirty && g.cachedTextSz == textSz {
+		return g.cachedWidths
+	}
+
 	maxCols := 0
 	for _, r := range g.rows {
 		if len(r.cols) > maxCols {
@@ -230,6 +251,9 @@ func (g *tabularRowGroup) colWidths() []float32 {
 		}
 	}
 	if maxCols == 0 {
+		g.cachedWidths = nil
+		g.cachedTextSz = textSz
+		g.dirty = false
 		return nil
 	}
 
@@ -250,6 +274,9 @@ func (g *tabularRowGroup) colWidths() []float32 {
 			widths[c] = maxW
 		}
 	}
+	g.cachedWidths = widths
+	g.cachedTextSz = textSz
+	g.dirty = false
 	return widths
 }
 

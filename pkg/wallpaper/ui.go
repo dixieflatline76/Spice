@@ -2,6 +2,8 @@ package wallpaper
 
 import (
 	"sort"
+	"strings"
+	"unicode"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
@@ -63,6 +65,109 @@ func (b actionBinder) guard(fn func(id int)) func() {
 	}
 }
 
+const (
+	// Cross-platform tray menu width bounds (in visual columns; CJK/fullwidth = 2, Latin = 1).
+	// Floor 28 keeps compact single-monitor menus readable; ceiling 38 fits "Display 1 (Built-in Retina Display)"
+	// (35) and long museum titles (32) while keeping root+submenu menus comfortable on macOS, Windows (150-175% DPI),
+	// and Linux (GTK/Qt) screens.
+	trayMenuMinWidthCols = 28
+	trayMenuMaxWidthCols = 38
+)
+
+func runeVisualWidth(r rune) int {
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) {
+		return 0
+	}
+	if unicode.Is(unicode.Han, r) ||
+		unicode.Is(unicode.Hiragana, r) ||
+		unicode.Is(unicode.Katakana, r) ||
+		unicode.Is(unicode.Hangul, r) ||
+		(r >= 0x3000 && r <= 0x303F) ||
+		(r >= 0xFF01 && r <= 0xFF60) ||
+		(r >= 0xFFE0 && r <= 0xFFE6) {
+		return 2
+	}
+	return 1
+}
+
+func menuVisualWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		w += runeVisualWidth(r)
+	}
+	return w
+}
+
+func truncateMenuLabel(s string, maxCols int) string {
+	if maxCols <= 0 {
+		return ""
+	}
+	if menuVisualWidth(s) <= maxCols {
+		return s
+	}
+	if maxCols == 1 {
+		return "…"
+	}
+	budget := maxCols - 1 // reserve 1 visual column for "…"
+	var b strings.Builder
+	used := 0
+	for _, r := range s {
+		rw := runeVisualWidth(r)
+		if used+rw > budget {
+			break
+		}
+		b.WriteRune(r)
+		used += rw
+	}
+	return strings.TrimRight(b.String(), " ") + "…"
+}
+
+func truncateDisplayMenuLabel(s string, maxCols int) string {
+	if menuVisualWidth(s) <= maxCols {
+		return s
+	}
+	if strings.HasSuffix(s, ")") && maxCols >= 3 {
+		inner := strings.TrimSuffix(s, ")")
+		return truncateMenuLabel(inner, maxCols-1) + ")"
+	}
+	return truncateMenuLabel(s, maxCols)
+}
+
+func computeTrayMenuTargetCols(siblingLabels []string) int {
+	maxW := 0
+	for _, lbl := range siblingLabels {
+		if w := menuVisualWidth(lbl); w > maxW {
+			maxW = w
+		}
+	}
+	if maxW < trayMenuMinWidthCols {
+		return trayMenuMinWidthCols
+	}
+	if maxW > trayMenuMaxWidthCols {
+		return trayMenuMaxWidthCols
+	}
+	return maxW
+}
+
+func formatAttributionLabel(rawAttribution string, attrType provider.AttributionType, targetCols int) string {
+	attribution := SanitizeMenuString(rawAttribution)
+	if attribution == "" {
+		return i18n.T("By: Unknown")
+	}
+	key := "attribution_by"
+	if attrType == provider.AttributionIn {
+		key = "attribution_in"
+	}
+	// Measure prefix width with a 1-col sentinel so i18n.Tf's TrimSpace does not strip
+	// a trailing space between the localized prefix and the attribution value (e.g. "By: ").
+	prefixCols := menuVisualWidth(i18n.Tf(key, map[string]any{"Attribution": "x"})) - 1
+	availCols := targetCols - prefixCols
+	if availCols < 1 {
+		availCols = 1
+	}
+	return i18n.Tf(key, map[string]any{"Attribution": truncateMenuLabel(attribution, availCols)})
+}
+
 // CreateTrayMenu creates the declarative schema for the tray menu.
 // All monMu usage is confined to a fast snapshot at the top; the rest is lock-free.
 func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
@@ -113,7 +218,7 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 
 		// Build display name while we have the monitor reference
 		s.mon.ID = id
-		s.displayName = s.mon.DisplayLabel()
+		s.displayName = truncateDisplayMenuLabel(s.mon.DisplayLabel(), trayMenuMaxWidthCols)
 
 		snaps = append(snaps, s)
 	}
@@ -125,20 +230,22 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 	var items []schema.MenuItemSchema
 
 	// --- HELPER: Create Monitor Section Items ---
-	createMonitorItems := func(snap monSnap, live bool) []schema.MenuItemSchema {
+	createMonitorItems := func(snap monSnap, live bool, extraSiblings []string) []schema.MenuItemSchema {
 		b := wp.newActionBinder(snap.id, live)
 		currentImage := snap.image
 		isInitialized := snap.initialized
 		isPaused := snap.paused
 
 		// Actions
+		nextLabel := i18n.T("Next Wallpaper")
+		prevLabel := i18n.T("Prev Wallpaper")
 		nextItem := schema.MenuItemSchema{
-			Label:    i18n.T("Next Wallpaper"),
+			Label:    nextLabel,
 			IconName: "next.png",
 			Action:   b.follow(func(id int) { go wp.SetNextWallpaper(id, true) }),
 		}
 		prevItem := schema.MenuItemSchema{
-			Label:    i18n.T("Prev Wallpaper"),
+			Label:    prevLabel,
 			IconName: "prev.png",
 			Action:   b.follow(func(id int) { go wp.SetPreviousWallpaper(id, true) }),
 		}
@@ -150,18 +257,16 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 		favoriteIcon := "favorite.png"
 		pauseLabel := i18n.T("Pause Play")
 		pauseIcon := "pause.png"
+		deleteLabel := i18n.T("Delete And Block")
+		shuffleLabel := i18n.T("Shuffle")
+		tuneLabel := i18n.T("Tune Image")
 
 		providerIcon := ""
 		var providerIconBytes []byte
+		attrType := provider.AttributionBy
 		if isInitialized {
-			attribution := SanitizeMenuString(currentImage.Attribution)
-			runes := []rune(attribution)
-			if len(runes) > 20 {
-				attribution = string(runes[:17]) + "..."
-			}
 			providerLabel = i18n.Tf("Source: {{.Provider}}", map[string]any{"Provider": wp.GetProviderTitle(currentImage.Provider)})
 
-			attrType := provider.AttributionBy
 			if p, exists := wp.providers[currentImage.Provider]; exists {
 				attrType = p.GetAttributionType()
 				if iconStr, ok := p.GetProviderIcon().(string); ok {
@@ -174,15 +279,6 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 				}
 			}
 
-			if currentImage.Attribution == "" {
-				artistLabel = i18n.T("By: Unknown")
-			} else {
-				key := "attribution_by"
-				if attrType == provider.AttributionIn {
-					key = "attribution_in"
-				}
-				artistLabel = i18n.Tf(key, map[string]any{"Attribution": attribution})
-			}
 			if currentImage.IsFavorited || currentImage.Provider == "Favorites" {
 				favoriteLabel = i18n.T("Remove from Favorites")
 				favoriteIcon = "unfavorite.png"
@@ -192,6 +288,29 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 		if isPaused || wp.IsGateSuppressed() {
 			pauseLabel = i18n.T("Resume Play")
 			pauseIcon = "play.png"
+		}
+
+		showPause := wp.cfg.GetWallpaperChangeFrequency() != FrequencyNever
+		showFavorite := false
+		if q, exists := wp.cfg.GetQuery(FavoritesQueryID); exists && q.Active {
+			showFavorite = true
+		}
+		showTune := wp.cfg.GetSmartFitMode() != SmartFitOff
+
+		if isInitialized {
+			siblings := make([]string, 0, len(extraSiblings)+8)
+			siblings = append(siblings, extraSiblings...)
+			siblings = append(siblings, nextLabel, prevLabel, shuffleLabel, providerLabel, deleteLabel)
+			if showPause {
+				siblings = append(siblings, pauseLabel)
+			}
+			if showFavorite {
+				siblings = append(siblings, favoriteLabel)
+			}
+			if showTune {
+				siblings = append(siblings, tuneLabel)
+			}
+			artistLabel = formatAttributionLabel(currentImage.Attribution, attrType, computeTrayMenuTargetCols(siblings))
 		}
 
 		pauseItem := schema.MenuItemSchema{
@@ -237,7 +356,7 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 		}
 
 		deleteItem := schema.MenuItemSchema{
-			Label:    i18n.T("Delete And Block"),
+			Label:    deleteLabel,
 			IconName: "delete.png",
 			Action: b.guard(func(id int) {
 				go wp.DeleteCurrentImage(id)
@@ -245,7 +364,7 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 		}
 
 		shuffleItem := schema.MenuItemSchema{
-			Label:    i18n.T("Shuffle"),
+			Label:    shuffleLabel,
 			IconName: "shuffle.png",
 			Action: b.follow(func(id int) {
 				go wp.TriggerShuffle(id)
@@ -256,14 +375,14 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 			nextItem,
 			prevItem,
 		}
-		if wp.cfg.GetWallpaperChangeFrequency() != FrequencyNever {
+		if showPause {
 			res = append(res, pauseItem)
 		}
 		res = append(res, shuffleItem)
 		res = append(res, schema.MenuItemSchema{IsSeparator: true})
 		res = append(res, providerMenuItem)
 		res = append(res, artistMenuItem)
-		if q, exists := wp.cfg.GetQuery(FavoritesQueryID); exists && q.Active {
+		if showFavorite {
 			res = append(res, schema.MenuItemSchema{
 				Label:    favoriteLabel,
 				IconName: favoriteIcon,
@@ -272,9 +391,9 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 				}),
 			})
 		}
-		if wp.cfg.GetSmartFitMode() != SmartFitOff {
+		if showTune {
 			anchorItem := schema.MenuItemSchema{
-				Label:    i18n.T("Tune Image"),
+				Label:    tuneLabel,
 				IconName: "anchor.png",
 				Action: b.follow(func(id int) {
 					wp.showTuneImagePopup(id)
@@ -300,16 +419,28 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 
 	perScreen := wp.hasPerScreenTray()
 	rootID, submenuMonitors := PlanTrayMonitors(monitors, perScreen, int(wp.activeTrayMonitorID.Load()))
+	allDisplaysLabel := i18n.T("All Displays")
+	enterFocusLabel := i18n.T("Enter Focus Mode")
 
 	if root, ok := byID[rootID]; ok {
+		var rootExtraSiblings []string
 		if len(snaps) > 1 {
+			rootExtraSiblings = append(rootExtraSiblings, root.displayName, allDisplaysLabel)
+			for _, m := range submenuMonitors {
+				if subSnap, exists := byID[m.ID]; exists {
+					rootExtraSiblings = append(rootExtraSiblings, subSnap.displayName)
+				}
+			}
 			items = append(items, schema.MenuItemSchema{
 				Label:      root.displayName,
 				IconName:   "display.png",
 				IsDisabled: true,
 			})
 		}
-		items = append(items, createMonitorItems(root, perScreen)...)
+		if wp.IsFocusModeAllowed() {
+			rootExtraSiblings = append(rootExtraSiblings, enterFocusLabel)
+		}
+		items = append(items, createMonitorItems(root, perScreen, rootExtraSiblings)...)
 	}
 
 	if len(snaps) > 1 {
@@ -324,7 +455,7 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 				IconName: "display.png",
 				SubMenu: &schema.MenuSchema{
 					Label: snap.displayName,
-					Items: createMonitorItems(snap, false),
+					Items: createMonitorItems(snap, false, nil),
 				},
 			})
 		}
@@ -368,7 +499,6 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 			Action:   func() { go wp.TriggerShuffle(-1) },
 		})
 
-		allDisplaysLabel := i18n.T("All Displays")
 		items = append(items, schema.MenuItemSchema{
 			Label:    allDisplaysLabel,
 			IconName: "display.png",
@@ -384,7 +514,7 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 			items = append(items, schema.MenuItemSchema{IsSeparator: true})
 		}
 		items = append(items, schema.MenuItemSchema{
-			Label:    i18n.T("Enter Focus Mode"),
+			Label:    enterFocusLabel,
 			IconName: "focus.png",
 			Action: func() {
 				_ = wp.SetFocusMode(true)

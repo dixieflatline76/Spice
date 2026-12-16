@@ -24,7 +24,7 @@ func (sa *SpiceApp) verifyEULA() {
 		utilLog.Println("OpenGL unavailable — skipping EULA and splash windows")
 		// Don't create any windows — proceed directly to background mode.
 		// The app will run headless with tray menu and hotkeys.
-		sa.os.TransformToBackground()
+		sa.ensureBackgroundIfIdle()
 		return
 	}
 
@@ -45,9 +45,11 @@ func (sa *SpiceApp) displayEULAAcceptance() {
 	}
 
 	// Create a new window for the EULA
-	sa.os.TransformToForeground() // Ensure the app is in the foreground before showing the EULA
+	sa.beginForegroundWindow("eula") // Ensure the app is in the foreground before showing the EULA
 	eulaWindow := sa.NewWindow(i18n.T("Spice EULA"))
-	eulaWindow.SetOnClosed(sa.os.TransformToBackground) // Set the close action to transform to background
+	eulaWindow.SetOnClosed(func() {
+		sa.endForegroundWindow("eula")
+	})
 	eulaWindow.Resize(fyne.NewSize(800, 600))
 	eulaWindow.CenterOnScreen()
 	eulaWindow.SetCloseIntercept(func() {

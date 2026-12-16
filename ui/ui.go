@@ -59,6 +59,54 @@ type SpiceApp struct {
 	trayDirty         atomic.Bool
 	trayLocked        atomic.Bool
 	pendingUpdateItem *fyne.MenuItem
+	winLifecycleMu    sync.Mutex
+	winLifecycle      *windowLifecycleTracker
+	tuneSeq           atomic.Uint64
+}
+
+func (sa *SpiceApp) lifecycleTracker() *windowLifecycleTracker {
+	if sa == nil {
+		return nil
+	}
+	sa.winLifecycleMu.Lock()
+	defer sa.winLifecycleMu.Unlock()
+	if sa.winLifecycle == nil {
+		var toFg, toBg func()
+		if sa.os != nil {
+			osRef := sa.os
+			toFg = osRef.TransformToForeground
+			toBg = osRef.TransformToBackground
+		}
+		var dispatch func(func())
+		if sa.App != nil {
+			dispatch = fyne.Do
+		}
+		sa.winLifecycle = newWindowLifecycleTracker(
+			defaultBackgroundTransitionDelay,
+			toFg,
+			toBg,
+			dispatch,
+		)
+	}
+	return sa.winLifecycle
+}
+
+func (sa *SpiceApp) beginForegroundWindow(token string) {
+	if t := sa.lifecycleTracker(); t != nil {
+		t.open(token)
+	}
+}
+
+func (sa *SpiceApp) endForegroundWindow(token string) {
+	if t := sa.lifecycleTracker(); t != nil {
+		t.close(token)
+	}
+}
+
+func (sa *SpiceApp) ensureBackgroundIfIdle() {
+	if t := sa.lifecycleTracker(); t != nil {
+		t.ensureBackgroundIfIdle()
+	}
 }
 
 // OS interface defines methods for transforming the application state
@@ -527,12 +575,13 @@ func (sa *SpiceApp) CreateSplashScreen(seconds int) {
 	// Guard: skip splash if OpenGL is unavailable (Fyne GLFW would crash).
 	if !sysinfo.CanCreateWindows() {
 		utilLog.Println("OpenGL unavailable — skipping splash screen")
-		sa.os.TransformToBackground()
+		sa.ensureBackgroundIfIdle()
 		return
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
+			sa.endForegroundWindow("splash")
 			errStr := fmt.Sprintf("%v", r)
 			utilLog.Printf("Recovered from splash screen creation panic: %v", errStr)
 			if strings.Contains(strings.ToLower(errStr), "apiunavailable") || strings.Contains(strings.ToLower(errStr), "wgl") || strings.Contains(strings.ToLower(errStr), "opengl") {
@@ -576,6 +625,7 @@ func (sa *SpiceApp) CreateSplashScreen(seconds int) {
 	}
 
 	// Show the splash screen immediately after creation
+	sa.beginForegroundWindow("splash")
 	sa.splash.Show()
 
 	// Hide the splash screen after the animation loop
@@ -588,7 +638,7 @@ func (sa *SpiceApp) CreateSplashScreen(seconds int) {
 				sa.splash.Hide() // Close the splash window
 				sa.splash = nil
 			}
-			sa.os.TransformToBackground() // Transform the app to background state
+			sa.endForegroundWindow("splash") // Transform the app to background state once idle
 		})
 	}()
 }
@@ -603,8 +653,9 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		return
 	}
 
+	prefsStart := time.Now()
 	monBounds := activeMonitorBounds()
-	sa.os.TransformToForeground()
+	sa.beginForegroundWindow("prefs")
 
 	// If window already exists, just show it and switch tab if requested
 	if sa.prefsWindow != nil {
@@ -617,6 +668,7 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		centerWindowOnMonitor(sa.prefsWindow, monBounds)
 		sa.prefsWindow.Show()
 		sa.prefsWindow.RequestFocus()
+		utilLog.Debugf("CreatePreferencesWindow (existing): finished in %dms", time.Since(prefsStart).Milliseconds())
 		if initialTab == "" {
 			pw := sa.prefsWindow
 			sa.scheduleStoreReviewForWindow(pw, func() bool { return sa.prefsWindow == pw })
@@ -640,6 +692,7 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 	}()
 
 	if prefsWindow == nil {
+		sa.endForegroundWindow("prefs")
 		utilLog.Println("Preferences window creation failed (returned nil or recovered)")
 		ShowNativeFallbackAlert(i18n.T("Graphics Error"), i18n.T("Spice requires OpenGL 2.0+ or hardware acceleration to show windows. The application will continue to run in the background. Please try rebooting your machine to restore graphics functionality."))
 		return
@@ -656,6 +709,7 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 				// Clean up the broken window reference
 				sa.prefsWindow = nil
 				sa.prefsTabs = nil
+				sa.endForegroundWindow("prefs")
 			}
 		}()
 
@@ -664,12 +718,16 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 		// Build and bind the UI contents first, so the layout engine knows existing elements.
 		// Dialogs requested while building (e.g. the browser extension's Add Query dialog) are
 		// queued until the window has its real size; see showQueuedDialogs below.
+		rebuildStart := time.Now()
 		sm := sa.rebuildPreferencesContent(initialTab, true)
+		rebuildDur := time.Since(rebuildStart)
 
 		// Fyne is notoriously stubborn about window minimum sizes.
 		// Since UI scales dynamically, we cannot rely on hardcoded logical or physical sizes.
 		// We read the layout engine's absolute Minimum Size for this content:
+		minSizeStart := time.Now()
 		minSize := prefsWindow.Content().MinSize()
+		minSizeDur := time.Since(minSizeStart)
 
 		// The user concluded that ~700 logical pixels at 175% Windows scaling was the perfect physical width.
 		// 700 * 1.75 = 1225 physical pixels.
@@ -706,18 +764,21 @@ func (sa *SpiceApp) CreatePreferencesWindow(initialTab string) {
 			}
 		}
 		prefsWindow.SetOnClosed(func() {
-			sa.os.TransformToBackground()
 			sa.prefsWindow = nil // Clear reference on close
 			sa.prefsTabs = nil   // Clear tabs reference
+			sa.endForegroundWindow("prefs")
 		})
 
 		// Now that targetWidth and targetHeight are guaranteed to be >= MinSize,
 		// we can safely call Resize before Show. This ensures macOS and Wayland
 		// allocate the correct framebuffer size before the first paint, preventing
 		// viewport clipping and the need for manual resizing/refresh hacks.
+		showStart := time.Now()
 		prefsWindow.Resize(fyne.NewSize(targetWidth, targetHeight))
 		centerWindowOnMonitor(prefsWindow, monBounds)
 		prefsWindow.Show()
+		utilLog.Debugf("CreatePreferencesWindow: rebuild=%dms minSize=%dms show=%dms total=%dms",
+			rebuildDur.Milliseconds(), minSizeDur.Milliseconds(), time.Since(showStart).Milliseconds(), time.Since(prefsStart).Milliseconds())
 
 		// Only now does the window have its real size. A dialog shown earlier would be
 		// permanently clamped by Fyne to the tiny pre-Show canvas (narrow Add Query popup).
@@ -1335,6 +1396,7 @@ func (sa *SpiceApp) CreateAboutSplash() {
 	splashWindow.Resize(fyne.NewSize(300, 300)) // Scaled to 300px (Original)
 	centerWindowOnMonitor(splashWindow, activeMonitorBounds())
 	sa.splash = splashWindow
+	sa.beginForegroundWindow("about")
 	sa.splash.Show()
 
 	// Start manual animation loop with pre-rendered frames
@@ -1345,7 +1407,7 @@ func (sa *SpiceApp) CreateAboutSplash() {
 					sa.splash.Hide()
 					sa.splash = nil
 				}
-				sa.os.TransformToBackground()
+				sa.endForegroundWindow("about")
 			})
 		}()
 
@@ -1643,7 +1705,8 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 		return
 	}
 
-	sa.os.TransformToForeground()
+	tuneToken := fmt.Sprintf("tune-%d", sa.tuneSeq.Add(1))
+	sa.beginForegroundWindow(tuneToken)
 
 	if displayLabel == "" {
 		displayLabel = fmt.Sprintf("%s %d", i18n.T("Display"), monitorID+1)
@@ -1666,6 +1729,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 	}()
 
 	if w == nil {
+		sa.endForegroundWindow(tuneToken)
 		utilLog.Println("Anchor popup window creation failed (returned nil or recovered)")
 		return
 	}
@@ -1993,7 +2057,7 @@ func (sa *SpiceApp) ShowTuneImagePopup(monitorID int, displayLabel string, monit
 
 	w.SetOnClosed(func() {
 		tuneOpen.Store(false)
-		sa.os.TransformToBackground()
+		sa.endForegroundWindow(tuneToken)
 		if onClose != nil {
 			onClose()
 		}

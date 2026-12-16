@@ -44,8 +44,9 @@ type SettingsManager struct {
 	// queueDialogs holds back dialogs requested while a brand-new preferences window is still
 	// being built (no content/size yet). Fyne permanently clamps an overlay shown on a not-yet-sized
 	// canvas to that tiny size, so CreatePreferencesWindow shows them via showQueuedDialogs() after Show().
-	queueDialogs  bool
-	queuedDialogs []func()
+	queueDialogs            bool
+	queuedDialogs           []func()
+	cachedDisplayBadgeWidth float32
 }
 
 type managedWidget struct {
@@ -2049,7 +2050,7 @@ func (sm *SettingsManager) renderHorizontalRowWithGroup(v schema.HorizontalRowIt
 			var onBadgeChanged func()
 			if group != nil {
 				if v.Layout == schema.RowLayoutHBoxSpacer && i > 0 {
-					group.setColMinWidth(i-1, minDisplayBadgeWidth())
+					group.setColMinWidth(i-1, sm.displayBadgeMinWidth())
 				}
 				onBadgeChanged = group.refresh
 			}
@@ -2303,9 +2304,10 @@ type queryRowWidgets struct {
 // and it scrolls naturally as part of the enclosing panel VScroll (avoiding 1-row widget.List collapse).
 type queryListWidget struct {
 	widget.BaseWidget
-	box    *fyne.Container
-	rows   []queryRowWidgets
-	syncFn func()
+	box      *fyne.Container
+	rows     []queryRowWidgets
+	colGroup *tabularRowGroup
+	syncFn   func()
 }
 
 func (q *queryListWidget) CreateRenderer() fyne.WidgetRenderer {
@@ -2559,15 +2561,17 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 			for i, q := range queries {
 				bindRow(&ql.rows[i], q, checkedCount)
 			}
+			ql.colGroup.invalidate()
 			ql.box.Refresh()
 			return
 		}
 
 		colGroup := newTabularRowGroup(map[int]float32{
-			1: minDisplayBadgeWidth(),
+			1: sm.displayBadgeMinWidth(),
 		}, func() {
 			ql.box.Refresh()
 		})
+		ql.colGroup = colGroup
 		newRows := make([]queryRowWidgets, len(queries))
 		objects := make([]fyne.CanvasObject, len(queries))
 		for i, q := range queries {
@@ -2638,6 +2642,17 @@ func truncateDisplayBadgeLabel(s string, maxRunes int) string {
 		return string(runes)
 	}
 	return string(runes[:maxRunes-1]) + "…"
+}
+
+func (sm *SettingsManager) displayBadgeMinWidth() float32 {
+	if sm != nil && sm.cachedDisplayBadgeWidth > 0 {
+		return sm.cachedDisplayBadgeWidth
+	}
+	w := minDisplayBadgeWidth()
+	if sm != nil {
+		sm.cachedDisplayBadgeWidth = w
+	}
+	return w
 }
 
 func minDisplayBadgeWidth() float32 {
@@ -3018,107 +3033,116 @@ func (sm *SettingsManager) RenderTabs(t schema.TabsSchema) fyne.CanvasObject {
 }
 
 // RenderAccordion takes a declarative accordion schema and renders an interactive collapsing container.
+// Collapsed items are rendered lazily on first open and cached thereafter to preserve widget state
+// and SettingsManager bindings across header refreshes while keeping Preferences open latency minimal.
 func (sm *SettingsManager) RenderAccordion(a schema.AccordionSchema) fyne.CanvasObject {
 	accordionContainer := container.NewStack()
 
 	items := a.Items
 
-	// Pre-render content objects once to preserve widget state and bindings across header refreshes
+	// Lazily render each accordion panel on first open and cache it to preserve widget state and bindings.
 	renderedContents := make([]fyne.CanvasObject, len(items))
-	for i, item := range items {
-		if item.Content != nil {
-			renderedContents[i] = sm.RenderSchema(*item.Content)
+	ensureRendered := func(index int) fyne.CanvasObject {
+		if index < 0 || index >= len(items) {
+			return nil
 		}
+		if renderedContents[index] == nil && items[index].Content != nil {
+			renderedContents[index] = sm.RenderSchema(*items[index].Content)
+			if sm.checkAndEnableApply != nil {
+				sm.checkAndEnableApply()
+			}
+		}
+		return renderedContents[index]
 	}
 
-	var refreshAccordion func()
-	refreshAccordion = func() {
-		fyne.Do(func() {
-			if len(items) == 0 {
-				msg := a.EmptyMessage
-				if msg == "" {
-					msg = i18n.T("No items available.")
-				}
-				accordionContainer.Objects = []fyne.CanvasObject{widget.NewLabel(msg)}
-				accordionContainer.Refresh()
-				return
+	var buildAccordion func()
+	buildAccordion = func() {
+		if len(items) == 0 {
+			msg := a.EmptyMessage
+			if msg == "" {
+				msg = i18n.T("No items available.")
 			}
-
-			topHeaders := container.NewVBox()
-			bottomHeaders := container.NewVBox()
-			var centerContent fyne.CanvasObject
-			foundOpen := false
-
-			for i := range items {
-				index := i
-				item := &items[index]
-
-				var arrowIcon fyne.Resource
-				if item.Open {
-					arrowIcon = theme.MoveDownIcon()
-				} else {
-					arrowIcon = theme.NavigateNextIcon()
-				}
-
-				onTapped := func() {
-					if item.Open {
-						item.Open = false
-						nextIndex := (index + 1) % len(items)
-						items[nextIndex].Open = true
-					} else {
-						for j := range items {
-							items[j].Open = (j == index)
-						}
-					}
-					refreshAccordion()
-				}
-
-				bgBtn := widget.NewButton("", onTapped)
-				bgBtn.Alignment = widget.ButtonAlignLeading
-
-				title := item.Title
-				if item.TitleFunc != nil {
-					title = item.TitleFunc()
-				}
-
-				titleLabel := widget.NewLabel(title)
-				titleLabel.TextStyle = fyne.TextStyle{Bold: item.Open}
-
-				headerContent := container.NewHBox(
-					widget.NewIcon(arrowIcon),
-				)
-				var headerIcon fyne.Resource
-				if len(item.IconBytes) > 0 {
-					headerIcon = fyne.NewStaticResource(item.IconName, item.IconBytes)
-				} else if item.IconName != "" {
-					headerIcon = sm.resolveIcon(item.IconName)
-				}
-				if headerIcon != nil {
-					headerContent.Add(widget.NewIcon(headerIcon))
-				}
-				headerContent.Add(titleLabel)
-
-				headerStack := container.NewStack(bgBtn, container.NewPadded(headerContent))
-
-				if item.Open {
-					topHeaders.Add(headerStack)
-					if index < len(renderedContents) {
-						centerContent = renderedContents[index]
-					}
-					foundOpen = true
-				} else {
-					if foundOpen {
-						bottomHeaders.Add(headerStack)
-					} else {
-						topHeaders.Add(headerStack)
-					}
-				}
-			}
-
-			content := container.NewBorder(topHeaders, bottomHeaders, nil, nil, centerContent)
-			accordionContainer.Objects = []fyne.CanvasObject{content}
+			accordionContainer.Objects = []fyne.CanvasObject{widget.NewLabel(msg)}
 			accordionContainer.Refresh()
-		})
+			return
+		}
+
+		topHeaders := container.NewVBox()
+		bottomHeaders := container.NewVBox()
+		var centerContent fyne.CanvasObject
+		foundOpen := false
+
+		for i := range items {
+			index := i
+			item := &items[index]
+
+			var arrowIcon fyne.Resource
+			if item.Open {
+				arrowIcon = theme.MoveDownIcon()
+			} else {
+				arrowIcon = theme.NavigateNextIcon()
+			}
+
+			onTapped := func() {
+				if item.Open {
+					item.Open = false
+					nextIndex := (index + 1) % len(items)
+					items[nextIndex].Open = true
+				} else {
+					for j := range items {
+						items[j].Open = (j == index)
+					}
+				}
+				buildAccordion()
+			}
+
+			bgBtn := widget.NewButton("", onTapped)
+			bgBtn.Alignment = widget.ButtonAlignLeading
+
+			title := item.Title
+			if item.TitleFunc != nil {
+				title = item.TitleFunc()
+			}
+
+			titleLabel := widget.NewLabel(title)
+			titleLabel.TextStyle = fyne.TextStyle{Bold: item.Open}
+
+			headerContent := container.NewHBox(
+				widget.NewIcon(arrowIcon),
+			)
+			var headerIcon fyne.Resource
+			if len(item.IconBytes) > 0 {
+				headerIcon = fyne.NewStaticResource(item.IconName, item.IconBytes)
+			} else if item.IconName != "" {
+				headerIcon = sm.resolveIcon(item.IconName)
+			}
+			if headerIcon != nil {
+				headerContent.Add(widget.NewIcon(headerIcon))
+			}
+			headerContent.Add(titleLabel)
+
+			headerStack := container.NewStack(bgBtn, container.NewPadded(headerContent))
+
+			if item.Open {
+				topHeaders.Add(headerStack)
+				centerContent = ensureRendered(index)
+				foundOpen = true
+			} else {
+				if foundOpen {
+					bottomHeaders.Add(headerStack)
+				} else {
+					topHeaders.Add(headerStack)
+				}
+			}
+		}
+
+		content := container.NewBorder(topHeaders, bottomHeaders, nil, nil, centerContent)
+		accordionContainer.Objects = []fyne.CanvasObject{content}
+		accordionContainer.Refresh()
+	}
+
+	refreshAccordion := func() {
+		fyne.Do(buildAccordion)
 	}
 
 	sm.RegisterOnSettingsSaved(func() {
@@ -3128,7 +3152,7 @@ func (sm *SettingsManager) RenderAccordion(a schema.AccordionSchema) fyne.Canvas
 		refreshAccordion()
 	})
 
-	refreshAccordion()
+	buildAccordion()
 	return accordionContainer
 }
 

@@ -19,6 +19,10 @@ var (
 	translations    = make(map[string]map[string]string)
 	currentLanguage string
 	mu              sync.RWMutex
+
+	osLocaleOnce     sync.Once
+	cachedOSLocale   string
+	osLocaleDetector = detectOSLocale
 )
 
 func init() {
@@ -83,13 +87,20 @@ func mapLocaleToCode(raw string) string {
 	return "en"
 }
 
+func getCachedOSLocale() string {
+	osLocaleOnce.Do(func() {
+		cachedOSLocale = mapLocaleToCode(osLocaleDetector())
+	})
+	return cachedOSLocale
+}
+
 func getEffectiveLanguage() string {
 	mu.RLock()
 	code := currentLanguage
 	mu.RUnlock()
 
 	if code == "" {
-		code = mapLocaleToCode(detectOSLocale())
+		return getCachedOSLocale()
 	}
 	return code
 }
