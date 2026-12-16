@@ -8,7 +8,6 @@ import (
 	"sync"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
-	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 	"github.com/dixieflatline76/Spice/v3/util/log"
@@ -25,14 +24,6 @@ const (
 	keyP     = hotkey.KeyP
 	keyO     = hotkey.KeyO
 	keyD     = hotkey.KeyD
-
-	// Anchor shortcuts (WASD + Q/E)
-	keyQ = hotkey.KeyQ // Auto
-	keyW = hotkey.KeyW // Up
-	keyE = hotkey.KeyE // Center
-	keyA = hotkey.KeyA // Left
-	keyS = hotkey.KeyS // Down
-	// keyD already defined above for Sync — reused for Anchor Right
 
 	// Shuffle + Info shortcuts
 	keyR = hotkey.KeyR // Shuffle
@@ -150,56 +141,79 @@ func doStartListeners(mgr ui.PluginManager) {
 
 	// --- 1. Targeted Handlers (Base Modifier + [1-9] + Key) ---
 	// These only trigger if a number key 1-9 is held.
-	hkTargetedNext := hotkey.New([]hotkey.Modifier{modBase}, keyRight)
-	hkTargetedPrev := hotkey.New([]hotkey.Modifier{modBase}, keyLeft)
-	hkTargetedTrash := hotkey.New([]hotkey.Modifier{modBase}, keyDown)
-	hkTargetedFav := hotkey.New([]hotkey.Modifier{modBase}, keyUp)
-	hkTargetedPause := hotkey.New([]hotkey.Modifier{modBase}, keyP)
+	targetedActions := map[hotkey.Key]func(){
+		keyRight: func() {
+			handleTargeted(mgr, func(mid int) string {
+				return runTargetedNext(wp, mid)
+			})
+		},
+		keyLeft: func() {
+			handleTargeted(mgr, func(mid int) string {
+				return runTargetedPrev(wp, mid)
+			})
+		},
+		keyDown: func() {
+			handleTargeted(mgr, func(mid int) string {
+				if wp != nil {
+					wp.DeleteCurrentImage(mid)
+					return i18n.Tf("Display {{.ID}}: Image Blocked", map[string]any{"ID": mid + 1})
+				}
+				return ""
+			})
+		},
+		keyUp: func() {
+			handleTargeted(mgr, func(mid int) string {
+				if wp != nil {
+					wp.TriggerFavorite(mid)
+					return "" // Plugin handles its own notifications
+				}
+				return ""
+			})
+		},
+		keyP: func() {
+			handleTargeted(mgr, func(mid int) string {
+				if wp != nil {
+					wp.TogglePauseMonitorAction(mid)
+				}
+				return ""
+			})
+		},
+		keyR: func() {
+			handleTargeted(mgr, func(mid int) string {
+				if wp != nil {
+					wp.TriggerShuffle(mid)
+					return i18n.Tf("Display {{.ID}}: Shuffled", map[string]any{"ID": mid + 1})
+				}
+				return ""
+			})
+		},
+		keyI: func() {
+			handleTargeted(mgr, func(mid int) string {
+				if wp != nil {
+					wp.ViewCurrentImageOnWeb(mid)
+				}
+				return ""
+			})
+		},
+		keyF: func() {
+			handleTargeted(mgr, func(mid int) string {
+				return runTargetedFrameToggle(wallpaper.GetInstance(), mid)
+			})
+		},
+	}
+
+	for _, spec := range targetedHotkeySpecs(wp == nil || wp.IsFrameToggleShortcutAllowed()) {
+		if action, ok := targetedActions[spec.key]; ok {
+			hk := hotkey.New([]hotkey.Modifier{modBase}, spec.key)
+			registerAndListenTargeted(hk, spec.name, action)
+		}
+	}
+
+	// --- 2. Global Handlers (Base + Extra Modifier + Key) ---
 	hkGlobalPause := hotkey.New([]hotkey.Modifier{modBase, modExtra}, keyP)
+	hkGlobalShuffle := hotkey.New([]hotkey.Modifier{modBase, modExtra}, keyR)
+	hkGlobalInfo := hotkey.New([]hotkey.Modifier{modBase, modExtra}, keyI)
 
-	// Register Targeted listeners
-	registerAndListenTargeted(hkTargetedNext, "Targeted Next", func() {
-		handleTargeted(mgr, func(mid int) string {
-			return runTargetedNext(wp, mid)
-		})
-	})
-
-	registerAndListenTargeted(hkTargetedPrev, "Targeted Previous", func() {
-		handleTargeted(mgr, func(mid int) string {
-			return runTargetedPrev(wp, mid)
-		})
-	})
-
-	registerAndListenTargeted(hkTargetedTrash, "Targeted Trash", func() {
-		handleTargeted(mgr, func(mid int) string {
-			if wp != nil {
-				wp.DeleteCurrentImage(mid)
-				return i18n.Tf("Display {{.ID}}: Image Blocked", map[string]any{"ID": mid + 1})
-			}
-			return ""
-		})
-	})
-
-	registerAndListenTargeted(hkTargetedFav, "Targeted Favorite", func() {
-		handleTargeted(mgr, func(mid int) string {
-			if wp != nil {
-				wp.TriggerFavorite(mid)
-				return "" // Plugin handles its own notifications
-			}
-			return ""
-		})
-	})
-
-	registerAndListenTargeted(hkTargetedPause, "Targeted Pause", func() {
-		handleTargeted(mgr, func(mid int) string {
-			if wp != nil {
-				wp.TogglePauseMonitorAction(mid)
-			}
-			return ""
-		})
-	})
-
-	// Register Global listeners
 	registerAndListen(hkGlobalNext, "Global Next", func() {
 		if wp != nil && !isFocusModeSuppressed(wp) {
 			wp.SetNextWallpaper(-1, true)
@@ -230,64 +244,10 @@ func doStartListeners(mgr ui.PluginManager) {
 		}
 	})
 
-	// --- 3. Anchor Shortcuts (Targeted: modBase + WASD/QE) ---
-	hkAnchorQ := hotkey.New([]hotkey.Modifier{modBase}, keyQ)
-	hkAnchorW := hotkey.New([]hotkey.Modifier{modBase}, keyW)
-	hkAnchorE := hotkey.New([]hotkey.Modifier{modBase}, keyE)
-	hkAnchorA := hotkey.New([]hotkey.Modifier{modBase}, keyA)
-	hkAnchorS := hotkey.New([]hotkey.Modifier{modBase}, keyS)
-	hkAnchorD := hotkey.New([]hotkey.Modifier{modBase}, keyD)
-
-	registerAndListenTargeted(hkAnchorQ, "Anchor Auto", func() {
-		handleAnchor(mgr, provider.AnchorAuto)
-	})
-	registerAndListenTargeted(hkAnchorW, "Anchor Up", func() {
-		handleAnchor(mgr, provider.AnchorTopCenter)
-	})
-	registerAndListenTargeted(hkAnchorE, "Anchor Center", func() {
-		handleAnchor(mgr, provider.AnchorMiddleCenter)
-	})
-	registerAndListenTargeted(hkAnchorA, "Anchor Left", func() {
-		handleAnchor(mgr, provider.AnchorMiddleLeft)
-	})
-	registerAndListenTargeted(hkAnchorS, "Anchor Down", func() {
-		handleAnchor(mgr, provider.AnchorBottomCenter)
-	})
-	registerAndListenTargeted(hkAnchorD, "Anchor Right", func() {
-		handleAnchor(mgr, provider.AnchorMiddleRight)
-	})
-
-	// --- 4. Shuffle Shortcuts ---
-	hkTargetedShuffle := hotkey.New([]hotkey.Modifier{modBase}, keyR)
-	hkGlobalShuffle := hotkey.New([]hotkey.Modifier{modBase, modExtra}, keyR)
-
-	registerAndListenTargeted(hkTargetedShuffle, "Targeted Shuffle", func() {
-		handleTargeted(mgr, func(mid int) string {
-			if wp != nil {
-				wp.TriggerShuffle(mid)
-				return i18n.Tf("Display {{.ID}}: Shuffled", map[string]any{"ID": mid + 1})
-			}
-			return ""
-		})
-	})
-
 	registerAndListen(hkGlobalShuffle, "Global Shuffle", func() {
 		if wp != nil && !isFocusModeSuppressed(wp) {
 			wp.TriggerShuffle(-1)
 		}
-	})
-
-	// --- 5. Info Shortcuts ---
-	hkTargetedInfo := hotkey.New([]hotkey.Modifier{modBase}, keyI)
-	hkGlobalInfo := hotkey.New([]hotkey.Modifier{modBase, modExtra}, keyI)
-
-	registerAndListenTargeted(hkTargetedInfo, "Targeted Info", func() {
-		handleTargeted(mgr, func(mid int) string {
-			if wp != nil {
-				wp.ViewCurrentImageOnWeb(mid)
-			}
-			return ""
-		})
 	})
 
 	registerAndListen(hkGlobalInfo, "Info (Primary Display)", func() {
@@ -296,22 +256,36 @@ func doStartListeners(mgr ui.PluginManager) {
 		}
 	})
 
-	// --- 6. Full Edition Shortcuts (Virtual Frame Toggle + Focus Mode) ---
-	if wp == nil || wp.IsFrameToggleShortcutAllowed() {
-		hkTargetedFrame := hotkey.New([]hotkey.Modifier{modBase}, keyF)
-		registerAndListenTargeted(hkTargetedFrame, "Targeted Virtual Frame", func() {
-			handleTargeted(mgr, func(mid int) string {
-				return runTargetedFrameToggle(wallpaper.GetInstance(), mid)
-			})
-		})
-	}
-
 	if wp == nil || wp.IsFocusModeAllowed() {
 		hkFocusMode := hotkey.New([]hotkey.Modifier{modBase, modExtra}, keyZ)
 		registerAndListen(hkFocusMode, "Focus Mode", func() {
 			runGlobalFocusModeToggle(wallpaper.GetInstance())
 		})
 	}
+}
+
+type targetedHotkeySpec struct {
+	name string
+	key  hotkey.Key
+}
+
+// targetedHotkeySpecs returns the canonical list of single-modifier targeted shortcuts.
+// Crop anchor keys (Q/W/E/A/S/D) are intentionally omitted to avoid swallowing core OS chords
+// such as Cmd+Q/W/A/S/D/E on macOS.
+func targetedHotkeySpecs(allowFrameToggle bool) []targetedHotkeySpec {
+	specs := []targetedHotkeySpec{
+		{name: "Targeted Next", key: keyRight},
+		{name: "Targeted Previous", key: keyLeft},
+		{name: "Targeted Trash", key: keyDown},
+		{name: "Targeted Favorite", key: keyUp},
+		{name: "Targeted Pause", key: keyP},
+		{name: "Targeted Shuffle", key: keyR},
+		{name: "Targeted Info", key: keyI},
+	}
+	if allowFrameToggle {
+		specs = append(specs, targetedHotkeySpec{name: "Targeted Virtual Frame", key: keyF})
+	}
+	return specs
 }
 
 func registerAndListen(hk *hotkey.Hotkey, name string, action func()) {
@@ -443,16 +417,4 @@ func runGlobalFocusModeToggle(ctrl editionHotkeyController) {
 	if err := ctrl.ToggleFocusMode(); err != nil {
 		log.Debugf("[Hotkey] Focus Mode toggle rejected: %v", err)
 	}
-}
-
-// handleAnchor sets a crop anchor on the targeted monitor and sends a notification.
-func handleAnchor(mgr ui.PluginManager, anchor provider.CropAnchor) {
-	handleTargeted(mgr, func(mid int) string {
-		wp := wallpaper.GetInstance()
-		if wp != nil {
-			wp.SetTuningOptions(mid, provider.TuningOptions{Anchor: anchor})
-			return i18n.Tf("Display {{.ID}}: Anchor {{.Anchor}}", map[string]any{"ID": mid + 1, "Anchor": anchor.String()})
-		}
-		return ""
-	})
 }

@@ -97,12 +97,6 @@ Hold a **number key (1–9)** alongside the modifier to target a specific displa
 | **Shuffle** | `Alt` + `N` + `R` | `Command` + `N` + `R` |
 | **Info** | `Alt` + `N` + `I` | `Command` + `N` + `I` |
 | **Toggle Virtual Frame** | `Alt` + `N` + `F` | `Command` + `N` + `F` |
-| **Tune Up** | `Alt` + `N` + `W` | `Command` + `N` + `W` |
-| **Tune Down** | `Alt` + `N` + `S` | `Command` + `N` + `S` |
-| **Tune Left** | `Alt` + `N` + `A` | `Command` + `N` + `A` |
-| **Tune Right** | `Alt` + `N` + `D` | `Command` + `N` + `D` |
-| **Tune Center** | `Alt` + `N` + `E` | `Command` + `N` + `E` |
-| **Tune Auto** | `Alt` + `N` + `Q` | `Command` + `N` + `Q` |
 
 **Example:** To skip the wallpaper on your second monitor, press and hold `Alt` (Windows) or `Command` (macOS), tap `2`, and press `→`. 
 
@@ -210,20 +204,6 @@ By default, Spice uses a combination of face detection and entropy analysis to f
 If you prefer cropping instead of framing, the Tune popup provides a 3×3 crop anchor grid to hint which region to keep when cropping.
 - Select a direction: the wallpaper is immediately re-cropped to emphasize that region.
 - Select **Auto** to return to the intelligent default.
-
-**Keyboard Shortcuts (WASD Layout):**
-You can set crop anchors directly from the keyboard using the same targeted modifier pattern as other shortcuts. Hold a number key (1-9) to target a specific display.
-
-| Key | Action |
-| :--- | :--- |
-| `W` | Tune Up ↑ |
-| `A` | Tune Left ← |
-| `S` | Tune Down ↓ |
-| `D` | Tune Right → |
-| `E` | Tune Center ● |
-| `Q` | Auto (pipeline default) |
-
-**Example:** To anchor the wallpaper on Display 2 to the top of the image, press and hold `Alt` (Windows) or `Command` (macOS), tap `2`, and press `W`.
 
 > **Note:** Tune Image features require **Smart Fit Mode** to be set to either *Quality* or *Flexibility*. When Smart Fit is *Disabled*, images are not processed.
 
