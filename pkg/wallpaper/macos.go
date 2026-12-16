@@ -138,11 +138,16 @@ func (m *macOSOS) GetMonitors() ([]Monitor, error) {
 		if devPath == "" {
 			devPath = monName
 		}
+		pxW, pxH := resolveMacOSMonitorPixels(
+			int(info.width), int(info.height),
+			int(info.nativeWidth), int(info.nativeHeight),
+			float64(info.scale),
+		)
 		monitors = append(monitors, Monitor{
 			ID:         i,
 			Name:       monName,
 			DevicePath: devPath,
-			Rect:       image.Rect(0, 0, int(info.width), int(info.height)),
+			Rect:       image.Rect(0, 0, pxW, pxH),
 			Bounds:     image.Rect(bx, by, bx+int(info.boundsW), by+int(info.boundsH)),
 			Primary:    i == 0, // [NSScreen screens][0] is always the menu-bar (primary) display
 		})

@@ -8,42 +8,59 @@ package ui
 #cgo LDFLAGS: -framework Foundation -framework AppKit
 
 #import <AppKit/AppKit.h>
+#import <dispatch/dispatch.h>
 
-// NSApplicationActivationPolicyRegular is a normal, foreground application.
-// It has a Dock icon and a menu bar.
-const NSApplicationActivationPolicy Regular = 0;
+// transformToForeground promotes the app to Regular policy (visible Dock icon)
+// and brings it to the foreground on the Cocoa main thread.
+void transformToForeground(void) {
+    dispatch_block_t block = ^{
+        @autoreleasepool {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
 
-// NSApplicationActivationPolicyAccessory is a background application.
-// It has no Dock icon and does not appear in the Force Quit window.
-const NSApplicationActivationPolicy Accessory = 1;
-
-// setActivationPolicy activates the application and sets its activation policy.
-// This is the magic that makes the Dock icon appear or disappear.
-void setActivationPolicy(long policy) {
-    [NSApp setActivationPolicy:policy];
-    // For the change to take effect, we must activate the app.
-    // When transforming to foreground, this brings it forward.
-    // When transforming to background, this seems to be necessary to
-    // "commit" the policy change.
-    [NSApp activateIgnoringOtherApps:YES];
+// transformToBackground demotes the app to Accessory policy (no Dock icon,
+// menu-bar NSStatusItem stays visible and interactive) on the Cocoa main thread.
+// Crucially, it never calls activateIgnoringOtherApps:YES and yields active
+// status if still active so macOS cleanly removes the Dock tile.
+void transformToBackground(void) {
+    dispatch_block_t block = ^{
+        @autoreleasepool {
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            if ([NSApp isActive]) {
+                [NSApp deactivate];
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
 }
 */
 import "C"
 
 import "fyne.io/fyne/v2"
 
-// linuxOS implements the OS interface for Linux (comment copy-paste error in original file).
-// implements the OS interface for Darwin.
+// darwinOS implements the OS interface for macOS.
 type darwinOS struct{}
 
 // TransformToForeground changes the application to be a regular app with a Dock icon.
 func (d *darwinOS) TransformToForeground() {
-	C.setActivationPolicy(C.Regular)
+	C.transformToForeground()
 }
 
-// TransformToBackground changes the application to be a background-only app.
+// TransformToBackground changes the application to be a background-only accessory app.
 func (d *darwinOS) TransformToBackground() {
-	C.setActivationPolicy(C.Accessory)
+	C.transformToBackground()
 }
 
 // getOS returns a new instance of the darwinOS struct.
@@ -53,7 +70,16 @@ func getOS() OS {
 
 // SetupLifecycle sets up OS-specific lifecycle hooks.
 func (d *darwinOS) SetupLifecycle(app fyne.App, sa *SpiceApp) {
-	// No specific lifecycle hooks for macOS yet.
+	if app == nil || sa == nil {
+		return
+	}
+	app.Lifecycle().SetOnStarted(func() {
+		// GLFW 3.4 unconditionally sets NSApplicationActivationPolicyRegular during
+		// glfwInit(), overriding LSUIElement=true in Info.plist. If no Spice window
+		// is open at startup (e.g., App Store headless-first launch), restore
+		// Accessory policy on the main thread once GLFW has finished initializing.
+		sa.ensureBackgroundIfIdle()
+	})
 }
 
 // SetTrayTooltip is a no-op on macOS.

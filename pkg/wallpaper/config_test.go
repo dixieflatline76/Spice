@@ -22,9 +22,51 @@ func TestGetConfig_Defaults(t *testing.T) {
 	// Check default values
 	assert.True(t, cfg.GetSmartFit())
 	assert.False(t, cfg.GetFaceBoostEnabled())
-	assert.True(t, cfg.GetFaceCropEnabled())                   // Changed to True by default
-	assert.Equal(t, SmartFitAggressive, cfg.GetSmartFitMode()) // Changed to Aggressive by default
+	assert.True(t, cfg.GetFaceCropEnabled())               // Changed to True by default
+	assert.Equal(t, SmartFitNormal, cfg.GetSmartFitMode()) // Quality by default (pairs with Balanced framing)
+	assert.Equal(t, FramingBalanced, cfg.GetVirtualFramingMode())
 	assert.Equal(t, FrequencyHourly, cfg.GetWallpaperChangeFrequency())
+}
+
+func TestGetSmartFitMode_MigrationAndDefaultFramingRescue(t *testing.T) {
+	t.Run("fresh install defaults to Quality + Balanced and rescues 4:3 on ultrawide", func(t *testing.T) {
+		ResetConfig()
+		p := NewMockPreferences()
+		cfg := GetConfig(p)
+
+		assert.Equal(t, SmartFitNormal, cfg.GetSmartFitMode())
+		assert.Equal(t, FramingBalanced, cfg.GetVirtualFramingMode())
+
+		base := NewSmartImageProcessor(nil, cfg, nil)
+		framer := NewVirtualFramer(base, cfg)
+		err := framer.CheckCompatibility(4000, 3000, 3440, 1440)
+		assert.ErrorIs(t, err, ErrRequiresVirtualFraming)
+	})
+
+	t.Run("legacy UnlockAspectRatio true migrates to Flexibility", func(t *testing.T) {
+		ResetConfig()
+		p := NewMockPreferences()
+		p.SetBool("UnlockAspectRatio", true)
+		cfg := GetConfig(p)
+		assert.Equal(t, SmartFitAggressive, cfg.GetSmartFitMode())
+	})
+
+	t.Run("legacy SmartFitPrefKey false migrates to SmartFitOff", func(t *testing.T) {
+		ResetConfig()
+		p := NewMockPreferences()
+		p.SetBool(SmartFitPrefKey, false)
+		cfg := GetConfig(p)
+		assert.Equal(t, SmartFitOff, cfg.GetSmartFitMode())
+	})
+
+	t.Run("explicit SmartFitModePrefKey overrides legacy keys", func(t *testing.T) {
+		ResetConfig()
+		p := NewMockPreferences()
+		p.SetBool("UnlockAspectRatio", false)
+		p.SetInt(SmartFitModePrefKey, int(SmartFitAggressive))
+		cfg := GetConfig(p)
+		assert.Equal(t, SmartFitAggressive, cfg.GetSmartFitMode())
+	})
 }
 
 func TestQueryManagement(t *testing.T) {

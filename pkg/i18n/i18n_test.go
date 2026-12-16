@@ -1,6 +1,8 @@
 package i18n
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -83,5 +85,46 @@ func TestMapLocaleToCode(t *testing.T) {
 		if got != tt.expected {
 			t.Errorf("mapLocaleToCode(%q) = %q; want %q", tt.locale, got, tt.expected)
 		}
+	}
+}
+
+func TestOSLocaleCachedAcrossCalls(t *testing.T) {
+	origDetector := osLocaleDetector
+	origOnce := &osLocaleOnce
+	_ = origOnce
+	t.Cleanup(func() {
+		osLocaleDetector = origDetector
+		osLocaleOnce = sync.Once{}
+		cachedOSLocale = ""
+		SetLanguage("System Default")
+	})
+
+	var calls atomic.Int32
+	osLocaleOnce = sync.Once{}
+	cachedOSLocale = ""
+	osLocaleDetector = func() string {
+		calls.Add(1)
+		return "de-DE"
+	}
+
+	SetLanguage("System Default")
+
+	for i := 0; i < 100; i++ {
+		if got := T("Preferences"); got == "" || got == "Preferences" {
+			t.Fatalf("expected German translation for Preferences, got %q", got)
+		}
+		_ = Tf("Are you sure you want to delete {{.Description}}?", map[string]any{"Description": "x"})
+		_ = TMap("UnknownKey", map[string]string{"de": "DeutschWert"})
+		_ = N("Preferences", 1)
+	}
+
+	// Switch to explicit language and back to System Default — OS locale must stay cached.
+	SetLanguage("fr")
+	_ = T("Preferences")
+	SetLanguage("System Default")
+	_ = T("Preferences")
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected OS locale detector to run exactly once, ran %d times", got)
 	}
 }

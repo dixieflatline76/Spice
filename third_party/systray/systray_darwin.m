@@ -1,6 +1,7 @@
 //go:build !ios
 
 #import <Cocoa/Cocoa.h>
+#import <objc/message.h>
 #include "systray.h"
 
 #if __MAC_OS_X_VERSION_MIN_REQUIRED < 101400
@@ -314,6 +315,14 @@ NSMenuItem *find_menu_item(NSMenu *ourMenu, NSNumber *menuId) {
     return;
   }
   menuItem.image = image;
+  // macOS 27+ (when linked against SDK 27+) defaults NSMenuItem.preferredImageVisibility
+  // to Automatic, which hides custom menu item images unless explicitly opted into
+  // NSMenuItemImageVisibilityVisible (1). Dispatch dynamically so older Xcode SDKs
+  // (e.g. macOS 15/26 CI runners) compile cleanly and macOS < 27 safely no-ops.
+  SEL sel = NSSelectorFromString(@"setPreferredImageVisibility:");
+  if ([menuItem respondsToSelector:sel]) {
+    ((void (*)(id, SEL, NSInteger))objc_msgSend)(menuItem, sel, 1);
+  }
 }
 
 - (void)show_menu

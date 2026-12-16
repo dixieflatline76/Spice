@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
+#import <IOKit/graphics/IOGraphicsTypes.h>
 
 // ensureMainThread runs a block on the main thread synchronously.
 // If already on the main thread, it runs directly to avoid deadlock.
@@ -39,14 +40,39 @@ int nativeGetScreenInfo(int index, NativeMonitorInfo *info) {
             info->index = index;
             info->width  = (int)(frame.size.width  * scale);
             info->height = (int)(frame.size.height * scale);
+            info->nativeWidth  = 0;
+            info->nativeHeight = 0;
+            info->scale = (double)scale;
 
             NSNumber *screenNum = [[screen deviceDescription] objectForKey:@"NSScreenNumber"];
             if (screenNum != nil) {
-                CGRect b = CGDisplayBounds((CGDirectDisplayID)[screenNum unsignedIntValue]);
+                CGDirectDisplayID dispID = (CGDirectDisplayID)[screenNum unsignedIntValue];
+                CGRect b = CGDisplayBounds(dispID);
                 info->boundsX = (int)b.origin.x;
                 info->boundsY = (int)b.origin.y;
                 info->boundsW = (int)b.size.width;
                 info->boundsH = (int)b.size.height;
+
+                NSDictionary *modeOpts = @{ (id)kCGDisplayShowDuplicateLowResolutionModes : @YES };
+                CFArrayRef modes = CGDisplayCopyAllDisplayModes(dispID, (CFDictionaryRef)modeOpts);
+                if (modes != NULL) {
+                    size_t bestW = 0, bestH = 0;
+                    CFIndex modeCount = CFArrayGetCount(modes);
+                    for (CFIndex j = 0; j < modeCount; j++) {
+                        CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, j);
+                        if ((CGDisplayModeGetIOFlags(mode) & kDisplayModeNativeFlag) != 0) {
+                            size_t pw = CGDisplayModeGetPixelWidth(mode);
+                            size_t ph = CGDisplayModeGetPixelHeight(mode);
+                            if (pw * ph > bestW * bestH) {
+                                bestW = pw;
+                                bestH = ph;
+                            }
+                        }
+                    }
+                    CFRelease(modes);
+                    info->nativeWidth  = (int)bestW;
+                    info->nativeHeight = (int)bestH;
+                }
             } else {
                 // NSScreen frame uses bottom-left origin; only correct for the main screen.
                 info->boundsX = (int)frame.origin.x;
