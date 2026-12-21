@@ -38,6 +38,12 @@ func TestCleanMetadataText(t *testing.T) {
 			want:     "Early work",
 		},
 		{
+			name:     "ignores greater-than inside single and double quoted html attributes",
+			raw:      `<a title="ratio 16 > 9" data-note='2 > 1' href="https://example.com">Golden Ratio</a>`,
+			maxRunes: 100,
+			want:     "Golden Ratio",
+		},
+		{
 			name:     "truncates cleanly on utf8 rune boundary with ellipsis",
 			raw:      "日本語のテスト文字列です",
 			maxRunes: 6,

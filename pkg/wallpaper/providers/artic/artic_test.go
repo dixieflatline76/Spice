@@ -307,6 +307,8 @@ func TestFetchArtworkDetails_DateAndDescription(t *testing.T) {
 	assert.Contains(t, seenFields, "date_display")
 	assert.Contains(t, seenFields, "short_description")
 	assert.Contains(t, seenFields, "medium_display")
+	assert.Equal(t, "Georges Seurat, French, 1859-1891", img.Artist)
+	assert.Equal(t, "Georges Seurat\nFrench, 1859-1891", img.Attribution)
 	assert.Equal(t, "1884/86", img.Year)
 	assert.Equal(t, "Masterpiece of pointillism. (Oil on canvas)", img.Description)
 

@@ -17,19 +17,31 @@ func CleanMetadataText(raw string, maxRunes int) string {
 	out.Grow(len(raw))
 	var tagBuf strings.Builder
 	inTag := false
+	var inQuote rune
 
 	for _, r := range raw {
 		switch {
-		case r == '<':
+		case !inTag && r == '<':
 			inTag = true
+			inQuote = 0
 			tagBuf.Reset()
-		case r == '>' && inTag:
-			inTag = false
-			if isBlockHTMLTag(tagBuf.String()) {
-				out.WriteByte(' ')
-			}
 		case inTag:
-			tagBuf.WriteRune(r)
+			if inQuote != 0 {
+				if r == inQuote {
+					inQuote = 0
+				}
+				tagBuf.WriteRune(r)
+			} else if r == '"' || r == '\'' {
+				inQuote = r
+				tagBuf.WriteRune(r)
+			} else if r == '>' {
+				inTag = false
+				if isBlockHTMLTag(tagBuf.String()) {
+					out.WriteByte(' ')
+				}
+			} else {
+				tagBuf.WriteRune(r)
+			}
 		default:
 			out.WriteRune(r)
 		}

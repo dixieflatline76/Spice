@@ -361,7 +361,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.I
 		ViewURL:     fmt.Sprintf("https://www.artic.edu/artworks/%d", result.Data.ID),
 		Attribution: result.Data.ArtistDisplay,
 		Title:       result.Data.Title,
-		Artist:      result.Data.ArtistDisplay,
+		Artist:      provider.CleanMetadataText(strings.ReplaceAll(result.Data.ArtistDisplay, "\n", ", "), 200),
 		Year:        result.Data.DateDisplay,
 		Description: desc,
 		Provider:    p.ID(),

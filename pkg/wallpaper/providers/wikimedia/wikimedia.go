@@ -394,7 +394,7 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 
 		title := provider.CleanMetadataText(info.ExtMetadata.ObjectName.Value, 200)
 		if title == "" {
-			title = provider.CleanMetadataText(strings.TrimPrefix(pageData.Title, "File:"), 200)
+			title = cleanWikimediaFileTitle(pageData.Title)
 		}
 		year := provider.CleanMetadataText(info.ExtMetadata.DateTimeOriginal.Value, 80)
 		desc := provider.CleanMetadataText(info.ExtMetadata.ImageDescription.Value, 500)
@@ -434,6 +434,19 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 	}
 
 	return allImages, nil
+}
+
+func cleanWikimediaFileTitle(pageTitle string) string {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(pageTitle), "File:"))
+	lower := strings.ToLower(s)
+	for _, ext := range []string{".jpeg", ".webp", ".tiff", ".jpg", ".png", ".gif", ".tif"} {
+		if strings.HasSuffix(lower, ext) {
+			s = s[:len(s)-len(ext)]
+			break
+		}
+	}
+	s = strings.ReplaceAll(s, "_", " ")
+	return provider.CleanMetadataText(s, 200)
 }
 
 func isUnsupportedWikimediaExtension(rawURL string) bool {

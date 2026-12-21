@@ -420,8 +420,10 @@ func TestWikimediaFetchImages_ExtractsRichExtMetadata(t *testing.T) {
 	assert.Equal(t, "Oil on canvas painted at Saint-Rémy-de-Provence.", starry.Description)
 
 	fallback := imgs[byID["202"]]
-	assert.Equal(t, "Alpine_Lake_Sunset.jpg", fallback.Title)
+	assert.Equal(t, "Alpine Lake Sunset", fallback.Title)
 	assert.Empty(t, fallback.Artist)
+	assert.Equal(t, "No Extension Title", cleanWikimediaFileTitle("File:No_Extension_Title"))
+	assert.Equal(t, "", cleanWikimediaFileTitle("File:   "))
 
 	// Cover file: query, empty imageinfo, page: portrait aspect skip, gimcontinue + gsroffset, missing page>1 token, unknown format, and HTTP error
 	tsExtra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

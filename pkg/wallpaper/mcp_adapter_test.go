@@ -729,9 +729,16 @@ func TestMCPAdapter_GetMCPState_RichMetadataFavoritesBackfillAndPexelsSlug(t *te
 	assert.Equal(t, "", derivePexelsSlugTitle("://bad-url"))
 	assert.Equal(t, "", derivePexelsSlugTitle("https://whvn.cc/lyjmyy"))
 	assert.Equal(t, "", derivePexelsSlugTitle("https://www.pexels.com/collections/abc/"))
+	assert.Equal(t, "", derivePexelsSlugTitle("https://www.pexels.com/photo/"))
 	assert.Equal(t, "", derivePexelsSlugTitle("https://www.pexels.com/photo/6102553/"))
 	assert.Equal(t, "", derivePexelsSlugTitle("https://www.pexels.com/photo/---12345/"))
 	assert.Equal(t, "Alpine lake", derivePexelsSlugTitle("https://www.pexels.com/photo/alpine-lake-12345/"))
+	assert.Equal(t, "Sunset over ocean", derivePexelsSlugTitle("https://www.pexels.com/photo/sunset-over-ocean/"))
+	assert.Equal(t, "Alpen see", derivePexelsSlugTitle("https://www.pexels.com/de-de/foto/alpen-see-12345/"))
+	assert.Equal(t, "Lac alpin", derivePexelsSlugTitle("https://www.pexels.com/fr-fr/photo/lac-alpin-98765/"))
+	assert.False(t, isAllASCIIDigits(""))
+	assert.False(t, isAllASCIIDigits("12a"))
+	assert.True(t, isAllASCIIDigits("6102553"))
 }
 
 type mcpStubQueryProvider struct {

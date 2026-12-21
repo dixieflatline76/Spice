@@ -199,22 +199,42 @@ func derivePexelsSlugTitle(rawURL string) string {
 	if err != nil || !strings.Contains(strings.ToLower(u.Host), "pexels.com") {
 		return ""
 	}
-	const prefix = "/photo/"
-	if !strings.HasPrefix(u.Path, prefix) {
+	lowerPath := strings.ToLower(u.Path)
+	idx := strings.Index(lowerPath, "/photo/")
+	prefixLen := len("/photo/")
+	if idx < 0 {
+		idx = strings.Index(lowerPath, "/foto/")
+		prefixLen = len("/foto/")
+	}
+	if idx < 0 {
 		return ""
 	}
-	slug := strings.Trim(strings.TrimPrefix(u.Path, prefix), "/")
-	lastDash := strings.LastIndex(slug, "-")
-	if lastDash <= 0 {
+	slug := strings.Trim(u.Path[idx+prefixLen:], "/")
+	if slug == "" || isAllASCIIDigits(slug) {
 		return ""
 	}
-	slug = strings.TrimSpace(strings.ReplaceAll(slug[:lastDash], "-", " "))
+	if lastDash := strings.LastIndex(slug, "-"); lastDash > 0 && isAllASCIIDigits(slug[lastDash+1:]) {
+		slug = slug[:lastDash]
+	}
+	slug = strings.Join(strings.Fields(strings.ReplaceAll(slug, "-", " ")), " ")
 	if slug == "" {
 		return ""
 	}
 	runes := []rune(slug)
 	runes[0] = unicode.ToUpper(runes[0])
 	return string(runes)
+}
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (wp *Plugin) validateMCPMonitorTarget(monitorID int, allowAll bool) (*MonitorController, error) {

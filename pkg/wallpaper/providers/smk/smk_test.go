@@ -228,6 +228,8 @@ func TestFetchArtworkDetails_TitleArtistYearAndTechniques(t *testing.T) {
 	imgThumb, err := p.fetchArtworkDetails(context.Background(), "KMS_THUMB")
 	require.NoError(t, err)
 	assert.Equal(t, "https://example.com/thumb.jpg", imgThumb.Path)
+	assert.Empty(t, imgThumb.Title, "Missing SMK titles must leave Title empty instead of 'Unknown'")
+	assert.Equal(t, "Unknown, Unknown", imgThumb.Attribution)
 
 	imgNoImg, err := p.fetchArtworkDetails(context.Background(), "KMS_NOIMG")
 	require.NoError(t, err)

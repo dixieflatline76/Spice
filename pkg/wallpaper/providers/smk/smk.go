@@ -242,6 +242,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 	}
 
 	title := "Unknown"
+	imgTitle := ""
 	if len(item.Titles) > 0 {
 		title = item.Titles[0].Title
 		for _, t := range item.Titles {
@@ -249,6 +250,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 				title = t.Title
 			}
 		}
+		imgTitle = provider.CleanMetadataText(title, 200)
 	}
 
 	artist := "Unknown"
@@ -279,7 +281,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 		Path:        imgURL,
 		ViewURL:     viewURL,
 		Attribution: attribution,
-		Title:       title,
+		Title:       imgTitle,
 		Artist:      imgArtist,
 		Year:        year,
 		Description: desc,
