@@ -70,13 +70,13 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
 *   **🌐 Multilingual Support:** Fully localized in 12 languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, and Chinese Traditional).
 
 #### Stage 1 — Direct Global Chords (All Displays, or Display 1 on 1-Monitor Setups)
-Execute immediately across all displays (or your primary screen on single-monitor setups) with zero overlay:
+Execute immediately across all displays with zero overlay. Per-image curation and framing chords (`↑`, `↓`, `M`) are active **only when a single display is connected** (preventing accidental multi-monitor blocking or framing; use the Stage 2 Quick Bar on multi-display setups):
 
 | Action | macOS Shortcut | Windows Shortcut |
 | :--- | :--- | :--- |
 | **Next / Previous Wallpaper** | `⌃ + ⌘ + →` / `←` | `Ctrl + Alt + →` / `←` |
-| **Favorite / Delete & Block** | `⌃ + ⌘ + ↑` / `↓` | `Ctrl + Alt + ↑` / `↓` |
-| **Toggle Virtual Museum Frame** | `⌃ + ⌘ + M` | `Ctrl + Alt + M` |
+| **Favorite / Delete & Block** *(1 display only)* | `⌃ + ⌘ + ↑` / `↓` | `Ctrl + Alt + ↑` / `↓` |
+| **Toggle Virtual Museum Frame** *(1 display only)* | `⌃ + ⌘ + M` | `Ctrl + Alt + M` |
 | **Pause / Resume** | `⌃ + ⌘ + P` | `Ctrl + Alt + P` |
 | **Shuffle** | `⌃ + ⌘ + R` | `Ctrl + Alt + R` |
 | **Info (Primary Display)** | `⌃ + ⌘ + I` | `Ctrl + Alt + I` |
@@ -94,10 +94,10 @@ Summon a non-activating floating quick bar at the bottom-center of the monitor u
 | **`←` / `→`** *(or `V` / `B`)* · **`↑` / `↓`** | Previous / Next · Favorite / Delete & Block on targeted display |
 | **`F`** *(or `M`)* · **`P` / `R` / `Y`** | Toggle Frame · Pause / Shuffle / Sync |
 | **`I` / `O` / `H`** | Info / Preferences / Focus Mode *(closes bar)* |
-| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close immediately *(also closes on outside click, `Alt+Tab`/`⌘Tab`, or 3.5s idle)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close immediately *(also closes on outside click, `Alt+Tab`/`⌘Tab`, or idle timeout: configurable 2.0s–5.0s, default 3.5s)* |
 
 > [!TIP]
-> **Zero macOS Permissions & Easy Customization:** Spice's shortcuts run natively inside the Mac App Store Sandbox with **zero** Accessibility or Input Monitoring prompts (and ignore European right-hand `AltGr` on Windows). You can customize the quick bar trigger or disable specific chords in **Preferences → App**.
+> **Zero macOS Permissions & Easy Customization:** Spice's shortcuts run natively inside the Mac App Store Sandbox with **zero** Accessibility or Input Monitoring prompts (and ignore European right-hand `AltGr` on Windows). You can customize the quick bar trigger, auto-close delay (`2.0s`–`5.0s`), or single-display Favorite/Block chords in **Preferences → App**.
 *   **🏷️ Instant Attribution:** See the artist/photographer name via the tray menu in real-time.
 *   **⏯️ Per-Display Pause:** Pause rotation on a specific monitor while keeping others moving, or stop all rotation via the "Never" frequency setting.
 *   **⛔ Blocklist:** Trash a wallpaper once, and it's gone forever.

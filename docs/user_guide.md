@@ -65,15 +65,15 @@ When two or more displays are connected, Spice adapts its tray menu to your oper
 Spice v3.1 introduces a two-tier Power Shortcuts system designed for one-handed speed with zero single-modifier app conflicts (`Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked) and **zero macOS Accessibility permissions required** (works seamlessly inside the Mac App Store App Sandbox).
 
 ### Tier 1 — Direct Global Actions (All Displays, or Your Single Display)
-Hold the two bottom-left modifiers (**`Ctrl` + `Alt`** on Windows, **`Control` + `Command`** on macOS) plus an action key. On a single-monitor setup, every Tier 1 shortcut controls your display directly.
+Hold the two bottom-left modifiers (**`Ctrl` + `Alt`** on Windows, **`Control` + `Command`** on macOS) plus an action key. Per-image curation and framing chords (**`↑`**, **`↓`**, **`M`**) are registered and active **only when a single display is connected** (preventing accidental multi-monitor blocking or framing; on multi-display setups, use the Tier 2 Quick Bar).
 
 | Action | Windows | macOS |
 | :--- | :--- | :--- |
 | **Next Wallpaper** | `Ctrl` + `Alt` + `→` | `⌃` + `⌘` + `→` |
 | **Previous Wallpaper** | `Ctrl` + `Alt` + `←` | `⌃` + `⌘` + `←` |
-| **Add to Favorites** | `Ctrl` + `Alt` + `↑` | `⌃` + `⌘` + `↑` |
-| **Delete & Block** | `Ctrl` + `Alt` + `↓` | `⌃` + `⌘` + `↓` |
-| **Toggle Virtual Museum Frame** | `Ctrl` + `Alt` + `M` | `⌃` + `⌘` + `M` |
+| **Add to Favorites** *(1 display only)* | `Ctrl` + `Alt` + `↑` | `⌃` + `⌘` + `↑` |
+| **Delete & Block** *(1 display only)* | `Ctrl` + `Alt` + `↓` | `⌃` + `⌘` + `↓` |
+| **Toggle Virtual Museum Frame** *(1 display only)* | `Ctrl` + `Alt` + `M` | `⌃` + `⌘` + `M` |
 | **Pause / Resume Rotation** | `Ctrl` + `Alt` + `P` | `⌃` + `⌘` + `P` |
 | **Shuffle** | `Ctrl` + `Alt` + `R` | `⌃` + `⌘` + `R` |
 | **Info (Primary Display)** | `Ctrl` + `Alt` + `I` | `⌃` + `⌘` + `I` |
@@ -100,13 +100,14 @@ Once the quick bar appears, tap plain single keys with your left hand:
 | **`F`** or **`M`** | Toggle Virtual Museum Frame on targeted display |
 | **`P` / `R` / `Y`** | Pause / Shuffle / Sync Displays |
 | **`I` / `O` / `H`** | Open Info Page / Open Preferences / Toggle Focus Mode *(closes bar)* |
-| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after 3.5s idle)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after the idle delay — configurable 2.0s–5.0s, default 3.5s)* |
 
 ### Customizing Shortcuts
 Open **Preferences → App** to:
 - Disable all global shortcuts, or disable only the floating per-display quick bar.
 - Choose an alternate **Quick bar trigger** preset (useful inside VMs or if you run a third-party `Option+Tab` window switcher).
-- Independently toggle global **Favorite / Block (`↑`/`↓`)** or **Museum Frame (`M`)** chords if they conflict with your code editor.
+- Adjust the **Quick bar auto-close delay** (`2.0s`–`5.0s` in `0.5s` increments, default `3.5s`).
+- Toggle **single-display Favorite / Block (`↑`/`↓`)** chords if they conflict with your code editor (automatically omitted when 2+ displays are connected).
 
 ---
 
@@ -128,8 +129,8 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 | **Enable global shortcuts** | Master switch for all keyboard hotkeys. Disable if the shortcuts conflict with another application. |
 | **Enable per-display quick bar** | Enable or disable the floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid. |
 | **Quick bar trigger** | Choose how to summon the floating per-display quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
-| **Enable global Favorite and Block shortcuts** | Toggle the global `↑` / `↓` curation chords independently if they conflict with your code editor. |
-| **Enable global Museum Frame shortcut** | Toggle the global `M` virtual museum framing chord independently. |
+| **Quick bar auto-close delay (sec)** | Slider (`2.0s`–`5.0s` in `0.5s` steps, default `3.5s`) controlling how long the floating quick bar stays open when idle. |
+| **Enable single-display Favorite and Block chords** | When only one display is connected, enable direct `↑` / `↓` global chords for Favorite and Block (disable if they conflict with your code editor; automatically omitted on 2+ displays). |
 | **Theme** | Choose between *System* (follows OS dark/light mode), *Dark*, or *Light*. Changes apply immediately. |
 | **Language** | Select between 12 supported languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, or Chinese Traditional). Choosing **System Default** follows your OS language. |
 
@@ -320,7 +321,7 @@ The "Favorites" provider is the heart of Spice's localized content. It acts as a
 - **Deep Integration**: Favorited images preserve their original metadata, so you can still use the "Open in Browser" feature to visit the original source.
 
 **How to Use:**
-- **Adding**: Click the Heart icon in the tray menu or use `Alt` + `N` + `↑` (Windows) / `Command` + `N` + `↑` (macOS).
+- **Adding**: Click the Heart icon in the tray menu or use `Ctrl` + `Alt` + `↑` (Windows) / `⌃` + `⌘` + `↑` (macOS) on single-display setups (or tap `↑` inside the Quick Bar on multi-display setups).
 - **Managing**: Go to the **Personal** sub-tab to see your library. You can toggle your favorites on/off or clear your entire collection using the **Clear** button.
 - **Quick-Access**: Click the **"❤️ Personal Favorites"** name in the list to immediately open your local favorites folder in the OS file explorer.
 
@@ -342,7 +343,7 @@ Spice fully supports any number of connected monitors. Each display is managed i
 When Spice starts, it detects all connected displays automatically. If you connect or disconnect a display while Spice is running:
 
 1. Open **Preferences → Wallpaper → General → Refresh Displays**, or
-2. Use the hotkey `Ctrl` + `Alt` + `D` (Windows) / `Cmd` + `Control` + `D` (macOS).
+2. Use the hotkey `Ctrl` + `Alt` + `Y` (Windows) / `⌃` + `⌘` + `Y` (macOS).
 
 ### Per-Display Control
 

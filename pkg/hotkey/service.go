@@ -2,6 +2,7 @@ package hotkey
 
 import (
 	"sync"
+	"time"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/controller"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
@@ -18,6 +19,8 @@ type ServiceConfig struct {
 	DisabledStage1     map[keymap.ActionID]bool
 	FocusModeAllowed   bool
 	FrameToggleAllowed bool
+	SingleDisplay      bool
+	IdleTimeout        time.Duration
 }
 
 // Service wires a platform HostAdapter to the pure-Go Controller and manages reload/shutdown.
@@ -53,13 +56,22 @@ func cloneServiceConfig(cfg ServiceConfig) ServiceConfig {
 	return out
 }
 
+func effectiveIdleTimeout(d time.Duration) time.Duration {
+	if d <= 0 {
+		return controller.DefaultIdleTimeout
+	}
+	return d
+}
+
 func serviceConfigEqual(a, b ServiceConfig) bool {
 	if a.OSName != b.OSName ||
 		a.ShortcutsDisabled != b.ShortcutsDisabled ||
 		a.PowerHUDEnabled != b.PowerHUDEnabled ||
 		keymap.NormalizeStage2Trigger(a.OSName, a.Stage2TriggerID) != keymap.NormalizeStage2Trigger(b.OSName, b.Stage2TriggerID) ||
 		a.FocusModeAllowed != b.FocusModeAllowed ||
-		a.FrameToggleAllowed != b.FrameToggleAllowed {
+		a.FrameToggleAllowed != b.FrameToggleAllowed ||
+		a.SingleDisplay != b.SingleDisplay ||
+		effectiveIdleTimeout(a.IdleTimeout) != effectiveIdleTimeout(b.IdleTimeout) {
 		return false
 	}
 	if len(a.DisabledStage1) != len(b.DisabledStage1) {
@@ -97,6 +109,10 @@ func (s *Service) ApplyConfig(cfg ServiceConfig) ([]native.BindingFailure, error
 			return nil, err
 		}
 		s.started = true
+	}
+
+	if s.ctrl != nil {
+		s.ctrl.SetIdleTimeout(normCfg.IdleTimeout)
 	}
 
 	bindings := BuildStage1Bindings(normCfg)
@@ -156,6 +172,9 @@ func buildStage1BindingsFromSpecs(cfg ServiceConfig, specs []keymap.Stage1Spec) 
 			continue
 		}
 		if spec.Action == keymap.ActionFrame && !cfg.FrameToggleAllowed {
+			continue
+		}
+		if spec.SingleDisplayOnly && !cfg.SingleDisplay {
 			continue
 		}
 		if err := keymap.ValidatePersistentChord(cfg.OSName, mods, spec.Key); err != nil {

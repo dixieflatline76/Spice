@@ -34,9 +34,11 @@ func TestService_ApplyConfigEndToEndDiffSkipAndStop(t *testing.T) {
 		Stage2TriggerID:    keymap.TriggerLeftModsTap,
 		FocusModeAllowed:   true,
 		FrameToggleAllowed: true,
+		SingleDisplay:      true,
+		IdleTimeout:        4500 * time.Millisecond,
 	}
 
-	// Enable shortcuts + Power HUD on Windows with all 11 Stage 1 bindings
+	// Enable shortcuts + Power HUD on Windows (1 display) with all 11 Stage 1 bindings
 	_, err := svc.ApplyConfig(winCfg)
 	require.NoError(t, err)
 	assert.True(t, host.Started)
@@ -49,6 +51,18 @@ func TestService_ApplyConfigEndToEndDiffSkipAndStop(t *testing.T) {
 	_, err = svc.ApplyConfig(winCfg)
 	require.NoError(t, err)
 	assert.Nil(t, host.Stage1, "identical ServiceConfig must skip redundant OS rebind")
+
+	// Changing IdleTimeout alone triggers re-apply and updates controller timeout
+	winCfg.IdleTimeout = 2500 * time.Millisecond
+	_, err = svc.ApplyConfig(winCfg)
+	require.NoError(t, err)
+	assert.Len(t, host.Stage1, 11)
+
+	// Switching to multi-monitor (SingleDisplay=false) unregisters Favorite, Block, and Frame (11 -> 8)
+	winCfg.SingleDisplay = false
+	_, err = svc.ApplyConfig(winCfg)
+	require.NoError(t, err)
+	assert.Len(t, host.Stage1, 8)
 
 	// End-to-end flow: summon HUD -> Tab to Display 2 -> Crop TopLeft (Q) -> Toggle Frame (F) -> Close (Space)
 	host.Sink.OnStage2Trigger()
@@ -71,13 +85,14 @@ func TestService_ApplyConfigEndToEndDiffSkipAndStop(t *testing.T) {
 	assert.Equal(t, fakehost.RecordedCall{Method: "Frame", MonitorID: 1}, calls[1])
 	assert.Equal(t, fakehost.RecordedCall{Method: "EvictTuningCaches", MonitorID: -1}, calls[2])
 
-	// macOS Lite edition omits FocusMode and uses Option+Tab default trigger
+	// macOS Lite edition (single display) omits FocusMode and uses Option+Tab default trigger
 	_, err = svc.ApplyConfig(ServiceConfig{
 		OSName:             "darwin",
 		ShortcutsDisabled:  false,
 		PowerHUDEnabled:    true,
 		FocusModeAllowed:   false,
 		FrameToggleAllowed: true,
+		SingleDisplay:      true,
 		DisabledStage1:     map[keymap.ActionID]bool{keymap.ActionFavorite: true, keymap.ActionBlock: true},
 	})
 	require.NoError(t, err)
@@ -95,18 +110,36 @@ func TestService_ApplyConfigEndToEndDiffSkipAndStop(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestBuildStage1Bindings_RespectsFrameAndFocusFlags(t *testing.T) {
-	full := BuildStage1Bindings(ServiceConfig{
+func TestBuildStage1Bindings_RespectsFrameFocusAndSingleDisplayFlags(t *testing.T) {
+	fullSingle := BuildStage1Bindings(ServiceConfig{
 		OSName:             "darwin",
 		FocusModeAllowed:   true,
 		FrameToggleAllowed: true,
+		SingleDisplay:      true,
 	})
-	assert.Len(t, full, 11)
+	assert.Len(t, fullSingle, 11)
+
+	fullMulti := BuildStage1Bindings(ServiceConfig{
+		OSName:             "darwin",
+		FocusModeAllowed:   true,
+		FrameToggleAllowed: true,
+		SingleDisplay:      false,
+	})
+	assert.Len(t, fullMulti, 8) // omits Favorite, Block, Frame
+
+	liteMulti := BuildStage1Bindings(ServiceConfig{
+		OSName:             "windows",
+		FocusModeAllowed:   false,
+		FrameToggleAllowed: true,
+		SingleDisplay:      false,
+	})
+	assert.Len(t, liteMulti, 7)
 
 	noFrameNoFocus := BuildStage1Bindings(ServiceConfig{
 		OSName:             "windows",
 		FocusModeAllowed:   false,
 		FrameToggleAllowed: false,
+		SingleDisplay:      true,
 	})
 	assert.Len(t, noFrameNoFocus, 9)
 
@@ -130,6 +163,9 @@ type stubActiveSource struct {
 	disabledStage1    []string
 	focusAllowed      bool
 	frameAllowed      bool
+	monitorCount      int
+	powerHUDTimeout   float64
+	onMonCountChanged func(int)
 	panicOnRead       bool
 }
 
@@ -155,6 +191,24 @@ func (s *stubActiveSource) GetTier1DisabledActions() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.disabledStage1...)
+}
+func (s *stubActiveSource) GetPowerHUDTimeoutSeconds() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.powerHUDTimeout == 0 {
+		return wallpaper.DefaultPowerHUDTimeoutSeconds
+	}
+	return s.powerHUDTimeout
+}
+func (s *stubActiveSource) GetMonitorCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.monitorCount
+}
+func (s *stubActiveSource) SetOnMonitorCountChanged(fn func(int)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onMonCountChanged = fn
 }
 func (s *stubActiveSource) SnapshotHUDMonitors() []wallpaper.HUDMonitorSnapshot { return nil }
 func (s *stubActiveSource) IsFocusModeActive() bool                             { return false }
@@ -223,7 +277,9 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 		powerHUDEnabled: true,
 		focusAllowed:    true,
 		frameAllowed:    true,
-		disabledStage1:  []string{string(keymap.ActionFrame)},
+		monitorCount:    1,
+		powerHUDTimeout: 3.5,
+		disabledStage1:  []string{string(keymap.ActionFrame), string(keymap.ActionFavorite)},
 	}
 
 	schedMu.Lock()
@@ -236,6 +292,7 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 
 	// 1. Fire 5 rapid StartListeners calls (simulating 5 Preferences ApplyFunc callbacks):
 	// must coalesce into strictly ONE SetStage1Bindings call!
+	// Legacy "frame" in disabledStage1 is ignored; only ActionFavorite is disabled -> 10 bindings on 1 display.
 	for i := 0; i < 5; i++ {
 		StartListeners(nil)
 	}
@@ -243,7 +300,19 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 		return ch.setStage1Calls.Load() == 1
 	}, time.Second, 5*time.Millisecond)
 	assert.True(t, ch.IsStarted())
-	assert.Equal(t, 10, ch.Stage1Count()) // 11 - ActionFrame
+	assert.Equal(t, 10, ch.Stage1Count()) // 11 - ActionFavorite (legacy ActionFrame ignored)
+
+	// 1b. Monitor hot-plug (1 -> 2 displays) fires registered onMonCountChanged callback
+	// and drops Stage 1 bindings from 10 down to 8 (omitting Favorite, Block, Frame).
+	src.mu.Lock()
+	src.monitorCount = 2
+	cb := src.onMonCountChanged
+	src.mu.Unlock()
+	require.NotNil(t, cb)
+	cb(2)
+	require.Eventually(t, func() bool {
+		return ch.setStage1Calls.Load() == 2 && ch.Stage1Count() == 8
+	}, time.Second, 5*time.Millisecond)
 
 	// 2. MAIN-THREAD DEADLOCK REGRESSION TEST:
 	// Block runScheduledReload inside SetStage1Bindings (simulating dispatch_sync(main_queue) holding svcMu),
@@ -259,6 +328,7 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 		})
 	}
 	src.mu.Lock()
+	src.monitorCount = 1
 	src.disabledStage1 = nil // change config so ApplyConfig actually invokes SetStage1Bindings
 	src.mu.Unlock()
 	StartListeners(nil)
@@ -269,6 +339,7 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 		// Simulated Cocoa/Fyne main thread clicking Apply Changes while svcMu is held:
 		src.mu.Lock()
 		src.triggerPreset = string(keymap.TriggerCtrlAltSpace)
+		src.powerHUDTimeout = 4.5
 		src.mu.Unlock()
 		StartListeners(nil)
 		StartListeners(nil)
@@ -284,7 +355,7 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 	close(releaseMainSync)
 
 	require.Eventually(t, func() bool {
-		return ch.setStage1Calls.Load() >= 3
+		return ch.setStage1Calls.Load() >= 4
 	}, time.Second, 5*time.Millisecond)
 
 	// Stale seq passed to runScheduledReload returns immediately without touching host
@@ -292,7 +363,8 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 	runScheduledReload(0, nil)
 	assert.Equal(t, beforeCalls, ch.setStage1Calls.Load())
 
-	// 3. Disabling global shortcuts stops the active host
+	// 3. Disabling global shortcuts stops the active host AND clears onMonCountChanged
+	// so hot-plugging monitors while disabled does not wake or resurrect listeners.
 	src.mu.Lock()
 	src.shortcutsDisabled = true
 	src.mu.Unlock()
@@ -300,6 +372,25 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 	require.Eventually(t, func() bool {
 		return !ch.IsStarted()
 	}, time.Second, 5*time.Millisecond)
+	src.mu.Lock()
+	assert.Nil(t, src.onMonCountChanged, "disabling shortcuts must clear monitor-count hook")
+	src.shortcutsDisabled = false
+	src.mu.Unlock()
+
+	// Re-enabling shortcuts restores onMonCountChanged even when activeSvc already existed
+	StartListeners(nil)
+	require.Eventually(t, func() bool {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		return ch.IsStarted() && src.onMonCountChanged != nil
+	}, time.Second, 5*time.Millisecond)
+
+	// StopListeners also clears onMonCountChanged so post-stop hot-plugs never resurrect activeSvc
+	StopListeners()
+	src.mu.Lock()
+	assert.Nil(t, src.onMonCountChanged, "StopListeners must clear monitor-count hook")
+	src.shortcutsDisabled = true
+	src.mu.Unlock()
 
 	// 4. Panic inside reload callback is recovered cleanly without crashing the process
 	src.mu.Lock()

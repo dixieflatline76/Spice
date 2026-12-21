@@ -253,6 +253,11 @@ func (sm *SettingsManager) SetValue(name string, val interface{}) {
 				v.SetSelected(s)
 				v.Refresh()
 			}
+		case *widget.Slider:
+			if f, ok := val.(float64); ok {
+				v.SetValue(f)
+				v.Refresh()
+			}
 		}
 
 		sm.refreshWidgetStates()
@@ -384,29 +389,40 @@ func (sm *SettingsManager) renderSliderSetting(cfg *schema.SliderItem, header *f
 
 	container := container.NewBorder(nil, nil, nil, valLabel, slider)
 
+	var labelRow fyne.CanvasObject
+	if cfg.Label != "" && !sm.isRenderingCompact {
+		labelRow = NewSplitRow(sm.CreateSettingTitleLabel(cfg.Label), container, SplitProportion.OneThird)
+	} else {
+		labelRow = container
+	}
+	header.Add(labelRow)
+
+	var helpContent fyne.CanvasObject
+	if cfg.Help != "" {
+		helpContent = sm.CreateSettingDescriptionLabel(cfg.Help)
+		header.Add(helpContent)
+	}
+
 	if cfg.EnabledIf != nil || cfg.VisibleIf != nil {
 		sm.managedWidgets = append(sm.managedWidgets, managedWidget{
 			widget:    slider,
 			enabledIf: cfg.EnabledIf,
 			visibleIf: cfg.VisibleIf,
 		})
-		sm.managedWidgets = append(sm.managedWidgets, managedWidget{
-			widget:    valLabel,
-			enabledIf: cfg.EnabledIf,
-			visibleIf: cfg.VisibleIf,
-		})
+		if cfg.VisibleIf != nil {
+			sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+				widget:    labelRow,
+				visibleIf: cfg.VisibleIf,
+			})
+			if helpContent != nil {
+				sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+					widget:    helpContent,
+					visibleIf: cfg.VisibleIf,
+				})
+			}
+		}
 	}
 	sm.allWidgets[cfg.Name] = slider
-
-	if cfg.Label != "" {
-		header.Add(NewSplitRow(widget.NewLabel(cfg.Label), container, SplitProportion.OneThird))
-	} else {
-		header.Add(container)
-	}
-
-	if cfg.Help != "" {
-		header.Add(widget.NewLabel(cfg.Help))
-	}
 }
 
 func (sm *SettingsManager) renderSelectSetting(cfg *selectConfig, header *fyne.Container) {

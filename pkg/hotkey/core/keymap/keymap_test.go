@@ -66,6 +66,17 @@ func TestDefaultStage1Specs_AllElevenActionsEnabledByDefault(t *testing.T) {
 	assert.Equal(t, byte('Y'), byID[ActionSync].Letter)
 	assert.Equal(t, byte('Z'), byID[ActionFocusMode].Letter)
 	assert.Equal(t, byte('O'), byID[ActionPreferences].Letter)
+
+	// Per-wallpaper curation/framing Stage 1 chords MUST be marked SingleDisplayOnly=true,
+	// while true global chords remain SingleDisplayOnly=false.
+	singleOnly := map[ActionID]bool{
+		ActionFavorite: true,
+		ActionBlock:    true,
+		ActionFrame:    true,
+	}
+	for _, s := range specs {
+		assert.Equal(t, singleOnly[s.Action], s.SingleDisplayOnly, "SingleDisplayOnly mismatch for %s", s.Action)
+	}
 }
 
 func TestStage2ActionMapping(t *testing.T) {

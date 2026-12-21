@@ -951,29 +951,34 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
 						},
 					},
+					schema.SliderItem{
+						Name:         "powerHUDTimeout",
+						Label:        i18n.T("Quick bar auto-close delay (sec):"),
+						Help:         i18n.T("Seconds before the floating quick bar closes automatically when idle."),
+						Min:          wallpaper.MinPowerHUDTimeoutSeconds,
+						Max:          wallpaper.MaxPowerHUDTimeoutSeconds,
+						Step:         wallpaper.PowerHUDTimeoutStepSeconds,
+						Format:       "%.1fs",
+						InitialValue: wallpaper.GetInstance().GetPowerHUDTimeoutSeconds(),
+						ApplyFunc: func(val float64) {
+							wallpaper.GetInstance().SetPowerHUDTimeoutSeconds(val)
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							v1 := sm.GetValue("enableShortcuts")
+							v2 := sm.GetValue("enablePowerHUD")
+							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
+						},
+					},
 					schema.BoolItem{
 						Name:         "enableStage1Curate",
 						InitialValue: wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionFavorite)) && wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionBlock)),
-						Label:        i18n.T("Enable global Favorite and Block shortcuts:"),
-						Help:         i18n.T("Disable if Up/Down global chords conflict with your code editor."),
+						Label:        i18n.T("Enable single-display Favorite and Block chords:"),
+						Help:         i18n.T("When only one display is connected, use direct Up/Down global chords for Favorite and Block. Disable if they conflict with your code editor."),
 						ApplyFunc: func(val bool) {
 							wp := wallpaper.GetInstance()
 							wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), val)
 							wp.SetTier1ActionEnabled(string(keymap.ActionBlock), val)
-							hotkey.StartListeners(GetPluginManager())
-						},
-						EnabledIf: func() bool {
-							val := sm.GetValue("enableShortcuts")
-							return val == nil || val.(bool)
-						},
-					},
-					schema.BoolItem{
-						Name:         "enableStage1Frame",
-						InitialValue: wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionFrame)),
-						Label:        i18n.T("Enable global Museum Frame shortcut:"),
-						Help:         i18n.T("Toggle virtual museum framing directly without opening the quick bar."),
-						ApplyFunc: func(val bool) {
-							wallpaper.GetInstance().SetTier1ActionEnabled(string(keymap.ActionFrame), val)
 							hotkey.StartListeners(GetPluginManager())
 						},
 						EnabledIf: func() bool {
@@ -1187,13 +1192,14 @@ func (sa *SpiceApp) Start() {
 		go sa.StartStartupUpdateCheck()
 	}
 
-	// Activate all plugins
+	// Activate all plugins, then arm shortcut listeners once initial monitors are discovered
 	go func() {
 		time.Sleep(500 * time.Millisecond) // Wait for the tray menu to be created and the ui to be ready
 		for _, plugin := range sa.plugins {
 			plugin.Activate()
 			utilLog.Printf("Activated plugin: %s", plugin.Name())
 		}
+		hotkey.StartListeners(sa)
 	}()
 
 	// Run the Fyne application

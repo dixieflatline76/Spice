@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -85,6 +86,7 @@ type Config struct {
 	TargetedShortcutsDisabled bool                 `json:"-"`
 	PowerHUDEnabled           bool                 `json:"power_hud_enabled"`
 	PowerHUDEnabledSet        bool                 `json:"power_hud_enabled_set,omitempty"`
+	PowerHUDTimeoutSeconds    float64              `json:"power_hud_timeout_seconds,omitempty"`
 	Stage2TriggerPreset       string               `json:"stage2_trigger_preset,omitempty"`
 	Tier1DisabledActions      []string             `json:"tier1_disabled_actions,omitempty"`
 	WallhavenSyncEnabled      bool                 `json:"-"`
@@ -217,22 +219,23 @@ func newConfig(p Preferences, policy EditionPolicy) *Config {
 		u = &user.User{Uid: uid, Username: username}
 	}
 	cfg := &Config{
-		Preferences:          p,
-		Queries:              make([]ImageQuery, 0),
-		ImageQueries:         make([]ImageQuery, 0),
-		PexelsQueries:        make([]ImageQuery, 0),
-		assetMgr:             asset.NewManager(),
-		AvoidSet:             make(map[string]bool),
-		MonitorPauseStates:   make(map[string]bool),
-		KnownMonitors:        make(map[string]string),
-		GameProcesses:        make([]string, 0),
-		PowerHUDEnabled:      true,
-		PowerHUDEnabledSet:   true,
-		Tier1DisabledActions: make([]string, 0),
-		userid:               u.Uid,
-		secretCache:          make(map[string]string),
-		Tuning:               LoadTuningConfig(config.GetWorkingDir()),
-		editionPolicy:        policy,
+		Preferences:            p,
+		Queries:                make([]ImageQuery, 0),
+		ImageQueries:           make([]ImageQuery, 0),
+		PexelsQueries:          make([]ImageQuery, 0),
+		assetMgr:               asset.NewManager(),
+		AvoidSet:               make(map[string]bool),
+		MonitorPauseStates:     make(map[string]bool),
+		KnownMonitors:          make(map[string]string),
+		GameProcesses:          make([]string, 0),
+		PowerHUDEnabled:        true,
+		PowerHUDEnabledSet:     true,
+		PowerHUDTimeoutSeconds: DefaultPowerHUDTimeoutSeconds,
+		Tier1DisabledActions:   make([]string, 0),
+		userid:                 u.Uid,
+		secretCache:            make(map[string]string),
+		Tuning:                 LoadTuningConfig(config.GetWorkingDir()),
+		editionPolicy:          policy,
 	}
 	// Load config from file
 	if err := cfg.loadFromPrefs(); err != nil {
@@ -326,6 +329,7 @@ func (c *Config) loadFromPrefs() error {
 		c.PowerHUDEnabled = true
 		c.PowerHUDEnabledSet = true
 	}
+	c.PowerHUDTimeoutSeconds = normalizePowerHUDTimeoutSeconds(c.PowerHUDTimeoutSeconds)
 	c.Tier1DisabledActions = normalizeActionIDs(c.Tier1DisabledActions)
 
 	// Execute Migration Chain
@@ -1174,6 +1178,9 @@ func (c *Config) GetFaceCropEnabled() bool {
 
 // GetShortcutsDisabled returns the hotkey disabled preference.
 func (c *Config) GetShortcutsDisabled() bool {
+	if c == nil {
+		return false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.BoolWithFallback(ShortcutsDisabledPrefKey, false) // Default: active
@@ -1181,6 +1188,9 @@ func (c *Config) GetShortcutsDisabled() bool {
 
 // SetShortcutsDisabled sets whether hotkeys are disabled.
 func (c *Config) SetShortcutsDisabled(disabled bool) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.SetBool(ShortcutsDisabledPrefKey, disabled)
@@ -1222,6 +1232,48 @@ func (c *Config) SetPowerHUDEnabled(enabled bool) {
 	defer c.mu.Unlock()
 	c.PowerHUDEnabled = enabled
 	c.PowerHUDEnabledSet = true
+	c.save()
+}
+
+// Quick bar auto-close timeout bounds (seconds) in 0.5s binary-exact increments.
+const (
+	DefaultPowerHUDTimeoutSeconds = 3.5
+	MinPowerHUDTimeoutSeconds     = 2.0
+	MaxPowerHUDTimeoutSeconds     = 5.0
+	PowerHUDTimeoutStepSeconds    = 0.5
+)
+
+func normalizePowerHUDTimeoutSeconds(sec float64) float64 {
+	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec <= 0 {
+		return DefaultPowerHUDTimeoutSeconds
+	}
+	if sec < MinPowerHUDTimeoutSeconds {
+		return MinPowerHUDTimeoutSeconds
+	}
+	if sec > MaxPowerHUDTimeoutSeconds {
+		return MaxPowerHUDTimeoutSeconds
+	}
+	return math.Round(sec/PowerHUDTimeoutStepSeconds) * PowerHUDTimeoutStepSeconds
+}
+
+// GetPowerHUDTimeoutSeconds returns the normalized quick bar idle auto-close timeout in seconds.
+func (c *Config) GetPowerHUDTimeoutSeconds() float64 {
+	if c == nil {
+		return DefaultPowerHUDTimeoutSeconds
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return normalizePowerHUDTimeoutSeconds(c.PowerHUDTimeoutSeconds)
+}
+
+// SetPowerHUDTimeoutSeconds clamps/snaps the quick bar idle timeout to [2.0, 5.0] in 0.5s steps and persists it.
+func (c *Config) SetPowerHUDTimeoutSeconds(sec float64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.PowerHUDTimeoutSeconds = normalizePowerHUDTimeoutSeconds(sec)
 	c.save()
 }
 
@@ -1424,6 +1476,7 @@ func (c *Config) save() {
 		VirtualFrameSize:       c.VirtualFrameSize,
 		PowerHUDEnabled:        c.PowerHUDEnabled,
 		PowerHUDEnabledSet:     c.PowerHUDEnabledSet,
+		PowerHUDTimeoutSeconds: c.PowerHUDTimeoutSeconds,
 		Stage2TriggerPreset:    c.Stage2TriggerPreset,
 	}
 

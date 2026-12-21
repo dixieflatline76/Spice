@@ -3,6 +3,7 @@
 package hotkey
 
 import (
+	"math"
 	"runtime"
 	"sync"
 	"time"
@@ -22,6 +23,9 @@ type activeConfigSource interface {
 	IsPowerHUDEnabled() bool
 	GetStage2TriggerPreset() string
 	GetTier1DisabledActions() []string
+	GetPowerHUDTimeoutSeconds() float64
+	GetMonitorCount() int
+	SetOnMonitorCountChanged(fn func(int))
 }
 
 func defaultConfigSource() activeConfigSource {
@@ -100,6 +104,7 @@ func applyActiveListenersLocked(mgr ui.PluginManager) {
 	}
 
 	if src.GetShortcutsDisabled() {
+		src.SetOnMonitorCountChanged(nil)
 		if activeSvc != nil {
 			_ = activeSvc.Stop()
 		}
@@ -115,12 +120,20 @@ func applyActiveListenersLocked(mgr ui.PluginManager) {
 		exec := adapters.NewWallpaperExecutor(src, theme)
 		activeSvc = NewService(makeHostAdapter(), exec, native.RealClock{})
 	}
+	src.SetOnMonitorCountChanged(func(int) {
+		StartListeners(mgr)
+	})
 
 	disabled := make(map[keymap.ActionID]bool)
 	for _, id := range src.GetTier1DisabledActions() {
+		// Legacy "frame" toggle was removed from Preferences; Frame is now strictly single-display.
+		if id == string(keymap.ActionFrame) {
+			continue
+		}
 		disabled[keymap.ActionID(id)] = true
 	}
 
+	timeoutMs := math.Round(src.GetPowerHUDTimeoutSeconds() * 1000)
 	cfg := ServiceConfig{
 		OSName:             runtime.GOOS,
 		ShortcutsDisabled:  false,
@@ -129,6 +142,8 @@ func applyActiveListenersLocked(mgr ui.PluginManager) {
 		DisabledStage1:     disabled,
 		FocusModeAllowed:   src.IsFocusModeAllowed(),
 		FrameToggleAllowed: src.IsFrameToggleShortcutAllowed(),
+		SingleDisplay:      src.GetMonitorCount() == 1,
+		IdleTimeout:        time.Duration(timeoutMs) * time.Millisecond,
 	}
 
 	if _, err := activeSvc.ApplyConfig(cfg); err != nil {
@@ -148,6 +163,10 @@ func StopListeners() {
 
 	svcMu.Lock()
 	defer svcMu.Unlock()
+
+	if src := getConfigSource(); src != nil {
+		src.SetOnMonitorCountChanged(nil)
+	}
 
 	if activeSvc != nil {
 		if err := activeSvc.Stop(); err != nil {

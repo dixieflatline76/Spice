@@ -94,12 +94,13 @@ type Plugin struct {
 	starvationReset          atomic.Bool // Lock-free backoff reset from CancelFetchContext / onQueryEnabled
 
 	// Monitors (Actor Model)
-	Monitors            map[int]*MonitorController
-	monMu               sync.RWMutex   // Protects the Monitors map itself
-	shownMu             sync.Mutex     // Protects shownImages
-	shownImages         map[int]string // Monitor ID -> image ID currently on screen (cross-monitor de-dup)
-	activeTrayMonitorID atomic.Int64   // Monitor under the cursor (per-screen tray platforms only)
-	lastMissResync      atomic.Int64   // UnixNano of the last cursor-miss-triggered SyncMonitors
+	Monitors              map[int]*MonitorController
+	monMu                 sync.RWMutex              // Protects the Monitors map itself
+	shownMu               sync.Mutex                // Protects shownImages
+	shownImages           map[int]string            // Monitor ID -> image ID currently on screen (cross-monitor de-dup)
+	activeTrayMonitorID   atomic.Int64              // Monitor under the cursor (per-screen tray platforms only)
+	lastMissResync        atomic.Int64              // UnixNano of the last cursor-miss-triggered SyncMonitors
+	onMonitorCountChanged atomic.Pointer[func(int)] // Async notification when connected display count changes
 
 	// Internal State
 	enrichmentSignal chan int // Signal for lazy enrichment worker
@@ -547,6 +548,7 @@ func (wp *Plugin) Activate() {
 	}
 
 	wp.monMu.Lock()
+	prevMonitorCount := len(wp.Monitors)
 	// Stop existing monitors if re-activating
 	for _, mc := range wp.Monitors {
 		mc.Stop()
@@ -604,7 +606,9 @@ func (wp *Plugin) Activate() {
 			}
 		}
 	}
+	newMonitorCount := len(wp.Monitors)
 	wp.monMu.Unlock()
+	wp.notifyMonitorCountChanged(prevMonitorCount, newMonitorCount)
 	wp.focusModeActive.Store(false)
 	wp.asyncPrewarmFocusModeWallpapers()
 
@@ -921,15 +925,52 @@ func (wp *Plugin) SetTargetedShortcutsDisabled(disabled bool) {
 	wp.cfg.SetTargetedShortcutsDisabled(disabled)
 }
 
-func (wp *Plugin) IsPowerHUDEnabled() bool              { return wp.cfg.IsPowerHUDEnabled() }
-func (wp *Plugin) SetPowerHUDEnabled(enabled bool)      { wp.cfg.SetPowerHUDEnabled(enabled) }
-func (wp *Plugin) GetStage2TriggerPreset() string       { return wp.cfg.GetStage2TriggerPreset() }
-func (wp *Plugin) SetStage2TriggerPreset(preset string) { wp.cfg.SetStage2TriggerPreset(preset) }
-func (wp *Plugin) IsTier1ActionEnabled(id string) bool  { return wp.cfg.IsTier1ActionEnabled(id) }
+func (wp *Plugin) IsPowerHUDEnabled() bool               { return wp.cfg.IsPowerHUDEnabled() }
+func (wp *Plugin) SetPowerHUDEnabled(enabled bool)       { wp.cfg.SetPowerHUDEnabled(enabled) }
+func (wp *Plugin) GetPowerHUDTimeoutSeconds() float64    { return wp.cfg.GetPowerHUDTimeoutSeconds() }
+func (wp *Plugin) SetPowerHUDTimeoutSeconds(sec float64) { wp.cfg.SetPowerHUDTimeoutSeconds(sec) }
+func (wp *Plugin) GetStage2TriggerPreset() string        { return wp.cfg.GetStage2TriggerPreset() }
+func (wp *Plugin) SetStage2TriggerPreset(preset string)  { wp.cfg.SetStage2TriggerPreset(preset) }
+func (wp *Plugin) IsTier1ActionEnabled(id string) bool   { return wp.cfg.IsTier1ActionEnabled(id) }
 func (wp *Plugin) SetTier1ActionEnabled(id string, enabled bool) {
 	wp.cfg.SetTier1ActionEnabled(id, enabled)
 }
 func (wp *Plugin) GetTier1DisabledActions() []string { return wp.cfg.GetTier1DisabledActions() }
+
+// GetMonitorCount returns the number of currently active display controllers.
+func (wp *Plugin) GetMonitorCount() int {
+	if wp == nil {
+		return 0
+	}
+	wp.monMu.RLock()
+	n := len(wp.Monitors)
+	wp.monMu.RUnlock()
+	return n
+}
+
+// SetOnMonitorCountChanged registers an optional callback invoked asynchronously when Activate or
+// SyncMonitors detects a change in connected display count (e.g., 0 -> 1, 1 -> 2, or 2 -> 1).
+func (wp *Plugin) SetOnMonitorCountChanged(fn func(int)) {
+	if wp == nil {
+		return
+	}
+	if fn == nil {
+		wp.onMonitorCountChanged.Store(nil)
+		return
+	}
+	f := fn
+	wp.onMonitorCountChanged.Store(&f)
+}
+
+func (wp *Plugin) notifyMonitorCountChanged(prevCount, newCount int) {
+	if wp == nil || newCount == prevCount {
+		return
+	}
+	if cb := wp.onMonitorCountChanged.Load(); cb != nil && *cb != nil {
+		fn := *cb
+		go fn(newCount)
+	}
+}
 
 // resetTimer asynchronously triggers a ticker reset if a background loop is running.
 func (wp *Plugin) resetTimer() {
@@ -1463,6 +1504,7 @@ func (wp *Plugin) SyncMonitors(force bool) {
 	wp.monMu.Lock()
 	defer wp.monMu.Unlock()
 
+	prevCount := len(wp.Monitors)
 	policy := NewDefaultSyncPolicy()
 	actions := policy.Evaluate(current, wp.Monitors, force)
 
@@ -1550,6 +1592,8 @@ func (wp *Plugin) SyncMonitors(force bool) {
 			wp.manager.RebuildTrayMenu()
 		}
 	}
+
+	wp.notifyMonitorCountChanged(prevCount, len(wp.Monitors))
 }
 
 // retireMonitorLocked stops mc, removes it from wp.Monitors and releases its

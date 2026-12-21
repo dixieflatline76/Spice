@@ -34,6 +34,9 @@ Leaf lock (may be taken while holding `wp.monMu` or `mc.mu`; acquire nothing els
 - **Never** hold `wp.monMu` while calling `fyne.Do`, updating Fyne widgets, or rebuilding the system tray menu (`CreateTrayMenuItems` / `RebuildTrayMenu` / `RebuildTrayMenuImmediate`).
 - Always snapshot monitor/engine state under `wp.monMu.RLock()`, release `wp.monMu`, and then call into Fyne or build menu schemas lock-free.
 - **Dual-Lock Invariant on `mc.Monitor`**: All writers of `mc.Monitor` (`SyncActionUpdate`, `SyncActionRefresh`) must hold **both** `wp.monMu.Lock()` and `mc.mu.Lock()`; readers may hold either `wp.monMu.RLock()` or `mc.mu.RLock()`.
+- **Two-Path Monitor Population & `Start`/`Stop` Callback Symmetry (`Activate` + `SyncMonitors`)**:
+  - `wp.Monitors` has **two** writers: `wp.Activate()` at cold boot (`0 -> N` monitors) and `wp.SyncMonitors()` at runtime (`N -> M` hot-plug/unplug). Any observer or hook depending on monitor count or topology (e.g., `onMonitorCountChanged` -> `notifyMonitorCountChanged`) **must** fire from **both** `Activate()` (after releasing `wp.monMu`) and `SyncMonitors()`, and startup listeners (`hotkey.StartListeners` in `SpiceApp.Start()`) must start **after** `plugin.Activate()` populates `wp.Monitors` rather than racing an independent timer in `cmd/spice/main.go`.
+  - Any callback registered via `SetOn*(fn)` when starting/enabling a listener service **must** be cleared (`SetOn*(nil)`) in `Stop*()` and when disabled in preferences so post-stop events cannot resurrect a stopped service.
 - **Per-Screen Tray (`TrayCapableOS`)**: `HasPerScreenTray()` must be cached/cheap (`sync.Once`), `GetCursorPosition()` must be thread-safe and never dispatch to the main thread (`CGEventCreate`), and tray rebuilds triggered by cursor crossing must happen while the menu is closed (AppKit tracking mode blocks `systray` main-thread calls).
 
 ---

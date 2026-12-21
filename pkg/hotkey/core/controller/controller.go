@@ -47,9 +47,31 @@ func New(host native.HostAdapter, wp native.WallpaperPort, clk native.Clock) *Co
 	}
 }
 
+// SetIdleTimeout updates the Stage 2 HUD idle auto-close timeout.
+// Non-positive values reset to DefaultIdleTimeout.
+func (c *Controller) SetIdleTimeout(d time.Duration) {
+	if d <= 0 {
+		d = DefaultIdleTimeout
+	}
+	c.mu.Lock()
+	c.idleTimeout = d
+	c.mu.Unlock()
+}
+
 // OnStage1Action dispatches an all-displays (or single-monitor) Stage 1 chord immediately.
+// Per-image curation/framing chords (Favorite, Block, Frame) are strictly single-display:
+// they target the sole connected display when len(monitors) == 1 and no-op otherwise.
 func (c *Controller) OnStage1Action(action keymap.ActionID) {
 	if c.wp == nil {
+		return
+	}
+	switch action {
+	case keymap.ActionFavorite, keymap.ActionBlock, keymap.ActionFrame:
+		snaps := c.wp.SnapshotHUDMonitors()
+		if len(snaps) != 1 {
+			return
+		}
+		c.dispatchAction(action, snaps[0].ID)
 		return
 	}
 	c.dispatchAction(action, -1)

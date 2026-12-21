@@ -9,17 +9,19 @@ type Stage1Spec struct {
 	DarwinFallbackKVK uint16 // Fallback Carbon kVK (used directly for arrows or when UCKeyTranslate returns non-Latin)
 	DefaultEnabled    bool
 	FullEditionOnly   bool
+	SingleDisplayOnly bool
 }
 
-// DefaultStage1Specs returns the canonical 11 Stage 1 chords (all enabled by default so
-// single-monitor setups control every curation/framing action directly in Stage 1).
+// DefaultStage1Specs returns the canonical 11 Stage 1 chords. Single-display-only
+// curation/framing chords (Favorite, Block, Frame) are only registered and executed
+// when exactly 1 display is connected.
 func DefaultStage1Specs() []Stage1Spec {
 	return []Stage1Spec{
 		{Action: ActionNext, Key: KeyNext, WinVK: 0x27, DarwinFallbackKVK: 124, DefaultEnabled: true},
 		{Action: ActionPrev, Key: KeyPrev, WinVK: 0x25, DarwinFallbackKVK: 123, DefaultEnabled: true},
-		{Action: ActionFavorite, Key: KeyFav, WinVK: 0x26, DarwinFallbackKVK: 126, DefaultEnabled: true},
-		{Action: ActionBlock, Key: KeyBlock, WinVK: 0x28, DarwinFallbackKVK: 125, DefaultEnabled: true},
-		{Action: ActionFrame, Key: KeyFrame, Letter: 'M', WinVK: 0x4D, DarwinFallbackKVK: 46, DefaultEnabled: true},
+		{Action: ActionFavorite, Key: KeyFav, WinVK: 0x26, DarwinFallbackKVK: 126, DefaultEnabled: true, SingleDisplayOnly: true},
+		{Action: ActionBlock, Key: KeyBlock, WinVK: 0x28, DarwinFallbackKVK: 125, DefaultEnabled: true, SingleDisplayOnly: true},
+		{Action: ActionFrame, Key: KeyFrame, Letter: 'M', WinVK: 0x4D, DarwinFallbackKVK: 46, DefaultEnabled: true, SingleDisplayOnly: true},
 		{Action: ActionPause, Key: KeyPause, Letter: 'P', WinVK: 0x50, DarwinFallbackKVK: 35, DefaultEnabled: true},
 		{Action: ActionShuffle, Key: KeyShuffle, Letter: 'R', WinVK: 0x52, DarwinFallbackKVK: 15, DefaultEnabled: true},
 		{Action: ActionInfo, Key: KeyInfo, Letter: 'I', WinVK: 0x49, DarwinFallbackKVK: 34, DefaultEnabled: true},

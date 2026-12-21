@@ -114,7 +114,7 @@ Never declare a coding task complete based only on targeted `go test` or `go bui
    - Before running the verification suite, audit your full `git diff` like a hostile reviewer for:
      1. **Hexagonal purity**: zero Fyne/`ui` imports in domain/core/schema packages; all config validation, clamping, defaults, and `c.save()` deep-copying in `pkg/wallpaper/config.go` (never in `ui/ui.go` or `ui_builder.go`); staged `ApplyFunc` persistence only.
      2. **Cross-platform safety**: no OS-breaking assumptions across Windows, macOS, Linux, `lite`, and `msstore`/`appstore` build tags (cross-check with `--build-tags=lite`, `--build-tags=msstore`, and `CGO_ENABLED=0 GOOS=linux go vet` on touched cross-OS packages; explicitly note any uncompiled non-host native files).
-     3. **Concurrency safety**: no post-unlock map/slice reads on shallow-copied structs (`provider.Image`), and no mutex shared between Fyne/Cocoa UI callbacks and background workers calling `dispatch_sync(main_queue)`.
+     3. **Concurrency & lifecycle symmetry**: no post-unlock map/slice reads on shallow-copied structs (`provider.Image`), no mutex shared between Fyne/Cocoa UI callbacks and background workers calling `dispatch_sync(main_queue)`, both monitor population paths (`Plugin.Activate()` cold boot and `SyncMonitors()` runtime hot-plug) covered by any monitor-topology hook, and every `SetOn*` callback cleared (`SetOn*(nil)`) on `Stop*`/disable.
    - Format **only** modified `.go` files (`gofmt -w <exact_modified_files>`, never whole directories) **before** running verification. **Never** edit or run `gofmt -w` on any file after the final verification suite completes; if any file changes, re-run the suite.
 2. **Run the Actual `make` Verification Suite Sequentially** (never run parallel `golangci-lint` processes):
    - `make check-i18n`
@@ -122,8 +122,8 @@ Never declare a coding task complete based only on targeted `go test` or `go bui
    - `make security` (`gosec`)
    - Hermetic dead-proxy `make test` (`HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost make test`) + `go test -race` on all modified packages (including `-tags msstore` / `-tags appstore` when Store code is touched).
    - Platform `make` builds (`make build-win-amd64` and `make build-msix` / `make build-msix-dev` on Windows; `make build-darwin-arm64` / `make build-darwin-appstore-arm64` on macOS).
-3. **Enforce the `>= 90%` Test Coverage Threshold**:
-   - Measure coverage with `go test -coverprofile` + `go tool cover -func` (saving `.out` files to `<artifactDir>/scratch/`, outside the repo).
+3. **Enforce the `>= 90%` Test Coverage Threshold (Real Production Builders, Every Modified Package)**:
+   - Measure coverage on **every modified package (including `./ui`)** with `go test -coverprofile` + `go tool cover -func` (saving `.out` files to `<artifactDir>/scratch/`, outside the repo). UI preference tests must invoke the real production builder (`CreatePrefsSchema` / `rebuildPreferencesContent`), never a synthetic copy-pasted `schema.PanelSchema` literal inside `*_test.go`.
    - **New & Modified Code (`>= 90.0%` Per-Function & Per-File)**: Every newly added or modified non-OS-syscall Go file **and every individual newly added or modified function** must achieve **`>= 90.0%` statement coverage** (check every function row in `go tool cover -func`, never just `total:`). Keep Win32/WinRT/Cocoa CGO syscall shells thin around pure, hermetic Go logic.
    - **Zero Package Coverage Regression**: Never let any `>= 90%` package drop below **`90.0%`**, and never regress package-level coverage on touched packages below their pre-change baseline.
 

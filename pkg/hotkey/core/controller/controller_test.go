@@ -27,12 +27,13 @@ func TestController_Stage1ActionsAndFocusModeAndLiteGuards(t *testing.T) {
 	clk := fakehost.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
 	ctrl := New(host, wp, clk)
 
-	// All 11 Stage 1 actions dispatch properly when active
+	// Multi-monitor (3 displays): Favorite, Block, and Frame MUST be strict no-ops in Stage 1
+	// so users can never accidentally block/favorite/frame 2+ wallpapers simultaneously!
 	ctrl.OnStage1Action(keymap.ActionNext)
 	ctrl.OnStage1Action(keymap.ActionPrev)
-	ctrl.OnStage1Action(keymap.ActionFavorite)
-	ctrl.OnStage1Action(keymap.ActionBlock)
-	ctrl.OnStage1Action(keymap.ActionFrame)
+	ctrl.OnStage1Action(keymap.ActionFavorite) // blocked on 3 displays
+	ctrl.OnStage1Action(keymap.ActionBlock)    // blocked on 3 displays
+	ctrl.OnStage1Action(keymap.ActionFrame)    // blocked on 3 displays
 	ctrl.OnStage1Action(keymap.ActionPause)
 	ctrl.OnStage1Action(keymap.ActionShuffle)
 	ctrl.OnStage1Action(keymap.ActionInfo)
@@ -41,11 +42,10 @@ func TestController_Stage1ActionsAndFocusModeAndLiteGuards(t *testing.T) {
 	ctrl.OnStage1Action(keymap.ActionFocusMode) // Turns Focus Mode ON
 
 	calls := wp.GetCalls()
-	require.Len(t, calls, 11)
+	require.Len(t, calls, 8)
 	assert.Equal(t, fakehost.RecordedCall{Method: "Next", MonitorID: -1}, calls[0])
-	assert.Equal(t, fakehost.RecordedCall{Method: "Frame", MonitorID: -1}, calls[4])
-	assert.Equal(t, fakehost.RecordedCall{Method: "Info", MonitorID: 0}, calls[7])
-	assert.Equal(t, fakehost.RecordedCall{Method: "FocusMode", MonitorID: -1}, calls[10])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Info", MonitorID: 0}, calls[4])
+	assert.Equal(t, fakehost.RecordedCall{Method: "FocusMode", MonitorID: -1}, calls[7])
 
 	// While Focus Mode is active, navigation/curation are suppressed, while Settings & FocusMode still work
 	ctrl.OnStage1Action(keymap.ActionNext)
@@ -53,14 +53,40 @@ func TestController_Stage1ActionsAndFocusModeAndLiteGuards(t *testing.T) {
 	ctrl.OnStage1Action(keymap.ActionPreferences)
 	ctrl.OnStage1Action(keymap.ActionFocusMode) // Exits Focus Mode
 	calls = wp.GetCalls()
-	require.Len(t, calls, 13)
-	assert.Equal(t, "Settings", calls[11].Method)
-	assert.Equal(t, "FocusMode", calls[12].Method)
+	require.Len(t, calls, 10)
+	assert.Equal(t, "Settings", calls[8].Method)
+	assert.Equal(t, "FocusMode", calls[9].Method)
 
 	// Lite edition blocks FocusMode
 	wp.FocusModeAllowed = false
 	ctrl.OnStage1Action(keymap.ActionFocusMode)
-	assert.Len(t, wp.GetCalls(), 13)
+	assert.Len(t, wp.GetCalls(), 10)
+
+	// Single-display (1 monitor): Stage 1 Favorite, Block, and Frame target that exact display ID (0)
+	singleWP := fakehost.NewSpyWallpaperPort(sampleMonitors()[0])
+	singleCtrl := New(host, singleWP, clk)
+	singleCtrl.OnStage1Action(keymap.ActionFavorite)
+	singleCtrl.OnStage1Action(keymap.ActionBlock)
+	singleCtrl.OnStage1Action(keymap.ActionFrame)
+	singleCalls := singleWP.GetCalls()
+	require.Len(t, singleCalls, 3)
+	assert.Equal(t, fakehost.RecordedCall{Method: "Favorite", MonitorID: 0}, singleCalls[0])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Block", MonitorID: 0}, singleCalls[1])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Frame", MonitorID: 0}, singleCalls[2])
+
+	// Custom SetIdleTimeout (4.5s) & reset (<= 0 -> DefaultIdleTimeout 3.5s)
+	singleCtrl.SetIdleTimeout(4500 * time.Millisecond)
+	singleCtrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	clk.Advance(3600 * time.Millisecond)
+	assert.True(t, host.Stage2Armed, "4.5s custom timeout must stay open past 3.6s")
+	clk.Advance(950 * time.Millisecond)
+	assert.False(t, host.Stage2Armed, "4.5s custom timeout must auto-close at 4.55s")
+
+	singleCtrl.SetIdleTimeout(0)
+	singleCtrl.OnStage2Trigger()
+	clk.Advance(3550 * time.Millisecond)
+	assert.False(t, host.Stage2Armed, "reset timeout must default back to 3.5s")
 }
 
 func TestController_Stage2CursorTargetOptimisticAndLockFrame(t *testing.T) {
