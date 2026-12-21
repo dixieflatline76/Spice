@@ -2468,7 +2468,7 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 		if v.GetTargetMonitors != nil && len(initialTargets) == 0 {
 			initialTargets = normalizeDisplayTargets(v.GetTargetMonitors(query.ID))
 		}
-		if sm.GetBaseline(targetKey) == nil {
+		if !sm.HasPendingChange(targetKey) {
 			sm.SeedBaseline(targetKey, initialTargets)
 		}
 

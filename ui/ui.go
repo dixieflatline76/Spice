@@ -99,6 +99,13 @@ func (sa *SpiceApp) beginForegroundWindow(token string) {
 }
 
 func (sa *SpiceApp) endForegroundWindow(token string) {
+	if sa != nil && token == "prefs" {
+		for _, plugin := range sa.plugins {
+			if l, ok := plugin.(ui.PreferencesCloseListener); ok {
+				l.OnPreferencesClosed()
+			}
+		}
+	}
 	if t := sa.lifecycleTracker(); t != nil {
 		t.close(token)
 	}

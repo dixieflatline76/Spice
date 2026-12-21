@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -39,7 +41,22 @@ type fakeMCPWallpaperController struct {
 		anchor string
 	}
 	tuneSummary string
-	forceErr    error
+	imageCalls  []struct {
+		id       int
+		original bool
+	}
+	imageResult MCPWallpaperImage
+	listCalls   []struct {
+		provider   string
+		activeOnly bool
+	}
+	listResult        MCPQueryListSnapshot
+	addCalls          []MCPAddQueryRequest
+	addResult         MCPQueryInfo
+	manageCalls       []MCPManageQueryRequest
+	manageSummary     string
+	manageUpdatedInfo *MCPQueryInfo
+	forceErr          error
 }
 
 func (f *fakeMCPWallpaperController) IsMCPAllowed() bool            { return f.allowed }
@@ -109,6 +126,40 @@ func (f *fakeMCPWallpaperController) TuneCurrentWallpaper(id int, virtualFrame *
 		anchor string
 	}{id: id, frame: virtualFrame, anchor: anchor})
 	return f.tuneSummary, nil
+}
+func (f *fakeMCPWallpaperController) GetWallpaperImage(id int, original bool) (MCPWallpaperImage, error) {
+	if f.forceErr != nil {
+		return MCPWallpaperImage{}, f.forceErr
+	}
+	f.imageCalls = append(f.imageCalls, struct {
+		id       int
+		original bool
+	}{id: id, original: original})
+	return f.imageResult, nil
+}
+func (f *fakeMCPWallpaperController) ListWallpaperQueries(providerFilter string, activeOnly bool) (MCPQueryListSnapshot, error) {
+	if f.forceErr != nil {
+		return MCPQueryListSnapshot{}, f.forceErr
+	}
+	f.listCalls = append(f.listCalls, struct {
+		provider   string
+		activeOnly bool
+	}{provider: providerFilter, activeOnly: activeOnly})
+	return f.listResult, nil
+}
+func (f *fakeMCPWallpaperController) AddWallpaperQuery(req MCPAddQueryRequest) (MCPQueryInfo, error) {
+	if f.forceErr != nil {
+		return MCPQueryInfo{}, f.forceErr
+	}
+	f.addCalls = append(f.addCalls, req)
+	return f.addResult, nil
+}
+func (f *fakeMCPWallpaperController) ManageWallpaperQuery(req MCPManageQueryRequest) (string, *MCPQueryInfo, error) {
+	if f.forceErr != nil {
+		return "", nil, f.forceErr
+	}
+	f.manageCalls = append(f.manageCalls, req)
+	return f.manageSummary, f.manageUpdatedInfo, nil
 }
 
 func extractMCPText(t *testing.T, res *mcp.CallToolResult) string {
@@ -185,6 +236,54 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 		favWallID:   "MetMuseum_436535",
 		blockedID:   "Wallhaven_x8g93l",
 		tuneSummary: "Display 1: Virtual Frame On, Anchor Top Center",
+		imageResult: MCPWallpaperImage{
+			DisplayNumber: 1,
+			DisplayName:   "U34G2G1",
+			WallpaperID:   "MetMuseum_436535",
+			Variant:       "fitted",
+			SourceWidth:   3440,
+			SourceHeight:  1440,
+			PreviewWidth:  1024,
+			PreviewHeight: 429,
+			MIMEType:      "image/jpeg",
+			VirtualFramed: true,
+			CropAnchor:    "Auto",
+			JPEGBytes:     []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9},
+		},
+		listResult: MCPQueryListSnapshot{
+			Count: 1,
+			Queries: []MCPQueryInfo{
+				{
+					ID:             "q-wh-1",
+					Provider:       "Wallhaven",
+					ProviderTitle:  "Wallhaven",
+					Description:    "Wallhaven: cyberpunk",
+					URL:            "https://wallhaven.cc/api/v1/search?q=cyberpunk",
+					Active:         true,
+					Removable:      true,
+					TargetDisplays: []int{1},
+				},
+			},
+		},
+		addResult: MCPQueryInfo{
+			ID:             "q-wh-new",
+			Provider:       "Wallhaven",
+			ProviderTitle:  "Wallhaven",
+			Description:    "Wallhaven: cyberpunk rain",
+			URL:            "https://wallhaven.cc/api/v1/search?q=cyberpunk+rain",
+			Active:         true,
+			Removable:      true,
+			TargetDisplays: []int{1},
+		},
+		manageSummary: "Updated Wallhaven query \"Wallhaven: cyberpunk\".",
+		manageUpdatedInfo: &MCPQueryInfo{
+			ID:            "q-wh-1",
+			Provider:      "Wallhaven",
+			ProviderTitle: "Wallhaven",
+			Description:   "Wallhaven: cyberpunk",
+			Active:        false,
+			Removable:     true,
+		},
 	}
 
 	s := NewServer()
@@ -201,7 +300,7 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	require.NoError(t, err)
 	defer session.Close()
 
-	// 1. Verify all 10 tools are advertised with schemas
+	// 1. Verify all 14 tools are advertised with schemas
 	toolsRes, err := session.ListTools(ctx, nil)
 	require.NoError(t, err)
 	gotNames := make([]string, 0, len(toolsRes.Tools))
@@ -211,9 +310,13 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	}
 	sort.Strings(gotNames)
 	expectedNames := []string{
+		"add_wallpaper_query",
 		"block_wallpaper",
 		"favorite_wallpaper",
+		"get_wallpaper_image",
 		"get_wallpapers",
+		"list_wallpaper_queries",
+		"manage_wallpaper_query",
 		"next_wallpaper",
 		"pause_rotation",
 		"previous_wallpaper",
@@ -224,7 +327,7 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	}
 	assert.Equal(t, expectedNames, gotNames)
 
-	// 2. get_wallpapers
+	// 2. get_wallpapers (all displays, single display filter, missing display error)
 	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_wallpapers"})
 	require.NoError(t, err)
 	assert.False(t, getRes.IsError)
@@ -233,6 +336,26 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.Equal(t, 15, snap.FrequencyMinutes)
 	require.Len(t, snap.Displays, 2)
 	assert.Equal(t, "MetMuseum_436535", snap.Displays[0].WallpaperID)
+
+	getDisp2Res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_wallpapers",
+		Arguments: map[string]any{"display": 2},
+	})
+	require.NoError(t, err)
+	assert.False(t, getDisp2Res.IsError)
+	var snap2 MCPStateSnapshot
+	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, getDisp2Res)), &snap2))
+	require.Len(t, snap2.Displays, 1)
+	assert.Equal(t, 2, snap2.Displays[0].DisplayNumber)
+	assert.Equal(t, "Wallhaven_x8g93l", snap2.Displays[0].WallpaperID)
+
+	getMissingRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_wallpapers",
+		Arguments: map[string]any{"display": 9},
+	})
+	require.NoError(t, err)
+	assert.True(t, getMissingRes.IsError)
+	assert.Contains(t, extractMCPText(t, getMissingRes), "display 9 not found")
 
 	// 3. next_wallpaper (all displays: omitted/0, and Display 2 -> monitorID 1)
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "next_wallpaper"})
@@ -248,6 +371,7 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 
 	// Negative display number validation across all display-accepting tools
 	for _, toolName := range []string{
+		"get_wallpapers", "get_wallpaper_image",
 		"next_wallpaper", "previous_wallpaper", "shuffle_wallpapers",
 		"pause_rotation", "resume_rotation",
 		"favorite_wallpaper", "block_wallpaper", "tune_wallpaper",
@@ -351,18 +475,140 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.True(t, *ctrl.tuneCalls[0].frame)
 	assert.Equal(t, "top", ctrl.tuneCalls[0].anchor)
 
-	// Error propagation from controller & dynamic edition guard
+	// 11. get_wallpaper_image (default display 1 fitted, display 2 original, MIME fallback, single-base64 bytes)
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "get_wallpaper_image"})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	require.Len(t, res.Content, 2)
+	var meta MCPWallpaperImage
+	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, res)), &meta))
+	assert.Equal(t, 1024, meta.PreviewWidth)
+	assert.Equal(t, "fitted", meta.Variant)
+	imgContent, ok := res.Content[1].(*mcp.ImageContent)
+	require.True(t, ok, "expected *mcp.ImageContent as second block")
+	assert.Equal(t, "image/jpeg", imgContent.MIMEType)
+	assert.Equal(t, ctrl.imageResult.JPEGBytes, imgContent.Data, "ImageContent.Data must match exact raw JPEG bytes (no double-base64)")
+
+	ctrl.imageResult.MIMEType = "" // verify fallback to image/jpeg
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "get_wallpaper_image",
+		Arguments: map[string]any{"display": 2, "original": true},
+	})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	require.Len(t, res.Content, 2)
+	imgContent2, ok := res.Content[1].(*mcp.ImageContent)
+	require.True(t, ok)
+	assert.Equal(t, "image/jpeg", imgContent2.MIMEType)
+	require.Len(t, ctrl.imageCalls, 2)
+	assert.Equal(t, 0, ctrl.imageCalls[0].id)
+	assert.False(t, ctrl.imageCalls[0].original)
+	assert.Equal(t, 1, ctrl.imageCalls[1].id)
+	assert.True(t, ctrl.imageCalls[1].original)
+
+	// 12. list_wallpaper_queries
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "list_wallpaper_queries",
+		Arguments: map[string]any{"provider": "wallhaven", "active_only": true},
+	})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	var listSnap MCPQueryListSnapshot
+	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, res)), &listSnap))
+	assert.Equal(t, 1, listSnap.Count)
+	require.Len(t, ctrl.listCalls, 1)
+	assert.Equal(t, "wallhaven", ctrl.listCalls[0].provider)
+	assert.True(t, ctrl.listCalls[0].activeOnly)
+
+	// 13. add_wallpaper_query (happy path + missing provider/query validation)
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_wallpaper_query",
+		Arguments: map[string]any{
+			"provider": "wallhaven",
+			"query":    "cyberpunk rain",
+			"sorting":  "toplist",
+			"displays": []int{1},
+		},
+	})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	var addedInfo MCPQueryInfo
+	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, res)), &addedInfo))
+	assert.Equal(t, "q-wh-new", addedInfo.ID)
+	require.Len(t, ctrl.addCalls, 1)
+	assert.Equal(t, "wallhaven", ctrl.addCalls[0].Provider)
+	assert.Equal(t, "cyberpunk rain", ctrl.addCalls[0].Query)
+	assert.Equal(t, []int{1}, ctrl.addCalls[0].Displays)
+
+	badAdd1, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_wallpaper_query",
+		Arguments: map[string]any{"provider": "   ", "query": "forest"},
+	})
+	require.NoError(t, err)
+	assert.True(t, badAdd1.IsError)
+
+	badAdd2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "add_wallpaper_query",
+		Arguments: map[string]any{"provider": "wallhaven", "query": "  "},
+	})
+	require.NoError(t, err)
+	assert.True(t, badAdd2.IsError)
+
+	// 14. manage_wallpaper_query (with updated query info, remove without info, and missing args)
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "manage_wallpaper_query",
+		Arguments: map[string]any{"query_id": "q-wh-1", "action": "disable"},
+	})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	assert.Contains(t, extractMCPText(t, res), "q-wh-1")
+
+	ctrl.manageSummary = "Removed Wallhaven query \"Wallhaven: cyberpunk\"."
+	ctrl.manageUpdatedInfo = nil
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "manage_wallpaper_query",
+		Arguments: map[string]any{"query_id": "q-wh-1", "action": "remove"},
+	})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	assert.Equal(t, ctrl.manageSummary, extractMCPText(t, res))
+
+	badManage1, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "manage_wallpaper_query",
+		Arguments: map[string]any{"query_id": "  ", "action": "enable"},
+	})
+	require.NoError(t, err)
+	assert.True(t, badManage1.IsError)
+
+	badManage2, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "manage_wallpaper_query",
+		Arguments: map[string]any{"query_id": "q-wh-1", "action": " "},
+	})
+	require.NoError(t, err)
+	assert.True(t, badManage2.IsError)
+
+	// Error propagation from controller & dynamic edition guard across all tools
+	toolValidArgs := func(toolName string) map[string]any {
+		switch toolName {
+		case "set_focus_mode":
+			return map[string]any{"enabled": false}
+		case "add_wallpaper_query":
+			return map[string]any{"provider": "wallhaven", "query": "mountains"}
+		case "manage_wallpaper_query":
+			return map[string]any{"query_id": "q-wh-1", "action": "enable"}
+		default:
+			return map[string]any{}
+		}
+	}
+
 	ctrl.forceErr = errors.New("Focus Mode is active")
 	for _, toolName := range []string{
+		"get_wallpaper_image", "list_wallpaper_queries", "add_wallpaper_query", "manage_wallpaper_query",
 		"next_wallpaper", "previous_wallpaper", "shuffle_wallpapers",
 		"pause_rotation", "resume_rotation", "set_focus_mode",
 		"favorite_wallpaper", "block_wallpaper", "tune_wallpaper",
 	} {
-		args := map[string]any{}
-		if toolName == "set_focus_mode" {
-			args["enabled"] = false
-		}
-		errRes, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: args})
+		errRes, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: toolValidArgs(toolName)})
 		require.NoError(t, callErr)
 		assert.True(t, errRes.IsError, "tool %s must surface controller error as IsError=true", toolName)
 	}
@@ -370,12 +616,43 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	ctrl.forceErr = nil
 	ctrl.allowed = false
 	for _, toolName := range expectedNames {
-		args := map[string]any{}
-		if toolName == "set_focus_mode" {
-			args["enabled"] = true
-		}
-		deniedRes, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: args})
+		deniedRes, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: toolValidArgs(toolName)})
 		require.NoError(t, callErr)
 		assert.True(t, deniedRes.IsError, "tool %s must reject when edition is not allowed", toolName)
 	}
+}
+
+func TestMCPServer_StatelessIgnoresStaleSessionHeader(t *testing.T) {
+	ctrl := &fakeMCPWallpaperController{
+		allowed: true,
+		state: MCPStateSnapshot{
+			FrequencyMinutes: 10,
+			SmartFitMode:     "Quality",
+			Displays: []MCPMonitorStatus{
+				{DisplayNumber: 1, MonitorID: 0, Name: "Primary", WallpaperID: "MetMuseum_1"},
+				{DisplayNumber: 2, MonitorID: 1, Name: "Side", WallpaperID: "Wallhaven_x8g93l"},
+			},
+		},
+	}
+
+	s := NewServer()
+	s.EnableMCP(ctrl)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	payload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_wallpapers","arguments":{"display":2}}}`
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/mcp", bytes.NewBufferString(payload))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Mcp-Session-Id", "dead-session-from-previous-spice-process")
+
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode, "stateless MCP server must ignore stale Mcp-Session-Id instead of returning 404; body=%s", string(body))
+	assert.Contains(t, string(body), "Wallhaven_x8g93l")
 }

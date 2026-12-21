@@ -22,6 +22,9 @@ type PrefsPanelBuilder struct {
 
 func NewPrefsPanelBuilder(p *Plugin, sm setting.SettingsManager) *PrefsPanelBuilder {
 	if sm != nil {
+		if p != nil {
+			p.setActiveSettingsManager(sm)
+		}
 		sm.RegisterOnSettingsSaved(func() {
 			p.cfg.Save()
 		})

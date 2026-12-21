@@ -62,7 +62,7 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
 *   **📐 Orientation Intelligence:** Spice understands the difference between landscape and portrait monitors. It picks images that match your screen's orientation before applying **SmartCrop**, so your vertical monitors get true portrait compositions.
 *   **🖼️ Virtual Museum Frame (5 Gallery Styles):** Display the entire uncropped artwork on a lit gallery wall using five tailored frame styles (Dark Sculpted Cabinet Wood, Gilded Museum Frame with Woven Linen Trim, Walnut & Gold Shadow-Box, Modern Floating Frame, and Archival Paper Mat / Woven Silk Mount) with 3-mode **Balanced / Aggressive / Disabled** framing.
 *   **🎯 Tune Image:** Open the Tune Image popup to hint which region to keep when cropping using a 9-direction anchor grid, or manually override Virtual Framing, frame size, paper matting, and wall color per image.
-*   **🔌 Local MCP Server:** Built-in local Model Context Protocol endpoint (`127.0.0.1:49452/mcp`) so MCP-compatible desktop clients (such as Claude Desktop or Cursor) can control displays privately on your machine (*Full Edition*).
+*   **🔌 Local MCP Server:** Built-in stateless Streamable-HTTP Model Context Protocol endpoint (`127.0.0.1:49452/mcp`) so MCP clients (Claude Desktop, Cursor, Antigravity, LM Studio) can control displays, preview wallpapers visually with vision-capable models, and create Wallhaven, Pexels, or Wikimedia Commons collections in plain language (*Full Edition*).
 *   **🍃 Organic Staggering:** Handled via decentralized monitor Actor loops to prevent sudden CPU spikes across all displays.
 
 ### 🎮 Control & Experience

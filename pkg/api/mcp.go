@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"time"
+	"strings"
 
 	"github.com/dixieflatline76/Spice/v3/config"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -40,10 +40,72 @@ type MCPStateSnapshot struct {
 	Displays           []MCPMonitorStatus `json:"displays"`
 }
 
+// MCPWallpaperImage holds a downscaled JPEG preview and metadata for vision-capable MCP clients.
+type MCPWallpaperImage struct {
+	DisplayNumber int    `json:"display_number"`
+	DisplayName   string `json:"display_name"`
+	WallpaperID   string `json:"wallpaper_id"`
+	Variant       string `json:"variant"` // "fitted" or "original"
+	SourceWidth   int    `json:"source_width"`
+	SourceHeight  int    `json:"source_height"`
+	PreviewWidth  int    `json:"preview_width"`
+	PreviewHeight int    `json:"preview_height"`
+	MIMEType      string `json:"mime_type"`
+	VirtualFramed bool   `json:"virtual_framed"`
+	CropAnchor    string `json:"crop_anchor,omitempty"`
+	JPEGBytes     []byte `json:"-"`
+}
+
+// MCPQueryInfo describes a configured wallpaper query/collection in Spice.
+type MCPQueryInfo struct {
+	ID                     string `json:"id"`
+	Provider               string `json:"provider"`
+	ProviderTitle          string `json:"provider_title"`
+	Description            string `json:"description"`
+	URL                    string `json:"url"`
+	Active                 bool   `json:"active"`
+	Managed                bool   `json:"managed"`
+	Removable              bool   `json:"removable"`
+	TargetDisplays         []int  `json:"target_displays,omitempty"` // Empty means All Displays
+	HasDisconnectedTargets bool   `json:"has_disconnected_targets,omitempty"`
+}
+
+// MCPQueryListSnapshot wraps the list of configured wallpaper queries.
+type MCPQueryListSnapshot struct {
+	Count   int            `json:"count"`
+	Queries []MCPQueryInfo `json:"queries"`
+}
+
+// MCPAddQueryRequest specifies a natural-language or URL query to add to Wallhaven, Pexels, or Wikimedia Commons.
+type MCPAddQueryRequest struct {
+	Provider      string `json:"provider" jsonschema:"Target source: wallhaven, pexels, or wikimedia."`
+	Query         string `json:"query" jsonschema:"Plain search keywords/topic (e.g. 'cyberpunk rainy night', 'Impressionist paintings') OR a full browser URL from wallhaven.cc, pexels.com, or commons.wikimedia.org."`
+	Description   string `json:"description,omitempty" jsonschema:"Optional friendly label shown in Spice Preferences (auto-generated when omitted)."`
+	Displays      []int  `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers to pin this source to specific monitors (e.g. [1] or [2]). Omit or pass [] for All Displays."`
+	Active        *bool  `json:"active,omitempty" jsonschema:"Optional: whether to activate and start fetching immediately (defaults to true)."`
+	Sorting       string `json:"sorting,omitempty" jsonschema:"Optional Wallhaven sort mode: toplist (default), favorites, random, date_added, views, or relevance."`
+	TopRange      string `json:"top_range,omitempty" jsonschema:"Optional Wallhaven toplist time window when sorting=toplist: 1d, 3d, 1w, 1M, 3M, 6M (default), or 1y."`
+	IncludeAnime  bool   `json:"include_anime,omitempty" jsonschema:"Optional Wallhaven category flag: false (default, General only) or true (General + Anime)."`
+	AllowAIArt    bool   `json:"allow_ai_art,omitempty" jsonschema:"Optional Wallhaven AI filter: false (default, hides AI-generated art) or true (allows AI art)."`
+	Orientation   string `json:"orientation,omitempty" jsonschema:"Optional Pexels orientation filter: landscape, portrait, or square."`
+	WikimediaMode string `json:"wikimedia_mode,omitempty" jsonschema:"Optional Wikimedia keyword mode when query is not a URL: search (default), category, or page."`
+}
+
+// MCPManageQueryRequest enables, disables, retargets displays, or removes an existing query by ID.
+type MCPManageQueryRequest struct {
+	QueryID  string `json:"query_id" jsonschema:"Query ID from list_wallpaper_queries."`
+	Action   string `json:"action" jsonschema:"Operation to perform: enable, disable, set_displays, or remove (remove is only allowed for user-added non-managed queries)."`
+	Displays []int  `json:"displays,omitempty" jsonschema:"For action=set_displays: 1-based display numbers to pin (e.g. [2]), or [] / [0] to target All Displays."`
+}
+
 // MCPWallpaperController is the hexagonal domain port exposed over Spice's loopback MCP server.
 type MCPWallpaperController interface {
 	IsMCPAllowed() bool
 	GetMCPState() MCPStateSnapshot
+	GetWallpaperImage(monitorID int, original bool) (MCPWallpaperImage, error)
+	ListWallpaperQueries(providerFilter string, activeOnly bool) (MCPQueryListSnapshot, error)
+	AddWallpaperQuery(req MCPAddQueryRequest) (MCPQueryInfo, error)
+	ManageWallpaperQuery(req MCPManageQueryRequest) (summary string, updated *MCPQueryInfo, err error)
 	NextWallpaper(monitorID int) error
 	PreviousWallpaper(monitorID int) error
 	ShuffleWallpapers(monitorID int) error
@@ -54,10 +116,18 @@ type MCPWallpaperController interface {
 	TuneCurrentWallpaper(monitorID int, virtualFrame *bool, anchor string) (summary string, err error)
 }
 
-type mcpEmptyInput struct{}
-
 type mcpDisplayInput struct {
 	Display int `json:"display,omitempty" jsonschema:"1-based display number from get_wallpapers (1 for Display 1, 2 for Display 2). Omit or pass 0 to target all displays."`
+}
+
+type mcpImageInput struct {
+	Display  int  `json:"display,omitempty" jsonschema:"1-based display number (defaults to 1 for Primary Display when omitted)."`
+	Original bool `json:"original,omitempty" jsonschema:"Optional: false (default) returns the fitted/framed wallpaper currently shown on screen; true returns the uncropped original master image."`
+}
+
+type mcpListQueriesInput struct {
+	Provider   string `json:"provider,omitempty" jsonschema:"Optional case-insensitive provider filter (e.g. wallhaven, pexels, wikimedia, metmuseum). Omit to list all sources."`
+	ActiveOnly bool   `json:"active_only,omitempty" jsonschema:"Optional: when true, return only currently active queries."`
 }
 
 type mcpFocusInput struct {
@@ -141,13 +211,137 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "get_wallpapers",
-		Description: "Get live status of all connected displays, current wallpapers, sources, rotation pause state, and Focus Mode.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, _ mcpEmptyInput) (*mcp.CallToolResult, any, error) {
+		Description: "Get live text status of all connected displays (or a specific 1-based display), current wallpapers, sources, rotation pause state, and Focus Mode.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpDisplayInput) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
 		}
+		if _, err := resolveOptionalAllDisplay(in.Display); err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
 		state := ctrl.GetMCPState()
+		if in.Display > 0 {
+			totalConnected := len(state.Displays)
+			filtered := make([]MCPMonitorStatus, 0, 1)
+			for _, d := range state.Displays {
+				if d.DisplayNumber == in.Display {
+					filtered = append(filtered, d)
+					break
+				}
+			}
+			if len(filtered) == 0 {
+				return mcpErrorResult(fmt.Sprintf("display %d not found (%d connected)", in.Display, totalConnected)), nil, nil
+			}
+			state.Displays = filtered
+		}
 		raw, err := json.MarshalIndent(state, "", "  ")
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		return mcpTextResult(string(raw)), nil, nil
+	})
+
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "get_wallpaper_image",
+		Description: "Fetch a compact JPEG visual preview (max 1024px) of the wallpaper currently shown on a display. Call this ONLY with a vision-capable model when the user asks what a wallpaper looks like, asks to describe/analyze the image, or wants visual crop/framing feedback; use get_wallpapers for fast text metadata.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpImageInput) (*mcp.CallToolResult, any, error) {
+		if !ctrl.IsMCPAllowed() {
+			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
+		}
+		mid, err := resolveSingleDisplay(in.Display)
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		img, err := ctrl.GetWallpaperImage(mid, in.Original)
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		metaRaw, err := json.MarshalIndent(img, "", "  ")
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		mimeType := img.MIMEType
+		if mimeType == "" {
+			mimeType = "image/jpeg"
+		}
+		return &mcp.CallToolResult{
+			Content: []mcp.Content{
+				&mcp.TextContent{Text: string(metaRaw)},
+				&mcp.ImageContent{MIMEType: mimeType, Data: img.JPEGBytes},
+			},
+		}, nil, nil
+	})
+
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "list_wallpaper_queries",
+		Description: "List configured wallpaper queries and collections (optionally filtered by provider or active status), including query IDs, removable flags, and pinned displays.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpListQueriesInput) (*mcp.CallToolResult, any, error) {
+		if !ctrl.IsMCPAllowed() {
+			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
+		}
+		snap, err := ctrl.ListWallpaperQueries(in.Provider, in.ActiveOnly)
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		raw, err := json.MarshalIndent(snap, "", "  ")
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		return mcpTextResult(string(raw)), nil, nil
+	})
+
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "add_wallpaper_query",
+		Description: "Add a custom wallpaper search, category, or collection query to Wallhaven, Pexels, or Wikimedia Commons from plain keywords or a browser URL, with optional per-display pinning.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in MCPAddQueryRequest) (*mcp.CallToolResult, any, error) {
+		if !ctrl.IsMCPAllowed() {
+			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
+		}
+		if strings.TrimSpace(in.Provider) == "" {
+			return mcpErrorResult("provider is required (wallhaven, pexels, or wikimedia)"), nil, nil
+		}
+		if strings.TrimSpace(in.Query) == "" {
+			return mcpErrorResult("query is required (keywords or URL)"), nil, nil
+		}
+		info, err := ctrl.AddWallpaperQuery(in)
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		raw, err := json.MarshalIndent(info, "", "  ")
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		return mcpTextResult(string(raw)), nil, nil
+	})
+
+	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "manage_wallpaper_query",
+		Description: "Enable, disable, pin to specific displays (set_displays), or remove a user-added wallpaper query by query_id from list_wallpaper_queries.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in MCPManageQueryRequest) (*mcp.CallToolResult, any, error) {
+		if !ctrl.IsMCPAllowed() {
+			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
+		}
+		if strings.TrimSpace(in.QueryID) == "" {
+			return mcpErrorResult("query_id is required"), nil, nil
+		}
+		if strings.TrimSpace(in.Action) == "" {
+			return mcpErrorResult("action is required (enable, disable, set_displays, or remove)"), nil, nil
+		}
+		summary, updated, err := ctrl.ManageWallpaperQuery(in)
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		if updated == nil {
+			return mcpTextResult(summary), nil, nil
+		}
+		payload := struct {
+			Summary string       `json:"summary"`
+			Query   MCPQueryInfo `json:"query"`
+		}{
+			Summary: summary,
+			Query:   *updated,
+		}
+		raw, err := json.MarshalIndent(payload, "", "  ")
 		if err != nil {
 			return mcpErrorResult(err.Error()), nil, nil
 		}
@@ -315,7 +509,7 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 	handler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return mcpServer
 	}, &mcp.StreamableHTTPOptions{
-		SessionTimeout: 30 * time.Minute,
+		Stateless: true,
 	})
 	s.mux.Handle("/mcp", handler)
 }

@@ -394,11 +394,11 @@ The extension is pre-tuned for high-resolution discovery on:
 
 *(Spice Full Edition)*
 
-Spice includes a built-in **Model Context Protocol (MCP)** server over Streamable HTTP on your local loopback interface (`http://127.0.0.1:49452/mcp`), letting MCP-compatible desktop clients (Claude Desktop, Claude Code, Cursor, Antigravity, VS Code) inspect and control your wallpapers directly.
+Spice includes a built-in **Model Context Protocol (MCP)** server over **stateless Streamable HTTP** on your local loopback interface (`http://127.0.0.1:49452/mcp`), letting MCP-compatible desktop clients (Claude Desktop, Claude Code, Cursor, Antigravity, LM Studio, VS Code) inspect displays, preview wallpapers visually with vision-capable models, control rotation/framing, and add custom collections in plain language.
 
 ### Client Configuration
 
-Point any Streamable-HTTP MCP client at `http://127.0.0.1:49452/mcp` while Spice is running:
+Point any Streamable-HTTP MCP client at `http://127.0.0.1:49452/mcp` while Spice is running. Because `/mcp` uses **stateless Streamable HTTP**, active chat sessions automatically reconnect across long idle breaks or Spice restarts without needing to start a new chat:
 
 ```json
 {
@@ -415,7 +415,11 @@ Point any Streamable-HTTP MCP client at `http://127.0.0.1:49452/mcp` while Spice
 
 | Tool | Description |
 | :--- | :--- |
-| `get_wallpapers` | Inspect connected displays, active wallpapers, sources, attributions, rotation pause state, and Focus Mode |
+| `get_wallpapers` | Inspect all connected displays (or filter to a specific `display: 1..N`), active wallpapers, sources, attributions, rotation pause state, and Focus Mode |
+| `get_wallpaper_image` | Fetch a compact (`<= 1024px`) JPEG visual preview of a display's on-screen fitted/framed wallpaper (or uncropped original master via `original: true`) for vision-capable LLMs |
+| `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, removable flags, and pinned displays |
+| `add_wallpaper_query` | Add a custom search, category, or collection query to **Wallhaven**, **Pexels**, or **Wikimedia Commons** from plain keywords + filters or a browser URL, with optional per-display pinning (`displays: [1, 2]`) |
+| `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query by `query_id` (built-in museum presets and managed collections are protected from deletion) |
 | `next_wallpaper` | Advance to the next wallpaper on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
 | `previous_wallpaper` | Return to the previous wallpaper on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
 | `shuffle_wallpapers` | Reshuffle the wallpaper deck on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
@@ -425,4 +429,6 @@ Point any Streamable-HTTP MCP client at `http://127.0.0.1:49452/mcp` while Spice
 | `favorite_wallpaper` | Add, remove, or toggle the current wallpaper on a display in Local Favorites |
 | `block_wallpaper` | Delete the current wallpaper on a display, add it to the permanent block list, and advance |
 | `tune_wallpaper` | Toggle the Virtual Museum Frame (`virtual_frame: true/false`) and/or adjust the crop anchor (`auto`, `center`, `top`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right`) |
+
+> **Example Prompts:** Try asking your MCP client *"Add dark cyberpunk rainy Tokyo wallpapers from Wallhaven to Display 1 without anime or AI art"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
 

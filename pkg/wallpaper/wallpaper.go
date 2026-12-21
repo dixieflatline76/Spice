@@ -27,6 +27,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/dixieflatline76/Spice/v3/util/log"
 	pigo "github.com/esimov/pigo/core"
@@ -95,12 +96,13 @@ type Plugin struct {
 
 	// Monitors (Actor Model)
 	Monitors              map[int]*MonitorController
-	monMu                 sync.RWMutex              // Protects the Monitors map itself
-	shownMu               sync.Mutex                // Protects shownImages
-	shownImages           map[int]string            // Monitor ID -> image ID currently on screen (cross-monitor de-dup)
-	activeTrayMonitorID   atomic.Int64              // Monitor under the cursor (per-screen tray platforms only)
-	lastMissResync        atomic.Int64              // UnixNano of the last cursor-miss-triggered SyncMonitors
-	onMonitorCountChanged atomic.Pointer[func(int)] // Async notification when connected display count changes
+	monMu                 sync.RWMutex                            // Protects the Monitors map itself
+	shownMu               sync.Mutex                              // Protects shownImages
+	shownImages           map[int]string                          // Monitor ID -> image ID currently on screen (cross-monitor de-dup)
+	activeTrayMonitorID   atomic.Int64                            // Monitor under the cursor (per-screen tray platforms only)
+	lastMissResync        atomic.Int64                            // UnixNano of the last cursor-miss-triggered SyncMonitors
+	onMonitorCountChanged atomic.Pointer[func(int)]               // Async notification when connected display count changes
+	activeSettingsMgr     atomic.Pointer[setting.SettingsManager] // Live open Preferences SettingsManager for async RefreshUI
 
 	// Internal State
 	enrichmentSignal chan int // Signal for lazy enrichment worker
@@ -701,6 +703,7 @@ func (wp *Plugin) Deactivate() {
 	}
 
 	// Stop Monitors
+	wp.setActiveSettingsManager(nil)
 	wp.monMu.Lock() // Write lock needed for map modification if we were to delete, but here just stopping
 	for _, mc := range wp.Monitors {
 		mc.Stop()
@@ -969,6 +972,32 @@ func (wp *Plugin) notifyMonitorCountChanged(prevCount, newCount int) {
 	if cb := wp.onMonitorCountChanged.Load(); cb != nil && *cb != nil {
 		fn := *cb
 		go fn(newCount)
+	}
+}
+
+// OnPreferencesClosed implements ui.PreferencesCloseListener, releasing any closed Preferences SettingsManager reference.
+func (wp *Plugin) OnPreferencesClosed() {
+	wp.setActiveSettingsManager(nil)
+}
+
+func (wp *Plugin) setActiveSettingsManager(sm setting.SettingsManager) {
+	if wp == nil {
+		return
+	}
+	if sm == nil {
+		wp.activeSettingsMgr.Store(nil)
+		return
+	}
+	s := sm
+	wp.activeSettingsMgr.Store(&s)
+}
+
+func (wp *Plugin) refreshActivePrefsUI() {
+	if wp == nil {
+		return
+	}
+	if p := wp.activeSettingsMgr.Load(); p != nil && *p != nil {
+		(*p).RefreshUI()
 	}
 }
 

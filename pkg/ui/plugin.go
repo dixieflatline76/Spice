@@ -30,5 +30,11 @@ type StoreRatingAdvisor interface {
 	CompleteStoreRatingPrompt(appVersion string, now time.Time, shownOrDismissed bool)
 }
 
+// PreferencesCloseListener is an optional capability interface implemented by plugins
+// that release live SettingsManager references when the Preferences window closes.
+type PreferencesCloseListener interface {
+	OnPreferencesClosed()
+}
+
 // Notifier is a function that notifies the user.
 type Notifier func(title, message string)

@@ -1,21 +1,32 @@
 package wallpaper
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/disintegration/imaging"
+	"github.com/dixieflatline76/Spice/v3/pkg/api"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"github.com/zalando/go-keyring"
 )
 
 type spyFavoriter struct {
@@ -81,6 +92,18 @@ func TestMCPAdapter_LiteEditionBlocksAllOperations(t *testing.T) {
 	assert.ErrorIs(t, err, ErrEditionLimit)
 
 	_, err = liteWP.TuneCurrentWallpaper(0, nil, "center")
+	assert.ErrorIs(t, err, ErrEditionLimit)
+
+	_, err = liteWP.GetWallpaperImage(0, false)
+	assert.ErrorIs(t, err, ErrEditionLimit)
+
+	_, err = liteWP.ListWallpaperQueries("", false)
+	assert.ErrorIs(t, err, ErrEditionLimit)
+
+	_, err = liteWP.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest"})
+	assert.ErrorIs(t, err, ErrEditionLimit)
+
+	_, _, err = liteWP.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: "q1", Action: "enable"})
 	assert.ErrorIs(t, err, ErrEditionLimit)
 }
 
@@ -371,4 +394,632 @@ func TestMCPAdapter_FullEditionActorCommandsAndValidation(t *testing.T) {
 		Monitors: make(map[int]*MonitorController),
 	}
 	assert.Error(t, emptyWP.NextWallpaper(-1))
+}
+
+func TestMCPAdapter_GetWallpaperImage_DownscaleVariantsAndGuards(t *testing.T) {
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+
+	ResetConfig()
+	fullCfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+
+	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "dev-0", Rect: image.Rect(0, 0, 1720, 720), Primary: true}
+	mon1 := Monitor{ID: 1, Name: "Portrait", DevicePath: "dev-1", Rect: image.Rect(1720, 0, 2040, 512)}
+	recOS := newRecordingOS([]Monitor{mon0, mon1})
+
+	wp := &Plugin{
+		cfg:      fullCfg,
+		os:       recOS,
+		fm:       fm,
+		Monitors: make(map[int]*MonitorController),
+	}
+
+	derivDir := filepath.Join(tmpDir, FittedRootDir, QualityDir, StandardDir)
+	require.NoError(t, os.MkdirAll(filepath.Join(derivDir, "1720x720"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(derivDir, "320x512"), 0755))
+
+	// Display 1: large landscape master (2400x1350) + fitted derivative (1720x720)
+	idWide := "Wallhaven_wide_preview"
+	wideMaster, err := fm.GetMasterPath(idWide, ".jpg")
+	require.NoError(t, err)
+	require.NoError(t, imaging.Save(imaging.New(2400, 1350, color.NRGBA{R: 40, G: 80, B: 120, A: 255}), wideMaster))
+	wideDeriv := filepath.Join(derivDir, "1720x720", idWide+".jpg")
+	require.NoError(t, imaging.Save(imaging.New(1720, 720, color.NRGBA{R: 120, G: 60, B: 40, A: 255}), wideDeriv))
+
+	// Display 2: small portrait master (.png 400x640) + small fitted derivative (320x512)
+	idPort := "MetMuseum_port_preview"
+	portMaster, err := fm.GetMasterPath(idPort, ".png")
+	require.NoError(t, err)
+	require.NoError(t, imaging.Save(imaging.New(400, 640, color.NRGBA{R: 20, G: 100, B: 90, A: 255}), portMaster))
+	portDeriv := filepath.Join(derivDir, "320x512", idPort+".jpg")
+	require.NoError(t, imaging.Save(imaging.New(320, 512, color.NRGBA{R: 80, G: 120, B: 160, A: 255}), portDeriv))
+
+	// Tall portrait image (> 1024px tall) to test vertical long-edge downscale branch
+	idTall := "MetMuseum_tall_preview"
+	tallMaster, err := fm.GetMasterPath(idTall, ".jpg")
+	require.NoError(t, err)
+	require.NoError(t, imaging.Save(imaging.New(800, 2000, color.NRGBA{R: 90, G: 70, B: 50, A: 255}), tallMaster))
+
+	mc0 := NewMonitorController(0, mon0, nil, fm, recOS, fullCfg, nil)
+	mc0.State.CurrentImage = provider.Image{
+		ID:              idWide,
+		Provider:        "Wallhaven",
+		FilePath:        wideMaster,
+		DerivativePaths: map[string]string{"1720x720": wideDeriv},
+		ProcessingFlags: map[string]bool{"VirtualFramed:1720x720": true},
+		Tuning:          map[string]provider.TuningOptions{"1720x720": {Anchor: provider.AnchorTopLeft}},
+	}
+	mc1 := NewMonitorController(1, mon1, nil, fm, recOS, fullCfg, nil)
+	mc1.State.CurrentImage = provider.Image{
+		ID:              idPort,
+		Provider:        "MetMuseum",
+		FilePath:        "", // empty FilePath -> findExistingMasterPath locates .png master via fm
+		DerivativePaths: map[string]string{"primary": portDeriv},
+	}
+	wp.Monitors[0] = mc0
+	wp.Monitors[1] = mc1
+
+	// 1. Fitted downscale on Display 1 (1720x720 -> 1024x429)
+	gotFitted, err := wp.GetWallpaperImage(0, false)
+	require.NoError(t, err)
+	assert.Equal(t, 1, gotFitted.DisplayNumber)
+	assert.Equal(t, "Ultrawide", gotFitted.DisplayName)
+	assert.Equal(t, idWide, gotFitted.WallpaperID)
+	assert.Equal(t, "fitted", gotFitted.Variant)
+	assert.Equal(t, 1720, gotFitted.SourceWidth)
+	assert.Equal(t, 720, gotFitted.SourceHeight)
+	assert.Equal(t, 1024, gotFitted.PreviewWidth)
+	assert.Equal(t, 429, gotFitted.PreviewHeight)
+	assert.Equal(t, "image/jpeg", gotFitted.MIMEType)
+	assert.True(t, gotFitted.VirtualFramed)
+	assert.Equal(t, "TopLeft", gotFitted.CropAnchor)
+	decoded, err := jpeg.Decode(bytes.NewReader(gotFitted.JPEGBytes))
+	require.NoError(t, err)
+	assert.Equal(t, 1024, decoded.Bounds().Dx())
+	assert.Equal(t, 429, decoded.Bounds().Dy())
+
+	// 2. Original downscale on Display 1 (2400x1350 -> 1024x576)
+	gotOrig, err := wp.GetWallpaperImage(0, true)
+	require.NoError(t, err)
+	assert.Equal(t, "original", gotOrig.Variant)
+	assert.Equal(t, 2400, gotOrig.SourceWidth)
+	assert.Equal(t, 1350, gotOrig.SourceHeight)
+	assert.Equal(t, 1024, gotOrig.PreviewWidth)
+	assert.Equal(t, 576, gotOrig.PreviewHeight)
+
+	// 3. Small portrait on Display 2 (primary fallback) MUST NOT upscale (320x512 -> 320x512)
+	gotSmall, err := wp.GetWallpaperImage(1, false)
+	require.NoError(t, err)
+	assert.Equal(t, "fitted", gotSmall.Variant)
+	assert.Equal(t, 320, gotSmall.PreviewWidth)
+	assert.Equal(t, 512, gotSmall.PreviewHeight)
+
+	// 4. Empty FilePath resolves .png master via wp.fm on original=true
+	gotPortOrig, err := wp.GetWallpaperImage(1, true)
+	require.NoError(t, err)
+	assert.Equal(t, "original", gotPortOrig.Variant)
+	assert.Equal(t, 400, gotPortOrig.SourceWidth)
+	assert.Equal(t, 640, gotPortOrig.SourceHeight)
+
+	// 5. Tall portrait (>1024px height) downscales height to 1024 and preserves aspect ratio (410x1024)
+	mc1.State.CurrentImage = provider.Image{
+		ID:       idTall,
+		Provider: "MetMuseum",
+		FilePath: tallMaster,
+	}
+	gotTall, err := wp.GetWallpaperImage(1, false) // empty DerivativePaths -> falls back to FilePath as fitted
+	require.NoError(t, err)
+	assert.Equal(t, "fitted", gotTall.Variant)
+	assert.Equal(t, 800, gotTall.SourceWidth)
+	assert.Equal(t, 2000, gotTall.SourceHeight)
+	assert.Equal(t, 410, gotTall.PreviewWidth)
+	assert.Equal(t, 1024, gotTall.PreviewHeight)
+
+	// 6. Missing master on original=true gracefully falls back to existing derivPath with truthful variant="fitted"
+	mc1.State.CurrentImage = provider.Image{
+		ID:              "MissingMaster_1",
+		FilePath:        filepath.Join(tmpDir, "missing_master.jpg"),
+		DerivativePaths: map[string]string{"320x512": portDeriv},
+	}
+	gotFallback, err := wp.GetWallpaperImage(1, true)
+	require.NoError(t, err)
+	assert.Equal(t, "fitted", gotFallback.Variant)
+	assert.Equal(t, 320, gotFallback.PreviewWidth)
+
+	// 7. Error guards
+	_, err = wp.GetWallpaperImage(99, false)
+	assert.Error(t, err)
+
+	wp.focusModeActive.Store(true)
+	_, err = wp.GetWallpaperImage(0, false)
+	assert.ErrorContains(t, err, "Focus Mode is active")
+	wp.focusModeActive.Store(false)
+
+	mc1.State.CurrentImage = provider.Image{}
+	_, err = wp.GetWallpaperImage(1, false)
+	assert.ErrorContains(t, err, "no active wallpaper")
+
+	mc1.State.CurrentImage = provider.Image{ID: "Ghost_404", FilePath: filepath.Join(tmpDir, "nope.jpg")}
+	_, err = wp.GetWallpaperImage(1, false)
+	assert.ErrorContains(t, err, "not found on disk")
+
+	// Corrupt non-image file bytes
+	corruptPath := filepath.Join(tmpDir, "corrupt.jpg")
+	require.NoError(t, os.WriteFile(corruptPath, []byte("not a valid image"), 0600))
+	mc1.State.CurrentImage = provider.Image{ID: "Corrupt_1", FilePath: corruptPath}
+	_, err = wp.GetWallpaperImage(1, false)
+	assert.Error(t, err)
+
+	// encodeMCPPreviewJPEG direct error guards: missing file + >100MP PNG header decompression bomb
+	_, _, _, _, _, err = encodeMCPPreviewJPEG(filepath.Join(tmpDir, "does-not-exist.jpg"), mcpPreviewMaxLongEdge, mcpPreviewJPEGQuality)
+	assert.Error(t, err)
+
+	// Minimal 33-byte PNG IHDR declaring 20000x20000 (400 MP > 100 MP limit) with valid CRC32
+	bombPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+		0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R', // IHDR length + type
+		0x00, 0x00, 0x4E, 0x20, // width = 20000
+		0x00, 0x00, 0x4E, 0x20, // height = 20000
+		0x08, 0x02, 0x00, 0x00, 0x00, // 8-bit RGB
+		0x00, 0x00, 0x00, 0x00, // CRC32 filled below
+	}
+	binary.BigEndian.PutUint32(bombPNG[29:33], crc32.ChecksumIEEE(bombPNG[12:29]))
+	bombPath := filepath.Join(tmpDir, "bomb.png")
+	require.NoError(t, os.WriteFile(bombPath, bombPNG, 0600))
+	_, _, _, _, _, err = encodeMCPPreviewJPEG(bombPath, mcpPreviewMaxLongEdge, mcpPreviewJPEGQuality)
+	assert.ErrorContains(t, err, "exceed safe preview limit")
+}
+
+func TestMCPAdapter_GetWallpaperImage_ConcurrentTuningMapRace(t *testing.T) {
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+
+	ResetConfig()
+	fullCfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+	mon0 := Monitor{ID: 0, Name: "RaceMon", DevicePath: "dev-0", Rect: image.Rect(0, 0, 640, 360), Primary: true}
+	recOS := newRecordingOS([]Monitor{mon0})
+
+	imgPath := filepath.Join(tmpDir, "race.jpg")
+	require.NoError(t, imaging.Save(imaging.New(640, 360, color.NRGBA{R: 50, G: 100, B: 150, A: 255}), imgPath))
+
+	mc0 := NewMonitorController(0, mon0, nil, fm, recOS, fullCfg, nil)
+	mc0.State.CurrentImage = provider.Image{
+		ID:              "Race_1",
+		Provider:        "Wallhaven",
+		FilePath:        imgPath,
+		DerivativePaths: map[string]string{"640x360": imgPath},
+		ProcessingFlags: map[string]bool{"VirtualFramed:640x360": false},
+		Tuning:          map[string]provider.TuningOptions{"640x360": {Anchor: provider.AnchorAuto}},
+	}
+	wp := &Plugin{
+		cfg:      fullCfg,
+		os:       recOS,
+		fm:       fm,
+		Monitors: map[int]*MonitorController{0: mc0},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			mc0.mu.Lock()
+			mc0.State.CurrentImage.Tuning["640x360"] = provider.TuningOptions{Anchor: provider.AnchorTopLeft + provider.CropAnchor(i%9)}
+			mc0.State.CurrentImage.DerivativePaths["640x360"] = imgPath
+			mc0.State.CurrentImage.ProcessingFlags["VirtualFramed:640x360"] = i%2 == 0
+			mc0.mu.Unlock()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			got, err := wp.GetWallpaperImage(0, false)
+			assert.NoError(t, err)
+			assert.NotEmpty(t, got.JPEGBytes)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			st := wp.GetMCPState()
+			assert.Len(t, st.Displays, 1)
+		}
+	}()
+	wg.Wait()
+}
+
+type mcpStubQueryProvider struct {
+	id           string
+	title        string
+	supportsUser bool
+	parseFn      func(string) (string, error)
+}
+
+func (p *mcpStubQueryProvider) ID() string                   { return p.id }
+func (p *mcpStubQueryProvider) Name() string                 { return p.id }
+func (p *mcpStubQueryProvider) Title() string                { return p.title }
+func (p *mcpStubQueryProvider) GetProviderIcon() interface{} { return nil }
+func (p *mcpStubQueryProvider) Type() provider.ProviderType  { return provider.TypeCommunity }
+func (p *mcpStubQueryProvider) GetAttributionType() provider.AttributionType {
+	return provider.AttributionBy
+}
+func (p *mcpStubQueryProvider) HomeURL() string                     { return "https://example.com" }
+func (p *mcpStubQueryProvider) SupportsUserQueries() bool           { return p.supportsUser }
+func (p *mcpStubQueryProvider) ParseURL(raw string) (string, error) { return p.parseFn(raw) }
+func (p *mcpStubQueryProvider) FetchImages(context.Context, string, int) ([]provider.Image, error) {
+	return nil, nil
+}
+func (p *mcpStubQueryProvider) EnrichImage(_ context.Context, img provider.Image) (provider.Image, error) {
+	return img, nil
+}
+func (p *mcpStubQueryProvider) CreateSettingsPanel(setting.SettingsManager) *schema.PanelSchema {
+	return nil
+}
+func (p *mcpStubQueryProvider) CreateQueryPanel(setting.SettingsManager, string) *schema.PanelSchema {
+	return nil
+}
+
+type countingPrefsSM struct {
+	setting.SettingsManager
+	refreshCount atomic.Int32
+	onSaved      []func()
+}
+
+func (c *countingPrefsSM) RefreshUI() {
+	c.refreshCount.Add(1)
+}
+
+func (c *countingPrefsSM) RegisterOnSettingsSaved(cb func()) {
+	c.onSaved = append(c.onSaved, cb)
+}
+
+func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
+	keyring.MockInit()
+
+	// 1. CompileMCPQueryInput & normalizeMCPAddProvider unit checks
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"wallhaven", "Wallhaven"},
+		{"Wallhaven", "Wallhaven"},
+		{"pexels", "Pexels"},
+		{"wikimedia", "Wikimedia"},
+		{"wikimedia_commons", "Wikimedia"},
+		{"Wikimedia Commons", "Wikimedia"},
+		{"commons", "Wikimedia"},
+	} {
+		got, err := normalizeMCPAddProvider(tc.in)
+		require.NoError(t, err, "provider %q", tc.in)
+		assert.Equal(t, tc.want, got)
+	}
+	_, err := normalizeMCPAddProvider("metmuseum")
+	assert.Error(t, err)
+
+	// Wallhaven defaults (General only, SFW purity=100, toplist, 6M, ai_art_filter=1)
+	rawWH, descWH, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "cyberpunk rain",
+	}, "Wallhaven")
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven: cyberpunk rain", descWH)
+	assert.Contains(t, rawWH, "https://wallhaven.cc/search?")
+	assert.Contains(t, rawWH, "categories=100")
+	assert.Contains(t, rawWH, "purity=100")
+	assert.Contains(t, rawWH, "sorting=toplist")
+	assert.Contains(t, rawWH, "topRange=6M")
+	assert.Contains(t, rawWH, "ai_art_filter=1")
+
+	// Wallhaven with anime + AI allowed + random sort (omits topRange) + custom description
+	rawWH2, descWH2, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
+		Provider:     "wallhaven",
+		Query:        "neon city",
+		Description:  "Neon Vibes",
+		IncludeAnime: true,
+		AllowAIArt:   true,
+		Sorting:      "random",
+	}, "Wallhaven")
+	require.NoError(t, err)
+	assert.Equal(t, "Neon Vibes", descWH2)
+	assert.Contains(t, rawWH2, "categories=110")
+	assert.Contains(t, rawWH2, "ai_art_filter=0")
+	assert.Contains(t, rawWH2, "sorting=random")
+	assert.NotContains(t, rawWH2, "topRange=")
+
+	// Wallhaven topRange case normalization (1m -> 1M, 1y -> 1y) and invalid sorting/topRange
+	rawWH3, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
+		Provider: "wallhaven", Query: "forest", Sorting: "toplist", TopRange: "1m",
+	}, "Wallhaven")
+	require.NoError(t, err)
+	assert.Contains(t, rawWH3, "topRange=1M")
+
+	for _, tr := range []string{"1d", "3d", "1w", "3m", "6m", "1y"} {
+		_, _, trErr := CompileMCPQueryInput(api.MCPAddQueryRequest{
+			Provider: "wallhaven", Query: "forest", TopRange: tr,
+		}, "Wallhaven")
+		require.NoError(t, trErr, "topRange %s", tr)
+	}
+
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest", Sorting: "bogus"}, "Wallhaven")
+	assert.Error(t, err)
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest", TopRange: "10y"}, "Wallhaven")
+	assert.Error(t, err)
+
+	// Direct HTTP URL passthrough
+	rawURL, descURL, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "https://wallhaven.cc/toplist?topRange=1y",
+	}, "Wallhaven")
+	require.NoError(t, err)
+	assert.Equal(t, "https://wallhaven.cc/toplist?topRange=1y", rawURL)
+	assert.NotEmpty(t, descURL)
+
+	// Pexels keywords + orientation + slash sanitization + invalid orientation
+	rawPX, descPX, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
+		Provider:    "pexels",
+		Query:       "minimalist/architecture",
+		Orientation: "landscape",
+	}, "Pexels")
+	require.NoError(t, err)
+	assert.Equal(t, "Pexels: minimalist/architecture", descPX)
+	assert.Equal(t, "https://www.pexels.com/search/minimalist%20architecture/?orientation=landscape", rawPX)
+
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "pexels", Query: "sky", Orientation: "diagonal"}, "Pexels")
+	assert.Error(t, err)
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "pexels", Query: "///"}, "Pexels")
+	assert.Error(t, err)
+
+	// Wikimedia search, category (strips duplicate Category:), page, pre-prefixed, and invalid mode
+	rawWM1, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "ukiyo-e"}, "Wikimedia")
+	require.NoError(t, err)
+	assert.Equal(t, "search:ukiyo-e", rawWM1)
+
+	rawWM2, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "Category:Impressionist paintings", WikimediaMode: "category"}, "Wikimedia")
+	require.NoError(t, err)
+	assert.Equal(t, "category:Impressionist paintings", rawWM2)
+
+	rawWM3, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "Commons:Featured_pictures/Astronomy", WikimediaMode: "page"}, "Wikimedia")
+	require.NoError(t, err)
+	assert.Equal(t, "page:Commons:Featured_pictures/Astronomy", rawWM3)
+
+	rawWM4, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "category:Astronomy"}, "Wikimedia")
+	require.NoError(t, err)
+	assert.Equal(t, "category:Astronomy", rawWM4)
+
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "stars", WikimediaMode: "gallery"}, "Wikimedia")
+	assert.Error(t, err)
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "category:   "}, "Wikimedia")
+	assert.Error(t, err)
+
+	// Empty query & unsupported provider
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "  "}, "Wallhaven")
+	assert.Error(t, err)
+	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "metmuseum", Query: "monet"}, "MetMuseum")
+	assert.Error(t, err)
+
+	// 2. Full lifecycle on Plugin with monitors + live Preferences RefreshUI + Pexels key guard
+	ResetConfig()
+	fullCfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "dev-0", Rect: image.Rect(0, 0, 1920, 1080), Primary: true}
+	mon1 := Monitor{ID: 1, Name: "Vertical", DevicePath: "dev-1", Rect: image.Rect(1920, 0, 3000, 1920)}
+	recOS := newRecordingOS([]Monitor{mon0, mon1})
+
+	wp := &Plugin{
+		cfg:                fullCfg,
+		os:                 recOS,
+		Monitors:           make(map[int]*MonitorController),
+		fetchingInProgress: util.NewSafeBool(),
+		gateSuppressed:     util.NewSafeBoolWithValue(true), // suppress background network fetches
+		providers: map[string]provider.ImageProvider{
+			"Wallhaven": &mcpStubQueryProvider{
+				id: "Wallhaven", title: "Wallhaven", supportsUser: true,
+				parseFn: func(raw string) (string, error) {
+					if strings.Contains(raw, "bad-parse") {
+						return "", fmt.Errorf("unsupported Wallhaven URL")
+					}
+					return strings.Replace(raw, "https://wallhaven.cc/search", "https://wallhaven.cc/api/v1/search", 1), nil
+				},
+			},
+			"Pexels": &mcpStubQueryProvider{
+				id: "Pexels", title: "Pexels", supportsUser: true,
+				parseFn: func(raw string) (string, error) { return "https://api.pexels.com/v1/search?query=forest", nil },
+			},
+			"Wikimedia": &mcpStubQueryProvider{
+				id: "Wikimedia", title: "Wikimedia Commons", supportsUser: true,
+				parseFn: func(raw string) (string, error) { return raw, nil },
+			},
+			"MetMuseum": &mcpStubQueryProvider{
+				id: "MetMuseum", title: "The Metropolitan Museum of Art", supportsUser: false,
+				parseFn: func(raw string) (string, error) { return raw, nil },
+			},
+		},
+	}
+	wp.Monitors[0] = NewMonitorController(0, mon0, nil, nil, recOS, fullCfg, nil)
+	wp.Monitors[1] = NewMonitorController(1, mon1, nil, nil, recOS, fullCfg, nil)
+
+	mockSM := &countingPrefsSM{}
+	_ = NewPrefsPanelBuilder(wp, mockSM)
+	for _, cb := range mockSM.onSaved {
+		cb()
+	}
+
+	// Pexels pre-flight API key check fails cleanly when unset, succeeds when set
+	fullCfg.SetPexelsAPIKey("")
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "pexels", Query: "forest"})
+	assert.ErrorContains(t, err, "Pexels requires a free API key")
+
+	fullCfg.SetPexelsAPIKey("test-pexels-key")
+	pxInfo, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "pexels", Query: "forest"})
+	require.NoError(t, err)
+	assert.Equal(t, "Pexels", pxInfo.Provider)
+	assert.True(t, pxInfo.Active)
+	assert.True(t, pxInfo.Removable)
+	assert.GreaterOrEqual(t, mockSM.refreshCount.Load(), int32(1))
+
+	// Invalid displays fails BEFORE creating an orphaned query in Config
+	beforeCount := len(fullCfg.GetQueries())
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "orphan check",
+		Displays: []int{9},
+	})
+	assert.ErrorContains(t, err, "display 9 not found")
+	assert.Len(t, fullCfg.GetQueries(), beforeCount, "failed display validation must not leave an orphaned query")
+
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "negative display",
+		Displays: []int{0, -1},
+	})
+	assert.Error(t, err)
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "zero plus invalid display",
+		Displays: []int{0, 99},
+	})
+	assert.Error(t, err)
+
+	// ParseURL error propagation, uninitialized provider, invalid provider/compile args, and duplicate query errors
+	emptyProvidersWP := &Plugin{cfg: fullCfg, providers: map[string]provider.ImageProvider{}}
+	_, err = emptyProvidersWP.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest"})
+	assert.ErrorContains(t, err, "is not initialized")
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "metmuseum", Query: "monet"})
+	assert.Error(t, err)
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest", Sorting: "bogus"})
+	assert.Error(t, err)
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "bad-parse"})
+	assert.ErrorContains(t, err, "unsupported Wallhaven URL")
+
+	// Add active Wallhaven query pinned to Display 2 (race-free add-inactive -> pin -> enable)
+	whInfo, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "cyberpunk rain",
+		Displays: []int{2, 2}, // duplicates normalized
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven", whInfo.Provider)
+	assert.True(t, whInfo.Active)
+	assert.Equal(t, []int{2}, whInfo.TargetDisplays)
+	assert.Equal(t, []string{mon1.DeviceKey()}, fullCfg.GetQueryTargetMonitors(whInfo.ID))
+
+	// Duplicate pinned active query and duplicate unpinned query both surface error cleanly
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "cyberpunk rain",
+		Displays: []int{2},
+	})
+	assert.ErrorContains(t, err, "duplicate query")
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider: "wallhaven",
+		Query:    "cyberpunk rain",
+	})
+	assert.ErrorContains(t, err, "duplicate query")
+
+	// Add inactive Wikimedia query pinned to Display 1
+	wantInactive := false
+	wmInfo, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider:      "wikimedia",
+		Query:         "Impressionist paintings",
+		WikimediaMode: "category",
+		Displays:      []int{1},
+		Active:        &wantInactive,
+	})
+	require.NoError(t, err)
+	assert.False(t, wmInfo.Active)
+	assert.Equal(t, []int{1}, wmInfo.TargetDisplays)
+
+	// ListWallpaperQueries filtering (all, by provider + commons alias, activeOnly) + disconnected target detection
+	require.NoError(t, fullCfg.SetQueryTargetMonitors(wmInfo.ID, []string{mon0.DeviceKey(), "offline-monitor-key"}))
+	wmList, err := wp.ListWallpaperQueries("commons", false)
+	require.NoError(t, err)
+	foundWM := false
+	for _, q := range wmList.Queries {
+		assert.Equal(t, "Wikimedia", q.Provider)
+		if q.ID == wmInfo.ID {
+			foundWM = true
+			assert.True(t, q.HasDisconnectedTargets)
+			assert.Equal(t, []int{1}, q.TargetDisplays)
+		}
+	}
+	assert.True(t, foundWM)
+
+	activeWHList, err := wp.ListWallpaperQueries("wallhaven", true)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, activeWHList.Count, 1)
+	for _, q := range activeWHList.Queries {
+		assert.True(t, q.Active)
+		assert.Equal(t, "Wallhaven", q.Provider)
+	}
+
+	// ManageWallpaperQuery: disable -> enable -> set_displays ([1], then [0]/All) -> remove
+	refreshesBefore := mockSM.refreshCount.Load()
+	sum, updated, err := wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: whInfo.ID, Action: "disable"})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	assert.False(t, updated.Active)
+	assert.Contains(t, sum, "Disabled")
+
+	sum, updated, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: whInfo.ID, Action: "enable"})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	assert.True(t, updated.Active)
+	assert.Contains(t, sum, "Enabled")
+
+	wp.starvationReset.Store(false)
+	sum, updated, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: whInfo.ID, Action: "set_displays", Displays: []int{1}})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	assert.Equal(t, []int{1}, updated.TargetDisplays)
+	assert.Contains(t, sum, "Display 1")
+	assert.True(t, wp.starvationReset.Load(), "repinning active query must reset dry-source starvation backoff")
+
+	sum, updated, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: whInfo.ID, Action: "set_displays", Displays: []int{0}})
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	assert.Empty(t, updated.TargetDisplays)
+	assert.Contains(t, sum, "All Displays")
+	assert.Greater(t, mockSM.refreshCount.Load(), refreshesBefore)
+
+	// Built-in museum preset (!SupportsUserQueries) and Managed query MUST NOT be removable
+	metID, err := fullCfg.AddProviderQuery("Met Highlights", "met_highlights", "MetMuseum", true, false)
+	require.NoError(t, err)
+	_, _, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: metID, Action: "remove"})
+	assert.ErrorContains(t, err, `action="disable"`)
+
+	managedID, err := fullCfg.AddProviderQuery("Synced Favorites", "https://wallhaven.cc/api/v1/collections/u/1", "Wallhaven", true, true)
+	require.NoError(t, err)
+	_, _, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: managedID, Action: "remove"})
+	assert.ErrorContains(t, err, `action="disable"`)
+
+	// User-added Wallhaven query removes cleanly
+	remSum, remUpdated, err := wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: whInfo.ID, Action: "remove"})
+	require.NoError(t, err)
+	assert.Nil(t, remUpdated)
+	assert.Contains(t, remSum, "Removed")
+	_, exists := fullCfg.GetQuery(whInfo.ID)
+	assert.False(t, exists)
+
+	// Unknown query ID, invalid action, and invalid set_displays
+	_, _, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: "missing-id", Action: "enable"})
+	assert.Error(t, err)
+	_, _, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: wmInfo.ID, Action: "explode"})
+	assert.Error(t, err)
+	_, _, err = wp.ManageWallpaperQuery(api.MCPManageQueryRequest{QueryID: wmInfo.ID, Action: "set_displays", Displays: []int{99}})
+	assert.Error(t, err)
+
+	// Missing provider registration error on AddWallpaperQuery
+	delete(wp.providers, "Wikimedia")
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "stars"})
+	assert.Error(t, err)
+
+	// OnPreferencesClosed & nil safety on settings manager helpers
+	wp.OnPreferencesClosed()
+	assert.Nil(t, wp.activeSettingsMgr.Load())
+	wp.refreshActivePrefsUI()
+	var nilWP *Plugin
+	nilWP.OnPreferencesClosed()
+	nilWP.setActiveSettingsManager(nil)
+	nilWP.refreshActivePrefsUI()
 }
