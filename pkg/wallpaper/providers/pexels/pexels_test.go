@@ -266,3 +266,20 @@ func TestProvider_PopulatesDimensionsAndSafeWithResolution(t *testing.T) {
 	cdnURL := "https://images.pexels.com/photos/42/orig.jpeg?cs=srgb"
 	assert.Equal(t, cdnURL, p.WithResolution(cdnURL, 3440, 1440), "Must never mutate CDN image download URLs")
 }
+
+func TestProvider_MapPexelsImage_AltTitleAndArtist(t *testing.T) {
+	p := &Provider{}
+	mapped := p.mapPexelsImage(PexelsPhoto{
+		ID:           6102553,
+		Width:        3000,
+		Height:       4000,
+		URL:          "https://www.pexels.com/photo/decorated-christmas-tree-6102553/",
+		Photographer: "  Laura James  ",
+		Alt:          "  <b>Decorated</b> Christmas tree &amp; candles  ",
+		Src:          PexelsSrc{Large2x: "https://images.pexels.com/photos/6102553/large2x.jpeg"},
+	})
+	assert.Equal(t, "Decorated Christmas tree & candles", mapped.Title)
+	assert.Equal(t, "Laura James", mapped.Artist)
+	assert.Equal(t, "  Laura James  ", mapped.Attribution)
+	assert.Equal(t, "https://images.pexels.com/photos/6102553/large2x.jpeg", mapped.Path)
+}

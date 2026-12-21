@@ -84,3 +84,73 @@ func TestArtworkToImage_NoImages(t *testing.T) {
 		t.Error("expected nil for artwork with no images")
 	}
 }
+
+func TestArtworkToImage_CuratorialDescriptionAndFallbacks(t *testing.T) {
+	p := &Provider{
+		poolCache: make(map[int]*provider.Image),
+	}
+
+	// 1. Technique + WallDescription (HTML stripped)
+	artWall := apiArtwork{
+		ID:              1,
+		AccessionNumber: "1958.31",
+		Title:           "Cupid and Psyche",
+		CreationDate:    "1817",
+		Technique:       "Oil on canvas",
+		WallDescription: "<p>Painted in <i>Brussels</i> during exile.</p>",
+		DidYouKnow:      "Fallback fact",
+		Images: &apiImages{
+			Web: &apiImageSize{URL: "https://example.com/web.jpg", Width: "2000", Height: "1500"},
+		},
+	}
+	img1 := p.artworkToImage(&artWall)
+	if img1 == nil {
+		t.Fatal("expected image from Web fallback")
+	}
+	if img1.ViewURL != "https://www.clevelandart.org/art/1958.31" {
+		t.Errorf("unexpected fallback ViewURL: %q", img1.ViewURL)
+	}
+	if img1.Description != "Oil on canvas. Painted in Brussels during exile." {
+		t.Errorf("unexpected Description: %q", img1.Description)
+	}
+	if img1.Year != "1817" {
+		t.Errorf("unexpected Year: %q", img1.Year)
+	}
+
+	// 2. Fallback to DidYouKnow when WallDescription is empty (no Technique)
+	artFun := apiArtwork{
+		ID:         2,
+		Title:      "Starry Study",
+		DidYouKnow: "<p>Painted at <b>night</b>.</p>",
+		Images: &apiImages{
+			Print: &apiImageSize{URL: "https://example.com/print.jpg", Width: "3000", Height: "2000"},
+		},
+	}
+	img2 := p.artworkToImage(&artFun)
+	if img2 == nil || img2.Description != "Painted at night." {
+		t.Errorf("expected DidYouKnow fallback description, got %+v", img2)
+	}
+
+	// 3. Technique only when both WallDescription and DidYouKnow are empty
+	artTech := apiArtwork{
+		ID:        3,
+		Title:     "Bronze Vessel",
+		Technique: "Cast bronze",
+		Images: &apiImages{
+			Print: &apiImageSize{URL: "https://example.com/bronze.jpg", Width: "3000", Height: "2000"},
+		},
+	}
+	img3 := p.artworkToImage(&artTech)
+	if img3 == nil || img3.Description != "Cast bronze" {
+		t.Errorf("expected Technique-only description, got %+v", img3)
+	}
+
+	// 4. Empty image URL returns nil
+	artEmptyURL := apiArtwork{
+		ID:     4,
+		Images: &apiImages{Print: &apiImageSize{URL: ""}},
+	}
+	if p.artworkToImage(&artEmptyURL) != nil {
+		t.Error("expected nil for empty image URL")
+	}
+}

@@ -216,6 +216,10 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 					Primary:       true,
 					WallpaperID:   "MetMuseum_436535",
 					Provider:      "The Metropolitan Museum of Art",
+					Title:         "Wheat Field with Cypresses",
+					Artist:        "Vincent van Gogh",
+					Year:          "1889",
+					Description:   "Oil on canvas painted at Saint-Rémy.",
 					Attribution:   "Vincent van Gogh",
 					VirtualFramed: true,
 					CropAnchor:    "Auto",
@@ -229,6 +233,7 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 					Paused:        true,
 					WallpaperID:   "Wallhaven_x8g93l",
 					Provider:      "wallhaven",
+					Tags:          []string{"cyberpunk", "neon"},
 				},
 			},
 		},
@@ -243,11 +248,12 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 			Variant:       "fitted",
 			SourceWidth:   3440,
 			SourceHeight:  1440,
-			PreviewWidth:  1024,
-			PreviewHeight: 429,
+			PreviewWidth:  640,
+			PreviewHeight: 268,
 			MIMEType:      "image/jpeg",
 			VirtualFramed: true,
 			CropAnchor:    "Auto",
+			VisionNote:    "JPEG pixels are attached in the accompanying MCP ImageContent block.",
 			JPEGBytes:     []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9},
 		},
 		listResult: MCPQueryListSnapshot{
@@ -336,6 +342,11 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.Equal(t, 15, snap.FrequencyMinutes)
 	require.Len(t, snap.Displays, 2)
 	assert.Equal(t, "MetMuseum_436535", snap.Displays[0].WallpaperID)
+	assert.Equal(t, "Vincent van Gogh", snap.Displays[0].Artist)
+	assert.Equal(t, "1889", snap.Displays[0].Year)
+	assert.Equal(t, "Oil on canvas painted at Saint-Rémy.", snap.Displays[0].Description)
+	assert.Empty(t, snap.Displays[0].Tags)
+	assert.Equal(t, []string{"cyberpunk", "neon"}, snap.Displays[1].Tags)
 
 	getDisp2Res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "get_wallpapers",
@@ -482,8 +493,9 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	require.Len(t, res.Content, 2)
 	var meta MCPWallpaperImage
 	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, res)), &meta))
-	assert.Equal(t, 1024, meta.PreviewWidth)
+	assert.Equal(t, 640, meta.PreviewWidth)
 	assert.Equal(t, "fitted", meta.Variant)
+	assert.Contains(t, meta.VisionNote, "ImageContent")
 	imgContent, ok := res.Content[1].(*mcp.ImageContent)
 	require.True(t, ok, "expected *mcp.ImageContent as second block")
 	assert.Equal(t, "image/jpeg", imgContent.MIMEType)

@@ -353,3 +353,82 @@ type mockTransport struct {
 func (m *mockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return m.RoundTripFunc(req)
 }
+
+func TestProvider_EnrichImage_TagsCategoryAndErrors(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/w/anime1":
+			assert.Equal(t, "secret-key", r.URL.Query().Get("apikey"))
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"data": {
+					"category": "anime",
+					"uploader": {"username": "Dehisim"},
+					"tags": [
+						{"name": "Cyberpunk"},
+						{"name": "Neon"},
+						{"name": "cyberpunk"},
+						{"name": "Rainy Night"}
+					]
+				}
+			}`))
+		case "/api/v1/w/general1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"data": {
+					"category": "general",
+					"uploader": {"username": "PhotoGuy"},
+					"tags": [{"name": "Mountains"}, {"name": "Lake"}]
+				}
+			}`))
+		case "/api/v1/w/badjson":
+			_, _ = w.Write([]byte(`{invalid`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	client := &http.Client{
+		Transport: &mockTransport{
+			RoundTripFunc: func(req *http.Request) (*http.Response, error) {
+				u, _ := req.URL.Parse(ts.URL)
+				req.URL.Scheme = u.Scheme
+				req.URL.Host = u.Host
+				return http.DefaultTransport.RoundTrip(req)
+			},
+		},
+	}
+
+	p := NewProvider(&wallpaper.Config{}, client)
+	p.SetAPIKeyForTesting("secret-key")
+
+	// Non-general category is prepended to normalized tags + Artist mirrors uploader
+	enriched, err := p.EnrichImage(context.Background(), provider.Image{ID: "anime1"})
+	assert.NoError(t, err)
+	assert.Equal(t, "Dehisim", enriched.Attribution)
+	assert.Equal(t, "Dehisim", enriched.Artist)
+	assert.Equal(t, []string{"anime", "cyberpunk", "neon", "rainy night"}, enriched.Tags)
+
+	// "general" category is omitted from tags
+	genImg, err := p.EnrichImage(context.Background(), provider.Image{ID: "general1"})
+	assert.NoError(t, err)
+	assert.Equal(t, "PhotoGuy", genImg.Artist)
+	assert.Equal(t, []string{"mountains", "lake"}, genImg.Tags)
+
+	// Non-200 status soft-fails and returns original image untouched
+	orig := provider.Image{ID: "missing404", Attribution: "KeepMe"}
+	soft, err := p.EnrichImage(context.Background(), orig)
+	assert.NoError(t, err)
+	assert.Equal(t, orig, soft)
+
+	// Invalid JSON returns decode error
+	_, err = p.EnrichImage(context.Background(), provider.Image{ID: "badjson"})
+	assert.Error(t, err)
+
+	// Canceled context returns transport error
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = p.EnrichImage(canceledCtx, provider.Image{ID: "anime1"})
+	assert.Error(t, err)
+}

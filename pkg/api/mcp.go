@@ -13,22 +13,26 @@ import (
 
 // MCPMonitorStatus describes the live wallpaper state of a connected display.
 type MCPMonitorStatus struct {
-	DisplayNumber int    `json:"display_number"`
-	MonitorID     int    `json:"monitor_id"`
-	Name          string `json:"name"`
-	Width         int    `json:"width"`
-	Height        int    `json:"height"`
-	Primary       bool   `json:"primary"`
-	Paused        bool   `json:"paused"`
-	FocusMode     bool   `json:"focus_mode"`
-	WallpaperID   string `json:"wallpaper_id,omitempty"`
-	Provider      string `json:"provider,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Attribution   string `json:"attribution,omitempty"`
-	ViewURL       string `json:"view_url,omitempty"`
-	Favorited     bool   `json:"favorited"`
-	VirtualFramed bool   `json:"virtual_framed"`
-	CropAnchor    string `json:"crop_anchor,omitempty"`
+	DisplayNumber int      `json:"display_number"`
+	MonitorID     int      `json:"monitor_id"`
+	Name          string   `json:"name"`
+	Width         int      `json:"width"`
+	Height        int      `json:"height"`
+	Primary       bool     `json:"primary"`
+	Paused        bool     `json:"paused"`
+	FocusMode     bool     `json:"focus_mode"`
+	WallpaperID   string   `json:"wallpaper_id,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Artist        string   `json:"artist,omitempty"`
+	Year          string   `json:"year,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Attribution   string   `json:"attribution,omitempty"`
+	ViewURL       string   `json:"view_url,omitempty"`
+	Favorited     bool     `json:"favorited"`
+	VirtualFramed bool     `json:"virtual_framed"`
+	CropAnchor    string   `json:"crop_anchor,omitempty"`
 }
 
 // MCPStateSnapshot describes the overall Spice engine state across all connected displays.
@@ -53,6 +57,7 @@ type MCPWallpaperImage struct {
 	MIMEType      string `json:"mime_type"`
 	VirtualFramed bool   `json:"virtual_framed"`
 	CropAnchor    string `json:"crop_anchor,omitempty"`
+	VisionNote    string `json:"vision_note,omitempty"`
 	JPEGBytes     []byte `json:"-"`
 }
 
@@ -211,7 +216,7 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "get_wallpapers",
-		Description: "Get live text status of all connected displays (or a specific 1-based display), current wallpapers, sources, rotation pause state, and Focus Mode.",
+		Description: "Get live metadata for all connected displays (or a specific 1-based display), including title, artist, year, curatorial/photo description, subject tags, source link, framing, and pause/Focus Mode state. Always call this first for 'tell me about' or 'tell me something interesting about' wallpaper requests.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpDisplayInput) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
@@ -243,7 +248,7 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "get_wallpaper_image",
-		Description: "Fetch a compact JPEG visual preview (max 1024px) of the wallpaper currently shown on a display. Call this ONLY with a vision-capable model when the user asks what a wallpaper looks like, asks to describe/analyze the image, or wants visual crop/framing feedback; use get_wallpapers for fast text metadata.",
+		Description: "Fetch a compact JPEG pixel preview (max 640px) of a display's wallpaper. Do NOT call this for general 'tell me about the wallpaper' or museum/artwork questions when get_wallpapers already provides title, artist, description, or tags. Call ONLY with a vision-enabled model (mmproj loaded) when the user explicitly asks for pixel-level visual analysis of an untitled photo or crop-anchor framing advice.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpImageInput) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil

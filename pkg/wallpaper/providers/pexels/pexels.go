@@ -378,6 +378,8 @@ func (p *Provider) mapPexelsImage(photo PexelsPhoto) provider.Image {
 		Path:        imagePath,
 		ViewURL:     photo.URL,
 		Attribution: photo.Photographer,
+		Title:       provider.CleanMetadataText(photo.Alt, 200),
+		Artist:      strings.TrimSpace(photo.Photographer),
 		Provider:    p.ID(),
 		FileType:    "image/jpeg", // Pexels primarily serves JPEGs
 		Width:       photo.Width,
@@ -406,6 +408,7 @@ type PexelsPhoto struct {
 	Height       int       `json:"height"`
 	URL          string    `json:"url"`
 	Photographer string    `json:"photographer"`
+	Alt          string    `json:"alt"`
 	Src          PexelsSrc `json:"src"`
 	Type         string    `json:"type"` // "Photo" or "Video"
 }

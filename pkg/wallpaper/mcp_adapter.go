@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/disintegration/imaging"
 	"github.com/dixieflatline76/Spice/v3/pkg/api"
@@ -19,9 +20,10 @@ import (
 )
 
 const (
-	mcpPreviewMaxLongEdge = 1024
-	mcpPreviewJPEGQuality = 80
+	mcpPreviewMaxLongEdge = 640
+	mcpPreviewJPEGQuality = 70
 	mcpMaxDecodePixels    = 100_000_000 // 100 MP ceiling against decompression bombs
+	mcpVisionNotice       = "JPEG pixels are attached in the accompanying MCP ImageContent block. If no visual attachment is visible in your multimodal vision context (e.g. text-only model or mmproj not loaded), tell the user vision input is unavailable rather than guessing what the image looks like."
 )
 
 // IsMCPAllowed reports whether the built-in loopback MCP server is enabled in this edition.
@@ -88,10 +90,23 @@ func (wp *Plugin) GetMCPState() api.MCPStateSnapshot {
 	for id, mc := range wp.Monitors {
 		mc.mu.RLock()
 		mon := mc.Monitor
-		img := mc.State.CurrentImage
+		curImg := mc.State.CurrentImage
+		imgID := curImg.ID
+		imgProvider := curImg.Provider
+		imgTitle := curImg.Title
+		imgArtist := curImg.Artist
+		imgYear := curImg.Year
+		imgDesc := curImg.Description
+		imgAttr := curImg.Attribution
+		imgViewURL := curImg.ViewURL
+		imgFav := curImg.IsFavorited
+		var tagsCopy []string
+		if len(curImg.Tags) > 0 {
+			tagsCopy = append([]string(nil), curImg.Tags...)
+		}
 		resKey := fmt.Sprintf("%dx%d", mon.Rect.Dx(), mon.Rect.Dy())
-		opts := img.GetTuning(resKey)
-		autoFramed := img.ProcessingFlags["VirtualFramed:"+resKey]
+		opts := curImg.GetTuning(resKey)
+		autoFramed := curImg.ProcessingFlags["VirtualFramed:"+resKey]
 		paused := mc.State.Paused
 		focus := mc.State.FocusMode
 		mc.mu.RUnlock()
@@ -99,13 +114,13 @@ func (wp *Plugin) GetMCPState() api.MCPStateSnapshot {
 		framed := opts.FrameOverride == provider.FrameOverrideForceOn ||
 			(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
 
-		provTitle := img.Provider
-		if img.Provider != "" {
-			provTitle = wp.GetProviderTitle(img.Provider)
+		provTitle := imgProvider
+		if imgProvider != "" {
+			provTitle = wp.GetProviderTitle(imgProvider)
 		}
 
 		anchorStr := ""
-		if img.ID != "" {
+		if imgID != "" {
 			anchorStr = opts.Anchor.String()
 		}
 
@@ -118,17 +133,25 @@ func (wp *Plugin) GetMCPState() api.MCPStateSnapshot {
 			Primary:       mon.Primary,
 			Paused:        paused,
 			FocusMode:     focus,
-			WallpaperID:   img.ID,
+			WallpaperID:   imgID,
 			Provider:      provTitle,
-			Title:         img.Title,
-			Attribution:   img.Attribution,
-			ViewURL:       img.ViewURL,
-			Favorited:     img.IsFavorited || img.Provider == "Favorites",
+			Title:         imgTitle,
+			Artist:        imgArtist,
+			Year:          imgYear,
+			Description:   imgDesc,
+			Tags:          tagsCopy,
+			Attribution:   imgAttr,
+			ViewURL:       imgViewURL,
+			Favorited:     imgFav || imgProvider == "Favorites",
 			VirtualFramed: framed,
 			CropAnchor:    anchorStr,
 		})
 	}
 	wp.monMu.RUnlock()
+
+	for i := range displays {
+		backfillMCPMonitorMetadata(&displays[i], wp.store)
+	}
 
 	sort.Slice(displays, func(i, j int) bool {
 		return displays[i].MonitorID < displays[j].MonitorID
@@ -141,6 +164,57 @@ func (wp *Plugin) GetMCPState() api.MCPStateSnapshot {
 		SmartFitMode:       fitLabel,
 		Displays:           displays,
 	}
+}
+
+func backfillMCPMonitorMetadata(d *api.MCPMonitorStatus, store StoreInterface) {
+	if store != nil && d.WallpaperID != "" {
+		origID := strings.TrimPrefix(strings.TrimPrefix(d.WallpaperID, "LocalFolder_favorite_images_"), "Favorites_")
+		if origID != "" && origID != d.WallpaperID {
+			if orig, ok := store.GetByID(origID); ok {
+				if d.Title == "" {
+					d.Title = orig.Title
+				}
+				if d.Artist == "" {
+					d.Artist = orig.Artist
+				}
+				if d.Year == "" {
+					d.Year = orig.Year
+				}
+				if d.Description == "" {
+					d.Description = orig.Description
+				}
+				if len(d.Tags) == 0 && len(orig.Tags) > 0 {
+					d.Tags = append([]string(nil), orig.Tags...)
+				}
+			}
+		}
+	}
+	if d.Title == "" && d.ViewURL != "" {
+		d.Title = derivePexelsSlugTitle(d.ViewURL)
+	}
+}
+
+func derivePexelsSlugTitle(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.Contains(strings.ToLower(u.Host), "pexels.com") {
+		return ""
+	}
+	const prefix = "/photo/"
+	if !strings.HasPrefix(u.Path, prefix) {
+		return ""
+	}
+	slug := strings.Trim(strings.TrimPrefix(u.Path, prefix), "/")
+	lastDash := strings.LastIndex(slug, "-")
+	if lastDash <= 0 {
+		return ""
+	}
+	slug = strings.TrimSpace(strings.ReplaceAll(slug[:lastDash], "-", " "))
+	if slug == "" {
+		return ""
+	}
+	runes := []rune(slug)
+	runes[0] = unicode.ToUpper(runes[0])
+	return string(runes)
 }
 
 func (wp *Plugin) validateMCPMonitorTarget(monitorID int, allowAll bool) (*MonitorController, error) {
@@ -389,6 +463,7 @@ func (wp *Plugin) GetWallpaperImage(monitorID int, original bool) (api.MCPWallpa
 		MIMEType:      "image/jpeg",
 		VirtualFramed: framed,
 		CropAnchor:    opts.Anchor.String(),
+		VisionNote:    mcpVisionNotice,
 		JPEGBytes:     jpegBytes,
 	}, nil
 }

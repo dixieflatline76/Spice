@@ -415,8 +415,8 @@ Point any Streamable-HTTP MCP client at `http://127.0.0.1:49452/mcp` while Spice
 
 | Tool | Description |
 | :--- | :--- |
-| `get_wallpapers` | Inspect all connected displays (or filter to a specific `display: 1..N`), active wallpapers, sources, attributions, rotation pause state, and Focus Mode |
-| `get_wallpaper_image` | Fetch a compact (`<= 1024px`) JPEG visual preview of a display's on-screen fitted/framed wallpaper (or uncropped original master via `original: true`) for vision-capable LLMs |
+| `get_wallpapers` | Inspect all connected displays (or filter to a specific `display: 1..N`), active wallpapers, sources, title, artist, year, curatorial/photo description, subject tags, rotation pause state, and Focus Mode |
+| `get_wallpaper_image` | Fetch a compact (`<= 640px`) JPEG pixel preview of a display's on-screen fitted/framed wallpaper (or uncropped original master via `original: true`) when explicitly requesting visual analysis of an untitled photo or crop-anchor framing advice with a vision-enabled LLM |
 | `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, removable flags, and pinned displays |
 | `add_wallpaper_query` | Add a custom search, category, or collection query to **Wallhaven**, **Pexels**, or **Wikimedia Commons** from plain keywords + filters or a browser URL, with optional per-display pinning (`displays: [1, 2]`) |
 | `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query by `query_id` (built-in museum presets and managed collections are protected from deletion) |

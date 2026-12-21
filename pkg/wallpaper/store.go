@@ -140,6 +140,9 @@ func cloneImage(img provider.Image) provider.Image {
 		}
 		out.Tuning = tuning
 	}
+	if img.Tags != nil {
+		out.Tags = append([]string(nil), img.Tags...)
+	}
 	return out
 }
 

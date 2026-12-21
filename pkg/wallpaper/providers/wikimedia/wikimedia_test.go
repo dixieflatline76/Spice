@@ -360,3 +360,109 @@ func TestWikimediaFetchImages_SkipsUnsupportedExtensionsWithUTMQueryParams(t *te
 	assert.True(t, isUnsupportedWikimediaExtension("https://upload.wikimedia.org/File.SVG#section"))
 	assert.False(t, isUnsupportedWikimediaExtension("https://upload.wikimedia.org/File.png#section"))
 }
+
+func TestWikimediaFetchImages_ExtractsRichExtMetadata(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"query": {
+				"pages": {
+					"201": {
+						"pageid": 201,
+						"title": "File:Starry_Night.jpg",
+						"imageinfo": [{
+							"url": "https://upload.wikimedia.org/Starry_Night.jpg",
+							"width": 4000,
+							"height": 3000,
+							"extmetadata": {
+								"ObjectName": {"value": "<i>The Starry Night</i>"},
+								"Artist": {"value": "<a href=\"#\">Vincent van Gogh</a>"},
+								"DateTimeOriginal": {"value": "<span>June 1889</span>"},
+								"ImageDescription": {"value": "<p>Oil on canvas painted at Saint-R&eacute;my-de-Provence.</p>"},
+								"LicenseShortName": {"value": "Public domain"}
+							}
+						}]
+					},
+					"202": {
+						"pageid": 202,
+						"title": "File:Alpine_Lake_Sunset.jpg",
+						"imageinfo": [{
+							"url": "https://upload.wikimedia.org/Alpine_Lake_Sunset.jpg",
+							"width": 3840,
+							"height": 2160,
+							"extmetadata": {
+								"LicenseShortName": {"value": "CC BY-SA 4.0"}
+							}
+						}]
+					}
+				}
+			}
+		}`))
+	}))
+	defer ts.Close()
+
+	wp := NewProvider(&wallpaper.Config{}, ts.Client())
+	wp.baseURL = ts.URL
+
+	imgs, err := wp.FetchImages(context.Background(), "search:starry night", 1)
+	assert.NoError(t, err)
+	assert.Len(t, imgs, 2)
+
+	byID := make(map[string]int, len(imgs))
+	for i, img := range imgs {
+		byID[img.ID] = i
+	}
+
+	starry := imgs[byID["201"]]
+	assert.Equal(t, "The Starry Night", starry.Title)
+	assert.Equal(t, "Vincent van Gogh", starry.Artist)
+	assert.Equal(t, "June 1889", starry.Year)
+	assert.Equal(t, "Oil on canvas painted at Saint-Rémy-de-Provence.", starry.Description)
+
+	fallback := imgs[byID["202"]]
+	assert.Equal(t, "Alpine_Lake_Sunset.jpg", fallback.Title)
+	assert.Empty(t, fallback.Artist)
+
+	// Cover file: query, empty imageinfo, page: portrait aspect skip, gimcontinue + gsroffset, missing page>1 token, unknown format, and HTTP error
+	tsExtra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("titles") == "File:Bad.jpg" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"query": {
+				"pages": {
+					"301": {"pageid": 301, "title": "File:EmptyInfo.jpg", "imageinfo": []},
+					"302": {"pageid": 302, "title": "File:Portrait.jpg", "imageinfo": [{"url": "https://upload.wikimedia.org/Portrait.jpg", "width": 1000, "height": 2000}]},
+					"303": {"pageid": 303, "title": "File:Wide.jpg", "imageinfo": [{"url": "https://upload.wikimedia.org/Wide.jpg", "width": 3000, "height": 2000}]}
+				}
+			},
+			"continue": {"continue": "gsroffset||", "gimcontinue": "301|next", "gsroffset": 100}
+		}`))
+	}))
+	defer tsExtra.Close()
+
+	wpExtra := NewProvider(&wallpaper.Config{}, tsExtra.Client())
+	wpExtra.baseURL = tsExtra.URL
+
+	fileImgs, err := wpExtra.FetchImages(context.Background(), "file:File:Wide.jpg", 1)
+	assert.NoError(t, err)
+	assert.Len(t, fileImgs, 2) // Portrait is NOT skipped on file: query, EmptyInfo is skipped
+
+	pageImgs, err := wpExtra.FetchImages(context.Background(), "page:Gallery", 1)
+	assert.NoError(t, err)
+	assert.Len(t, pageImgs, 1) // Portrait skipped on page: query (< 1.1 aspect)
+	assert.Equal(t, "301|next", wpExtra.queryTokens["page:Gallery"][2].Get("gimcontinue"))
+	assert.Equal(t, "100", wpExtra.queryTokens["page:Gallery"][2].Get("gsroffset"))
+
+	noToken, err := wpExtra.FetchImages(context.Background(), "search:unseen", 2)
+	assert.NoError(t, err)
+	assert.Nil(t, noToken)
+
+	_, err = wpExtra.FetchImages(context.Background(), "bogus:query", 1)
+	assert.Error(t, err)
+
+	_, err = wpExtra.FetchImages(context.Background(), "file:File:Bad.jpg", 1)
+	assert.Error(t, err)
+}

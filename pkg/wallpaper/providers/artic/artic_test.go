@@ -223,3 +223,108 @@ func TestFetchImages_ConsecutiveErrorsAbortAndReturnBatchError(t *testing.T) {
 	_, err = p.FetchImages(canceledCtx, "artic_impressionism", 1)
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+type aicDetailsRoundTripper struct {
+	fn func(*http.Request) (*http.Response, error)
+}
+
+func (r aicDetailsRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return r.fn(req)
+}
+
+func TestFetchArtworkDetails_DateAndDescription(t *testing.T) {
+	var seenFields string
+	p := &Provider{
+		httpClient: &http.Client{
+			Transport: aicDetailsRoundTripper{fn: func(req *http.Request) (*http.Response, error) {
+				seenFields = req.URL.Query().Get("fields")
+				switch {
+				case strings.Contains(req.URL.Path, "/artworks/101"):
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body: io.NopCloser(bytes.NewBufferString(`{
+							"data": {
+								"id": 101,
+								"title": "A Sunday on La Grande Jatte",
+								"artist_display": "Georges Seurat\nFrench, 1859-1891",
+								"date_display": "1884/86",
+								"short_description": "<p>Masterpiece of <i>pointillism</i>.</p>",
+								"medium_display": "Oil on canvas",
+								"image_id": "img-101",
+								"thumbnail": {"width": 4000, "height": 2700}
+							}
+						}`)),
+					}, nil
+				case strings.Contains(req.URL.Path, "/artworks/102"):
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body: io.NopCloser(bytes.NewBufferString(`{
+							"data": {
+								"id": 102,
+								"title": "Medium Only Work",
+								"artist_display": "Artist B",
+								"date_display": "1901",
+								"medium_display": "Watercolor on paper",
+								"image_id": "img-102"
+							}
+						}`)),
+					}, nil
+				case strings.Contains(req.URL.Path, "/artworks/103"):
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body: io.NopCloser(bytes.NewBufferString(`{
+							"data": {
+								"id": 103,
+								"title": "Short Desc Only",
+								"short_description": "Painted in Arles.",
+								"image_id": "img-103"
+							}
+						}`)),
+					}, nil
+				case strings.Contains(req.URL.Path, "/artworks/104"):
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(bytes.NewBufferString(`{"data":{"id":104,"image_id":""}}`)),
+					}, nil
+				case strings.Contains(req.URL.Path, "/artworks/105"):
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Body:       io.NopCloser(bytes.NewBufferString(`{invalid`)),
+					}, nil
+				default:
+					return &http.Response{
+						StatusCode: http.StatusInternalServerError,
+						Body:       io.NopCloser(bytes.NewBufferString("err")),
+					}, nil
+				}
+			}},
+		},
+	}
+
+	img, err := p.fetchArtworkDetails(context.Background(), 101)
+	require.NoError(t, err)
+	require.NotNil(t, img)
+	assert.Contains(t, seenFields, "date_display")
+	assert.Contains(t, seenFields, "short_description")
+	assert.Contains(t, seenFields, "medium_display")
+	assert.Equal(t, "1884/86", img.Year)
+	assert.Equal(t, "Masterpiece of pointillism. (Oil on canvas)", img.Description)
+
+	imgMed, err := p.fetchArtworkDetails(context.Background(), 102)
+	require.NoError(t, err)
+	assert.Equal(t, "Watercolor on paper", imgMed.Description)
+
+	imgDesc, err := p.fetchArtworkDetails(context.Background(), 103)
+	require.NoError(t, err)
+	assert.Equal(t, "Painted in Arles.", imgDesc.Description)
+
+	imgNoID, err := p.fetchArtworkDetails(context.Background(), 104)
+	require.NoError(t, err)
+	assert.Nil(t, imgNoID)
+
+	_, err = p.fetchArtworkDetails(context.Background(), 105)
+	assert.Error(t, err)
+
+	_, err = p.fetchArtworkDetails(context.Background(), 500)
+	assert.Error(t, err)
+}

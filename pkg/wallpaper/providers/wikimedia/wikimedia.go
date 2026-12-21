@@ -253,6 +253,12 @@ type wikimediaResponse struct {
 					Artist struct {
 						Value string `json:"value"`
 					} `json:"Artist"`
+					DateTimeOriginal struct {
+						Value string `json:"value"`
+					} `json:"DateTimeOriginal"`
+					ImageDescription struct {
+						Value string `json:"value"`
+					} `json:"ImageDescription"`
 					LicenseShortName struct {
 						Value string `json:"value"`
 					} `json:"LicenseShortName"`
@@ -380,10 +386,18 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 		}
 
 		artist := sanitizeAttribution(info.ExtMetadata.Artist.Value)
+		imgArtist := artist
 		if artist == "" {
 			artist = "Unknown"
 		}
 		attribution := artist + " (" + sanitizeAttribution(info.ExtMetadata.LicenseShortName.Value) + ")"
+
+		title := provider.CleanMetadataText(info.ExtMetadata.ObjectName.Value, 200)
+		if title == "" {
+			title = provider.CleanMetadataText(strings.TrimPrefix(pageData.Title, "File:"), 200)
+		}
+		year := provider.CleanMetadataText(info.ExtMetadata.DateTimeOriginal.Value, 80)
+		desc := provider.CleanMetadataText(info.ExtMetadata.ImageDescription.Value, 500)
 
 		allImages = append(allImages, provider.Image{
 			ID:          strconv.Itoa(pageData.PageID),
@@ -391,6 +405,10 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 			Path:        info.URL,
 			ViewURL:     info.URL,
 			Attribution: attribution,
+			Title:       title,
+			Artist:      imgArtist,
+			Year:        year,
+			Description: desc,
 			FileType:    "image/jpeg",
 			Width:       info.Width,
 			Height:      info.Height,

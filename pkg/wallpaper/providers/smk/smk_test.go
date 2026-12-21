@@ -166,3 +166,77 @@ func TestSMK_FetchImages_PageBatchAndConsecutiveFailurePropagation(t *testing.T)
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchArtworkDetails_TitleArtistYearAndTechniques(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("object_number") {
+		case "KMS1":
+			_, _ = w.Write([]byte(`{"items":[{
+				"titles":[{"title":"Dansk Titel","language":"da"},{"title":"View of Copenhagen","language":"en"}],
+				"artist":["Christen Købke"],
+				"production_date":[{"period":"1835"}],
+				"techniques":["Oil on canvas","Glaze"],
+				"image_iiif_id":"https://iip.smk.dk/iiif/jp2/kms1.tif.jp2/",
+				"image_width":4000,"image_height":3000,
+				"frontend_url":"https://open.smk.dk/artwork/image/KMS1"
+			}]}`))
+		case "KMS_NATIVE":
+			_, _ = w.Write([]byte(`{"items":[{
+				"titles":[{"title":"Native Work","language":"da"}],
+				"image_native":"https://example.com/native.jpg"
+			}]}`))
+		case "KMS_THUMB":
+			_, _ = w.Write([]byte(`{"items":[{
+				"image_thumbnail":"https://example.com/thumb.jpg"
+			}]}`))
+		case "KMS_NOIMG":
+			_, _ = w.Write([]byte(`{"items":[{}]}`))
+		case "KMS_EMPTY":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case "KMS_BADJSON":
+			_, _ = w.Write([]byte(`{invalid`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer srv.Close()
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u, _ := req.URL.Parse(srv.URL + req.URL.RequestURI())
+			req.URL = u
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+	p := NewProvider(nil, client)
+
+	img, err := p.fetchArtworkDetails(context.Background(), "KMS1")
+	require.NoError(t, err)
+	require.NotNil(t, img)
+	assert.Equal(t, "View of Copenhagen", img.Title)
+	assert.Equal(t, "Christen Købke", img.Artist)
+	assert.Equal(t, "1835", img.Year)
+	assert.Equal(t, "Oil on canvas, Glaze", img.Description)
+	assert.Equal(t, "View of Copenhagen, Christen Købke", img.Attribution)
+
+	imgNative, err := p.fetchArtworkDetails(context.Background(), "KMS_NATIVE")
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.com/native.jpg", imgNative.Path)
+	assert.Equal(t, "https://open.smk.dk/artwork/image/KMS_NATIVE", imgNative.ViewURL)
+
+	imgThumb, err := p.fetchArtworkDetails(context.Background(), "KMS_THUMB")
+	require.NoError(t, err)
+	assert.Equal(t, "https://example.com/thumb.jpg", imgThumb.Path)
+
+	imgNoImg, err := p.fetchArtworkDetails(context.Background(), "KMS_NOIMG")
+	require.NoError(t, err)
+	assert.Nil(t, imgNoImg)
+
+	_, err = p.fetchArtworkDetails(context.Background(), "KMS_EMPTY")
+	assert.Error(t, err)
+	_, err = p.fetchArtworkDetails(context.Background(), "KMS_BADJSON")
+	assert.Error(t, err)
+	_, err = p.fetchArtworkDetails(context.Background(), "KMS_500")
+	assert.Error(t, err)
+}

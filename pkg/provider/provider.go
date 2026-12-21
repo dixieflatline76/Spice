@@ -132,6 +132,8 @@ type Image struct {
 	Title            string
 	Artist           string
 	Year             string
+	Description      string                   `json:",omitempty"`
+	Tags             []string                 `json:",omitempty"`
 	Provider         string                   // Source provider name
 	FileType         string                   // Content type (e.g., "image/jpeg")
 	DownloadLocation string                   // URL to trigger download event (Unsplash requirement)
@@ -199,6 +201,14 @@ func (img *Image) MergeExistingMetadata(existing Image) {
 				img.Tuning[k] = v
 			}
 		}
+	}
+
+	// Preserve enriched curatorial description and subject tags when incoming omits them
+	if img.Description == "" && existing.Description != "" {
+		img.Description = existing.Description
+	}
+	if len(img.Tags) == 0 && len(existing.Tags) > 0 {
+		img.Tags = append([]string(nil), existing.Tags...)
 	}
 }
 

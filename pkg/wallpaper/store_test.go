@@ -2624,3 +2624,18 @@ func TestStoreSync_ScopedFramingFlagsPreserveProbedUnframedFullBleedDerivatives(
 	require.True(t, ok)
 	assert.Empty(t, gotWHAfterCropChange.DerivativePaths, "Changing SmartFit crop mode must still invalidate full-bleed crops")
 }
+
+func TestCloneImage_DeepCopiesTags(t *testing.T) {
+	src := provider.Image{
+		ID:          "Wallhaven_tags1",
+		Description: "Neon street in the rain",
+		Tags:        []string{"cyberpunk", "rain"},
+	}
+
+	cloned := cloneImage(src)
+	assert.Equal(t, src.Description, cloned.Description)
+	assert.Equal(t, src.Tags, cloned.Tags)
+
+	cloned.Tags[0] = "mutated"
+	assert.Equal(t, "cyberpunk", src.Tags[0], "cloneImage must deep-copy Tags slice")
+}

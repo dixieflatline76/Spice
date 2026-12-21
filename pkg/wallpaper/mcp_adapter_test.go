@@ -469,24 +469,25 @@ func TestMCPAdapter_GetWallpaperImage_DownscaleVariantsAndGuards(t *testing.T) {
 	assert.Equal(t, "fitted", gotFitted.Variant)
 	assert.Equal(t, 1720, gotFitted.SourceWidth)
 	assert.Equal(t, 720, gotFitted.SourceHeight)
-	assert.Equal(t, 1024, gotFitted.PreviewWidth)
-	assert.Equal(t, 429, gotFitted.PreviewHeight)
+	assert.Equal(t, 640, gotFitted.PreviewWidth)
+	assert.Equal(t, 268, gotFitted.PreviewHeight)
 	assert.Equal(t, "image/jpeg", gotFitted.MIMEType)
 	assert.True(t, gotFitted.VirtualFramed)
 	assert.Equal(t, "TopLeft", gotFitted.CropAnchor)
+	assert.Contains(t, gotFitted.VisionNote, "ImageContent")
 	decoded, err := jpeg.Decode(bytes.NewReader(gotFitted.JPEGBytes))
 	require.NoError(t, err)
-	assert.Equal(t, 1024, decoded.Bounds().Dx())
-	assert.Equal(t, 429, decoded.Bounds().Dy())
+	assert.Equal(t, 640, decoded.Bounds().Dx())
+	assert.Equal(t, 268, decoded.Bounds().Dy())
 
-	// 2. Original downscale on Display 1 (2400x1350 -> 1024x576)
+	// 2. Original downscale on Display 1 (2400x1350 -> 640x360)
 	gotOrig, err := wp.GetWallpaperImage(0, true)
 	require.NoError(t, err)
 	assert.Equal(t, "original", gotOrig.Variant)
 	assert.Equal(t, 2400, gotOrig.SourceWidth)
 	assert.Equal(t, 1350, gotOrig.SourceHeight)
-	assert.Equal(t, 1024, gotOrig.PreviewWidth)
-	assert.Equal(t, 576, gotOrig.PreviewHeight)
+	assert.Equal(t, 640, gotOrig.PreviewWidth)
+	assert.Equal(t, 360, gotOrig.PreviewHeight)
 
 	// 3. Small portrait on Display 2 (primary fallback) MUST NOT upscale (320x512 -> 320x512)
 	gotSmall, err := wp.GetWallpaperImage(1, false)
@@ -502,7 +503,7 @@ func TestMCPAdapter_GetWallpaperImage_DownscaleVariantsAndGuards(t *testing.T) {
 	assert.Equal(t, 400, gotPortOrig.SourceWidth)
 	assert.Equal(t, 640, gotPortOrig.SourceHeight)
 
-	// 5. Tall portrait (>1024px height) downscales height to 1024 and preserves aspect ratio (410x1024)
+	// 5. Tall portrait (>640px height) downscales height to 640 and preserves aspect ratio (256x640)
 	mc1.State.CurrentImage = provider.Image{
 		ID:       idTall,
 		Provider: "MetMuseum",
@@ -513,8 +514,8 @@ func TestMCPAdapter_GetWallpaperImage_DownscaleVariantsAndGuards(t *testing.T) {
 	assert.Equal(t, "fitted", gotTall.Variant)
 	assert.Equal(t, 800, gotTall.SourceWidth)
 	assert.Equal(t, 2000, gotTall.SourceHeight)
-	assert.Equal(t, 410, gotTall.PreviewWidth)
-	assert.Equal(t, 1024, gotTall.PreviewHeight)
+	assert.Equal(t, 256, gotTall.PreviewWidth)
+	assert.Equal(t, 640, gotTall.PreviewHeight)
 
 	// 6. Missing master on original=true gracefully falls back to existing derivPath with truthful variant="fitted"
 	mc1.State.CurrentImage = provider.Image{
@@ -609,6 +610,7 @@ func TestMCPAdapter_GetWallpaperImage_ConcurrentTuningMapRace(t *testing.T) {
 			mc0.State.CurrentImage.Tuning["640x360"] = provider.TuningOptions{Anchor: provider.AnchorTopLeft + provider.CropAnchor(i%9)}
 			mc0.State.CurrentImage.DerivativePaths["640x360"] = imgPath
 			mc0.State.CurrentImage.ProcessingFlags["VirtualFramed:640x360"] = i%2 == 0
+			mc0.State.CurrentImage.Tags = []string{"tag", fmt.Sprintf("iter-%d", i)}
 			mc0.mu.Unlock()
 		}
 	}()
@@ -625,9 +627,111 @@ func TestMCPAdapter_GetWallpaperImage_ConcurrentTuningMapRace(t *testing.T) {
 		for i := 0; i < 40; i++ {
 			st := wp.GetMCPState()
 			assert.Len(t, st.Displays, 1)
+			if len(st.Displays[0].Tags) > 0 {
+				st.Displays[0].Tags[0] = "caller-mutated"
+			}
 		}
 	}()
 	wg.Wait()
+}
+
+func TestMCPAdapter_GetMCPState_RichMetadataFavoritesBackfillAndPexelsSlug(t *testing.T) {
+	ResetConfig()
+	fullCfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+	require.True(t, store.Add(provider.Image{
+		ID:          "MetMuseum_436535",
+		Provider:    "MetMuseum",
+		Title:       "Wheat Field with Cypresses",
+		Artist:      "Vincent van Gogh",
+		Year:        "1889",
+		Description: "Oil on canvas painted at Saint-Rémy.",
+		Tags:        []string{"landscape", "cypresses"},
+	}))
+	require.True(t, store.Add(provider.Image{
+		ID:       "Wallhaven_lyjmyy",
+		Provider: "Wallhaven",
+		Artist:   "Dehisim",
+		Tags:     []string{"portrait", "studio"},
+	}))
+
+	mon0 := Monitor{ID: 0, Name: "U34G2G1", DevicePath: "dev-0", Rect: image.Rect(0, 0, 3440, 1440), Primary: true}
+	mon1 := Monitor{ID: 1, Name: "Portrait", DevicePath: "dev-1", Rect: image.Rect(3440, 0, 5040, 2560)}
+	mon2 := Monitor{ID: 2, Name: "Side", DevicePath: "dev-2", Rect: image.Rect(5040, 0, 6960, 1080)}
+	recOS := newRecordingOS([]Monitor{mon0, mon1, mon2})
+
+	mc0 := NewMonitorController(0, mon0, store, nil, recOS, fullCfg, nil)
+	mc0.State.CurrentImage = provider.Image{
+		ID:          "LocalFolder_favorite_images_MetMuseum_436535",
+		Provider:    "Favorites",
+		Attribution: "Vincent van Gogh - Wheat Field with Cypresses",
+		ViewURL:     "https://www.metmuseum.org/art/collection/search/436535",
+		IsFavorited: true,
+	}
+
+	mc1 := NewMonitorController(1, mon1, store, nil, recOS, fullCfg, nil)
+	mc1.State.CurrentImage = provider.Image{
+		ID:          "Pexels_6102553",
+		Provider:    "Pexels",
+		Attribution: "Laura James",
+		ViewURL:     "https://www.pexels.com/photo/decorated-christmas-tree-with-wrapped-gifts-and-candles-in-cozy-apartment-6102553/",
+	}
+
+	mc2 := NewMonitorController(2, mon2, store, nil, recOS, fullCfg, nil)
+	mc2.State.CurrentImage = provider.Image{
+		ID:       "Favorites_Wallhaven_lyjmyy",
+		Provider: "Favorites",
+		Title:    "Keep Existing Title",
+		ViewURL:  "https://whvn.cc/lyjmyy",
+	}
+
+	wp := &Plugin{
+		cfg:   fullCfg,
+		os:    recOS,
+		store: store,
+		Monitors: map[int]*MonitorController{
+			0: mc0,
+			1: mc1,
+			2: mc2,
+		},
+	}
+
+	snap := wp.GetMCPState()
+	require.Len(t, snap.Displays, 3)
+
+	// Display 1: Favorites wrapper backfilled from original store entry
+	d1 := snap.Displays[0]
+	assert.Equal(t, "Wheat Field with Cypresses", d1.Title)
+	assert.Equal(t, "Vincent van Gogh", d1.Artist)
+	assert.Equal(t, "1889", d1.Year)
+	assert.Equal(t, "Oil on canvas painted at Saint-Rémy.", d1.Description)
+	assert.Equal(t, []string{"landscape", "cypresses"}, d1.Tags)
+	// Mutating returned Tags must not mutate store's original slice
+	d1.Tags[0] = "tampered"
+	orig, ok := store.GetByID("MetMuseum_436535")
+	require.True(t, ok)
+	assert.Equal(t, "landscape", orig.Tags[0])
+
+	// Display 2: Legacy cached Pexels image derives human-readable fallback title from ViewURL slug
+	d2 := snap.Displays[1]
+	assert.Equal(t, "Decorated christmas tree with wrapped gifts and candles in cozy apartment", d2.Title)
+
+	// Display 3: Favorites_ prefix preserves existing non-empty Title while backfilling Artist & Tags
+	d3 := snap.Displays[2]
+	assert.Equal(t, "Keep Existing Title", d3.Title)
+	assert.Equal(t, "Dehisim", d3.Artist)
+	assert.Equal(t, []string{"portrait", "studio"}, d3.Tags)
+
+	// Direct unit checks on derivePexelsSlugTitle edge cases
+	assert.Equal(t, "", derivePexelsSlugTitle(""))
+	assert.Equal(t, "", derivePexelsSlugTitle("://bad-url"))
+	assert.Equal(t, "", derivePexelsSlugTitle("https://whvn.cc/lyjmyy"))
+	assert.Equal(t, "", derivePexelsSlugTitle("https://www.pexels.com/collections/abc/"))
+	assert.Equal(t, "", derivePexelsSlugTitle("https://www.pexels.com/photo/6102553/"))
+	assert.Equal(t, "", derivePexelsSlugTitle("https://www.pexels.com/photo/---12345/"))
+	assert.Equal(t, "Alpine lake", derivePexelsSlugTitle("https://www.pexels.com/photo/alpine-lake-12345/"))
 }
 
 type mcpStubQueryProvider struct {
