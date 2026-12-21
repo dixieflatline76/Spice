@@ -3,6 +3,7 @@ package wallpaper
 import (
 	"context"
 	"fmt"
+	"image"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/disintegration/imaging"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/util/log"
 )
@@ -37,6 +39,12 @@ const (
 	// Focus Mode Commands
 	CmdFocusModeOn
 	CmdFocusModeOff
+
+	// Serialized Virtual Frame Commands & Tuning Cache Eviction
+	CmdToggleFrame
+	CmdFrameOn
+	CmdFrameOff
+	CmdEvictTuningCache
 
 	// Legacy Anchor commands
 	CmdAnchorAuto Command = 200
@@ -127,6 +135,7 @@ type MonitorController struct {
 	OnWallpaperChanged func(img provider.Image, monitorID int)
 	OnFavoriteRequest  func(img provider.Image)
 	OnFetchRequest     func()
+	OnNotifyUser       func(title, message string)
 	IsGateSuppressed   func() bool
 	// ClaimImage atomically records imageID as shown on monitorID. Unless force
 	// is set, it returns false (and records nothing) when another monitor is
@@ -135,6 +144,49 @@ type MonitorController struct {
 	ClaimImage           func(monitorID int, imageID string, force bool) bool
 	pendingUpdate        bool   // Flag to indicate Store content has changed
 	lastQueryFilterEpoch uint64 // Last observed Config.GetQueryFilterEpoch()
+
+	// Lossless 1-entry decoded master cache for rapid tuning/crop nudges (<= 24 MP only, guarded by mc.mu)
+	tuningCacheID          string
+	tuningCacheImg         image.Image
+	tuningCacheAt          time.Time
+	tuningCacheTTLOverride time.Duration
+}
+
+const (
+	maxTuningCachePixels = 24_000_000 // ~96 MB max temporary RGBA; giant 8K-12K museum masters skip cache
+	tuningCacheTTL       = 10 * time.Second
+)
+
+func shouldCacheTuningMaster(w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	return int64(w)*int64(h) <= maxTuningCachePixels
+}
+
+func (mc *MonitorController) effectiveTuningCacheTTL() time.Duration {
+	if mc.tuningCacheTTLOverride > 0 {
+		return mc.tuningCacheTTLOverride
+	}
+	return tuningCacheTTL
+}
+
+func (mc *MonitorController) clearTuningCache() {
+	mc.tuningCacheID = ""
+	mc.tuningCacheImg = nil
+	mc.tuningCacheAt = time.Time{}
+}
+
+func (mc *MonitorController) evictExpiredTuningCache(now time.Time) {
+	if mc.tuningCacheImg != nil && !mc.tuningCacheAt.IsZero() && now.Sub(mc.tuningCacheAt) >= mc.effectiveTuningCacheTTL() {
+		mc.clearTuningCache()
+	}
+}
+
+func (mc *MonitorController) notifyUserAsync(title, message string) {
+	if fn := mc.OnNotifyUser; fn != nil {
+		go fn(title, message)
+	}
 }
 
 // NewMonitorController creates a new actor for managing a specific monitor's state.
@@ -180,21 +232,77 @@ func (mc *MonitorController) Start() {
 
 // Stop sends a signal to terminate the actor loop.
 func (mc *MonitorController) Stop() {
+	wasRunning := mc.isRunning
 	if mc.cancel != nil {
 		mc.cancel()
 		mc.cancel = nil
 	}
 	mc.isRunning = false
+	if !wasRunning {
+		mc.mu.Lock()
+		mc.clearTuningCache()
+		mc.mu.Unlock()
+	}
 }
 
 // Run starts the monitor controller's actor loop.
 func (mc *MonitorController) Run(ctx context.Context) {
 	log.Debugf("[Monitor %d] Controller started", mc.ID)
+	defer func() {
+		mc.mu.Lock()
+		mc.clearTuningCache()
+		mc.mu.Unlock()
+	}()
 
 	// Initial update channel
 	updateCh := mc.Store.GetUpdateChannel()
 	var deferredCmd *Command
 	commandsOpen := true
+
+	var cacheEvictTimer *time.Timer
+	var cacheEvictCh <-chan time.Time
+	defer func() {
+		if cacheEvictTimer != nil {
+			cacheEvictTimer.Stop()
+		}
+	}()
+
+	syncCacheEvictTimer := func() {
+		mc.mu.RLock()
+		hasCache := mc.tuningCacheImg != nil && !mc.tuningCacheAt.IsZero()
+		cachedAt := mc.tuningCacheAt
+		ttl := mc.effectiveTuningCacheTTL()
+		mc.mu.RUnlock()
+
+		if !hasCache {
+			if cacheEvictTimer != nil {
+				if !cacheEvictTimer.Stop() {
+					select {
+					case <-cacheEvictTimer.C:
+					default:
+					}
+				}
+			}
+			cacheEvictCh = nil
+			return
+		}
+		wait := ttl - time.Since(cachedAt)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		if cacheEvictTimer == nil {
+			cacheEvictTimer = time.NewTimer(wait)
+		} else {
+			if !cacheEvictTimer.Stop() {
+				select {
+				case <-cacheEvictTimer.C:
+				default:
+				}
+			}
+			cacheEvictTimer.Reset(wait)
+		}
+		cacheEvictCh = cacheEvictTimer.C
+	}
 
 	processCmd := func(cmd Command) {
 		extraSkips := 0
@@ -218,6 +326,26 @@ func (mc *MonitorController) Run(ctx context.Context) {
 					break drainLoop
 				}
 			}
+		} else if cmd >= CmdAnchorAuto && cmd <= CmdAnchorBR && commandsOpen {
+		anchorDrainLoop:
+			for {
+				select {
+				case nextQueued, ok := <-mc.Commands:
+					if !ok {
+						commandsOpen = false
+						break anchorDrainLoop
+					}
+					if nextQueued >= CmdAnchorAuto && nextQueued <= CmdAnchorBR {
+						cmd = nextQueued // Latest anchor wins
+					} else {
+						c := nextQueued
+						deferredCmd = &c // Preserve following non-anchor command (e.g. CmdToggleFrame, CmdPauseOn)
+						break anchorDrainLoop
+					}
+				default:
+					break anchorDrainLoop
+				}
+			}
 		}
 
 		mc.mu.Lock()
@@ -227,6 +355,7 @@ func (mc *MonitorController) Run(ctx context.Context) {
 		}
 		mc.handleCommand(cmd)
 		mc.mu.Unlock()
+		syncCacheEvictTimer()
 	}
 
 	var commandsCh <-chan Command = mc.Commands
@@ -278,11 +407,30 @@ func (mc *MonitorController) Run(ctx context.Context) {
 			if !ok {
 				return
 			}
+		tuningDrainLoop:
+			for {
+				select {
+				case newer, ok2 := <-mc.TuningChan:
+					if !ok2 {
+						break tuningDrainLoop
+					}
+					tuning = newer
+				default:
+					break tuningDrainLoop
+				}
+			}
 			mc.mu.Lock()
 			if !mc.State.FocusMode {
 				mc.reprocessWithTuning(tuning)
 			}
 			mc.mu.Unlock()
+			syncCacheEvictTimer()
+		case <-cacheEvictCh:
+			cacheEvictCh = nil
+			mc.mu.Lock()
+			mc.evictExpiredTuningCache(time.Now())
+			mc.mu.Unlock()
+			syncCacheEvictTimer()
 		}
 	}
 }
@@ -350,11 +498,84 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 		mc.State.TuningInProgress = true
 	case CmdTuningEnd:
 		mc.State.TuningInProgress = false
+		mc.clearTuningCache()
+	case CmdEvictTuningCache:
+		mc.clearTuningCache()
+	case CmdToggleFrame:
+		mc.setVirtualFrameModeLocked(0)
+	case CmdFrameOn:
+		mc.setVirtualFrameModeLocked(1)
+	case CmdFrameOff:
+		mc.setVirtualFrameModeLocked(-1)
 	}
+}
+
+func (mc *MonitorController) setVirtualFrameModeLocked(mode int) {
+	if mc.State.FocusMode {
+		return
+	}
+	if mc.cfg != nil {
+		if !mc.cfg.GetEditionPolicy().IsFrameToggleShortcutAllowed() {
+			return
+		}
+		if mc.cfg.GetSmartFitMode() == SmartFitOff {
+			mc.notifyUserAsync(i18n.T("Virtual Museum Frame"), i18n.T("Enable Smart Fit to use Virtual Framing"))
+			return
+		}
+	}
+	img := mc.State.CurrentImage
+	monW, monH := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
+	if img.ID == "" || monW <= 0 || monH <= 0 {
+		return
+	}
+
+	resKey := fmt.Sprintf("%dx%d", monW, monH)
+	opts := img.GetTuning(resKey)
+	autoFramed := img.ProcessingFlags["VirtualFramed:"+resKey]
+	currentlyFramed := opts.FrameOverride == provider.FrameOverrideForceOn ||
+		(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
+
+	var wantOn bool
+	switch {
+	case mode > 0:
+		if currentlyFramed {
+			return
+		}
+		wantOn = true
+	case mode < 0:
+		if !currentlyFramed {
+			return
+		}
+		wantOn = false
+	default:
+		wantOn = !currentlyFramed
+	}
+
+	if !wantOn {
+		if mc.processor != nil {
+			if err := mc.processor.CheckCompatibility(img.Width, img.Height, monW, monH); err != nil {
+				log.Debugf("[Monitor %d] Frame toggle OFF refused (aspect locked): %v", mc.ID, err)
+				// Single-monitor toggle (mode == 0) notifies directly; All-Displays CmdFrameOff (mode < 0)
+				// emits a single combined notification in DispatchToggleVirtualFrame(-1).
+				if mode == 0 {
+					mc.notifyUserAsync(
+						i18n.T("Virtual Museum Frame"),
+						i18n.Tf("Display {{.ID}}: Frame Required (Aspect Ratio)", map[string]any{"ID": mc.ID + 1}),
+					)
+				}
+				return
+			}
+		}
+		opts.FrameOverride = provider.FrameOverrideForceOff
+	} else {
+		opts.FrameOverride = provider.FrameOverrideForceOn
+	}
+	mc.reprocessWithTuning(opts)
 }
 
 func (mc *MonitorController) enterFocusMode() {
 	mc.State.FocusMode = true
+	mc.clearTuningCache()
 	focusPath, err := ensureFocusModeImageFile(mc.fm, mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
 	if err != nil {
 		log.Printf("[ERROR] [Monitor %d] Failed to prepare Focus Mode wallpaper: %v", mc.ID, err)
@@ -788,6 +1009,7 @@ func (mc *MonitorController) deleteCurrent() {
 	if img.ID == "" {
 		return
 	}
+	mc.clearTuningCache()
 	log.Printf("[Monitor %d] Deleting image %s", mc.ID, img.ID)
 	// 1. Mark as blocked/deleted in store
 	mc.Store.Remove(img.ID)
@@ -826,6 +1048,9 @@ func (mc *MonitorController) syncState() {
 }
 
 func (mc *MonitorController) applyImage(img provider.Image) bool {
+	if mc.tuningCacheID != "" && mc.tuningCacheID != img.ID {
+		mc.clearTuningCache()
+	}
 	// Determine resolution-specific path
 	path := img.FilePath
 	if len(img.DerivativePaths) > 0 {
@@ -931,26 +1156,42 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	}
 	mc.State.CurrentImage = img
 
-	// 2. Find master path
-	ext := filepath.Ext(img.FilePath)
-	if ext == "" {
-		ext = ".jpg"
-	}
-	masterPath, err := mc.fm.GetMasterPath(img.ID, ext)
-	if err != nil {
-		log.Printf("[ERROR] [Monitor %d] Failed to get master path: %v", mc.ID, err)
-		return
-	}
-	if _, err := os.Stat(masterPath); os.IsNotExist(err) {
-		log.Printf("[ERROR] [Monitor %d] Master file missing: %s", mc.ID, masterPath)
-		return
-	}
+	// 2. Open and decode master (reusing lossless <= 24 MP in-memory cache when valid)
+	now := time.Now()
+	mc.evictExpiredTuningCache(now)
+	var srcImg image.Image
+	if mc.tuningCacheImg != nil && mc.tuningCacheID == img.ID {
+		srcImg = mc.tuningCacheImg
+		mc.tuningCacheAt = now
+	} else {
+		ext := filepath.Ext(img.FilePath)
+		if ext == "" {
+			ext = ".jpg"
+		}
+		masterPath, err := mc.fm.GetMasterPath(img.ID, ext)
+		if err != nil {
+			log.Printf("[ERROR] [Monitor %d] Failed to get master path: %v", mc.ID, err)
+			return
+		}
+		if _, err := os.Stat(masterPath); os.IsNotExist(err) {
+			log.Printf("[ERROR] [Monitor %d] Master file missing: %s", mc.ID, masterPath)
+			return
+		}
 
-	// 3. Open and decode master
-	srcImg, err := imaging.Open(masterPath)
-	if err != nil {
-		log.Printf("[ERROR] [Monitor %d] Failed to open master: %v", mc.ID, err)
-		return
+		var openErr error
+		srcImg, openErr = imaging.Open(masterPath)
+		if openErr != nil {
+			log.Printf("[ERROR] [Monitor %d] Failed to open master: %v", mc.ID, openErr)
+			return
+		}
+		b := srcImg.Bounds()
+		if shouldCacheTuningMaster(b.Dx(), b.Dy()) {
+			mc.tuningCacheID = img.ID
+			mc.tuningCacheImg = srcImg
+			mc.tuningCacheAt = now
+		} else {
+			mc.clearTuningCache()
+		}
 	}
 
 	// 4. Re-run FitImage with new tuning
@@ -1013,7 +1254,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 		log.Printf("[ERROR] [Monitor %d] Failed to save derivative: %v", mc.ID, err)
 		return
 	}
-	now := time.Now()
+	now = time.Now()
 	_ = os.Chtimes(derivPath, now, now)
 
 	// 6. Set wallpaper

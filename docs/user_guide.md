@@ -61,55 +61,52 @@ When two or more displays are connected, Spice adapts its tray menu to your oper
 ---
 
 ## Keyboard Shortcuts
- 
-Spice is designed for power users who want total control without interrupting their flow. Our global hotkeys are instant, responsive, and cross-platform.
 
-**Why it's cool:**
-- **Zero-Touch Control**: Advance your wallpapers or save a favorite without ever leaving your IDE, browser, or game.
-- **The "Magic Number" System**: Our unique targeting system lets you control specific monitors independently by simply holding a number key (1-9).
-- **Universal Muscle Memory**: Whether you're on Windows or macOS, the shortcut logic remains consistent and intuitive.
+Spice v3.1 introduces a two-tier Power Shortcuts system designed for one-handed speed with zero single-modifier app conflicts (`Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked) and **zero macOS Accessibility permissions required** (works seamlessly inside the Mac App Store App Sandbox).
 
-> **Note for macOS:** Global actions use `Command` + `Control` (similar to Windows `Ctrl` + `Alt`). Targeted actions use `Command` (similar to Windows `Alt`).
-
-### Global Actions — All Displays At Once
-These shortcuts perform actions across every connected monitor simultaneously.
+### Tier 1 — Direct Global Actions (All Displays, or Your Single Display)
+Hold the two bottom-left modifiers (**`Ctrl` + `Alt`** on Windows, **`Control` + `Command`** on macOS) plus an action key. On a single-monitor setup, every Tier 1 shortcut controls your display directly.
 
 | Action | Windows | macOS |
 | :--- | :--- | :--- |
-| **Next Wallpaper** | `Ctrl` + `Alt` + `→` | `Cmd` + `Ctrl` + `→` |
-| **Previous Wallpaper** | `Ctrl` + `Alt` + `←` | `Cmd` + `Ctrl` + `←` |
-| **Shuffle (All Displays)** | `Ctrl` + `Alt` + `R` | `Cmd` + `Ctrl` + `R` |
-| **Info (Primary Display)** | `Ctrl` + `Alt` + `I` | `Cmd` + `Ctrl` + `I` |
-| **Sync / Detect Displays** | `Ctrl` + `Alt` + `D` | `Cmd` + `Ctrl` + `D` |
-| **Focus Mode (All Displays)** *(Full Edition)* | `Ctrl` + `Alt` + `Z` | `Cmd` + `Ctrl` + `Z` |
-| **Open Preferences** | `Ctrl` + `Alt` + `O` | `Cmd` + `Ctrl` + `O` |
+| **Next Wallpaper** | `Ctrl` + `Alt` + `→` | `⌃` + `⌘` + `→` |
+| **Previous Wallpaper** | `Ctrl` + `Alt` + `←` | `⌃` + `⌘` + `←` |
+| **Add to Favorites** | `Ctrl` + `Alt` + `↑` | `⌃` + `⌘` + `↑` |
+| **Delete & Block** | `Ctrl` + `Alt` + `↓` | `⌃` + `⌘` + `↓` |
+| **Toggle Virtual Museum Frame** | `Ctrl` + `Alt` + `M` | `⌃` + `⌘` + `M` |
+| **Pause / Resume Rotation** | `Ctrl` + `Alt` + `P` | `⌃` + `⌘` + `P` |
+| **Shuffle** | `Ctrl` + `Alt` + `R` | `⌃` + `⌘` + `R` |
+| **Info (Primary Display)** | `Ctrl` + `Alt` + `I` | `⌃` + `⌘` + `I` |
+| **Sync / Detect Displays** | `Ctrl` + `Alt` + `Y` | `⌃` + `⌘` + `Y` |
+| **Focus Mode (Boss Mode)** *(Full Edition)* | `Ctrl` + `Alt` + `Z` | `⌃` + `⌘` + `Z` |
+| **Open Preferences** | `Ctrl` + `Alt` + `O` | `⌃` + `⌘` + `O` |
 
-### Targeted Actions — Precision Monitor Control
-Hold a **number key (1–9)** alongside the modifier to target a specific display. Display 1 = key `1`, Display 2 = key `2`, etc.
+### Tier 2 — Per-Display Quick Bar & 9-Way Crop Grid (Floating HUD)
+Summon the non-activating floating quick bar on the monitor currently under your mouse pointer (without stealing focus from your active app):
 
-| Action | Windows | macOS |
-| :--- | :--- | :--- |
-| Next on Display *N* | `Alt` + `N` + `→` | `Command` + `N` + `→` |
-| Previous on Display *N* | `Alt` + `N` + `←` | `Command` + `N` + `←` |
-| **Block / Delete** | `Alt` + `N` + `↓` | `Command` + `N` + `↓` |
-| **Add to Favorites** | `Alt` + `N` + `↑` | `Command` + `N` + `↑` |
-| **Pause / Play** | `Alt` + `N` + `P` | `Command` + `N` + `P` |
-| **Shuffle** | `Alt` + `N` + `R` | `Command` + `N` + `R` |
-| **Info** | `Alt` + `N` + `I` | `Command` + `N` + `I` |
-| **Toggle Virtual Frame** | `Alt` + `N` + `F` | `Command` + `N` + `F` |
+* **Windows (default):** Quick tap and release of physical **`Left Ctrl` + `Left Alt`** (`<= 250ms`; ignores right-hand `AltGr`)
+* **macOS (default):** **`Option` + `Tab`** (`⌥` + `⇥`; zero background polling / zero idle battery impact)
 
-**Example:** To skip the wallpaper on your second monitor, press and hold `Alt` (Windows) or `Command` (macOS), tap `2`, and press `→`. 
+Once the quick bar appears, tap plain single keys with your left hand:
 
-### Customizing & Disabling Shortcuts
- 
-Spice gives you granular control over how hotkeys interact with your system. If you find that Spice shortcuts conflict with other software (like your IDE or web browser), you have two options in **Preferences → App**:
+| Key | Action |
+| :--- | :--- |
+| **`Tab`** / **`Shift + Tab`** | Cycle targeted display (pill stays stationary; spatial mini-map highlights the target) |
+| **`1`–`9`** / **`0`** | Jump to Display `1`–`9` (`0` = All Displays) |
+| **`Q W E` / `A S D` / `Z X C`** *(physical position)* | **9-way Crop Anchor Grid** (`S` = Center; keeps its `3×3` shape on QWERTZ & AZERTY) |
+| **`G`** | **Auto** Crop Anchor (Smart Fit / Face Crop) |
+| **`←` / `→`** *(or `V` / `B`)* | Previous / Next wallpaper on targeted display |
+| **`↑` / `↓`** | Favorite / Delete & Block on targeted display |
+| **`F`** or **`M`** | Toggle Virtual Museum Frame on targeted display |
+| **`P` / `R` / `Y`** | Pause / Shuffle / Sync Displays |
+| **`I` / `O` / `H`** | Open Info Page / Open Preferences / Toggle Focus Mode *(closes bar)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after 3.5s idle)* |
 
-1. **Disable All Shortcuts**: The "Enable global shortcuts" master switch completely unregisters Spice from your system's input loop. Use this if you prefer using the tray menu exclusively.
-2. **Disable Targeted Shortcuts Only**: If you love the global rotation shortcuts (`Ctrl` + `Alt` + `Arrow`) but find that the Targeted Shortcuts (e.g., `Alt` + `1` + `Right`) interfere with your browser's "Go Back/Forward" actions, you can disable **only** the targeted modifiers.
-
-> **macOS Permissions**: Targeted shortcuts require Accessibility permissions. macOS will prompt you once when Spice first detects a number key press. If shortcuts stop working, ensure Spice is still enabled in **System Settings → Privacy & Security → Accessibility**.
-
-> **Mac App Store Limitation**: Targeted (per-monitor) shortcuts are **not available** in the Mac App Store version of Spice. This is a platform restriction — the App Sandbox prevents Spice from detecting which number key is held simultaneously. Global shortcuts (`Cmd` + `Ctrl` + `Arrow`) work normally. If you need per-monitor control, use the tray menu submenus or download the DMG version from [GitHub](https://github.com/dixieflatline76/Spice/releases).
+### Customizing Shortcuts
+Open **Preferences → App** to:
+- Disable all global shortcuts, or disable only the floating per-display quick bar.
+- Choose an alternate **Quick bar trigger** preset (useful inside VMs or if you run a third-party `Option+Tab` window switcher).
+- Independently toggle global **Favorite / Block (`↑`/`↓`)** or **Museum Frame (`M`)** chords if they conflict with your code editor.
 
 ---
 
@@ -129,7 +126,10 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 | **Enable System Notifications** | Toggle desktop toast notifications (e.g., "Paused Play", "Next Wallpaper"). Useful to turn off if they become distracting. |
 | **Enable New Version Check** | Spice checks for updates once on startup and once per day. A tray indicator appears when a newer version is available. |
 | **Enable global shortcuts** | Master switch for all keyboard hotkeys. Disable if the shortcuts conflict with another application. |
-| **Enable Targeted Shortcuts** | Enable or disable targeted shortcuts (`Alt + 1-9 + Arrow` on Windows / `Cmd + 1-9 + Arrow` on macOS). Recommended to disable if they conflict with browser navigation. |
+| **Enable per-display quick bar** | Enable or disable the floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid. |
+| **Quick bar trigger** | Choose how to summon the floating per-display quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
+| **Enable global Favorite and Block shortcuts** | Toggle the global `↑` / `↓` curation chords independently if they conflict with your code editor. |
+| **Enable global Museum Frame shortcut** | Toggle the global `M` virtual museum framing chord independently. |
 | **Theme** | Choose between *System* (follows OS dark/light mode), *Dark*, or *Light*. Changes apply immediately. |
 | **Language** | Select between 12 supported languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, or Chinese Traditional). Choosing **System Default** follows your OS language. |
 

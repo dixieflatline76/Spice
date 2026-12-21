@@ -69,38 +69,35 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
 *   **⌨️ Global Hotkeys:** Control Spice instantly from anywhere.
 *   **🌐 Multilingual Support:** Fully localized in 12 languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, and Chinese Traditional).
 
-#### Targeted Actions (Single Monitor)
-Target a specific monitor (**1-9**) by holding that number key while pressing the shortcut. Defaults to **Display 1** if no number is held.
+#### Stage 1 — Direct Global Chords (All Displays, or Display 1 on 1-Monitor Setups)
+Execute immediately across all displays (or your primary screen on single-monitor setups) with zero overlay:
 
 | Action | macOS Shortcut | Windows Shortcut |
 | :--- | :--- | :--- |
-| **Next Wallpaper** | `Command` + `1-9` + `→` | `Alt` + `1-9` + `→` |
-| **Prev Wallpaper** | `Command` + `1-9` + `←` | `Alt` + `1-9` + `←` |
-| **Fav / Unfav** | `Command` + `1-9` + `↑` | `Alt` + `1-9` + `↑` |
-| **Del + Block** | `Command` + `1-9` + `↓` | `Alt` + `1-9` + `↓` |
-| **Pause Play** | `Command` + `1-9` + `P` | `Alt` + `1-9` + `P` |
-| **Shuffle** | `Command` + `1-9` + `R` | `Alt` + `1-9` + `R` |
-| **Info** | `Command` + `1-9` + `I` | `Alt` + `1-9` + `I` |
-| **Toggle Frame** | `Command` + `1-9` + `F` | `Alt` + `1-9` + `F` |
+| **Next / Previous Wallpaper** | `⌃ + ⌘ + →` / `←` | `Ctrl + Alt + →` / `←` |
+| **Favorite / Delete & Block** | `⌃ + ⌘ + ↑` / `↓` | `Ctrl + Alt + ↑` / `↓` |
+| **Toggle Virtual Museum Frame** | `⌃ + ⌘ + M` | `Ctrl + Alt + M` |
+| **Pause / Resume** | `⌃ + ⌘ + P` | `Ctrl + Alt + P` |
+| **Shuffle** | `⌃ + ⌘ + R` | `Ctrl + Alt + R` |
+| **Info (Primary Display)** | `⌃ + ⌘ + I` | `Ctrl + Alt + I` |
+| **Focus Mode** *(Full Edition)* | `⌃ + ⌘ + Z` | `Ctrl + Alt + Z` |
+| **Open Preferences** | `⌃ + ⌘ + O` | `Ctrl + Alt + O` |
+| **Sync Displays** | `⌃ + ⌘ + Y` | `Ctrl + Alt + Y` |
 
-#### Global Actions (All Monitors)
-These actions affect all displays simultaneously.
+#### Stage 2 — Per-Display & 9-Way Crop Quick Bar
+Summon a non-activating floating quick bar at the bottom-center of the monitor under your cursor (**`Option + Tab` (`⌥⇥`)** on macOS · **Tap `Left Ctrl + Left Alt`** on Windows) without stealing window focus:
 
-| Action | macOS Shortcut | Windows Shortcut |
-| :--- | :--- | :--- |
-| **Next (All Displays)** | `Cmd + Ctrl + →` | `Ctrl + Alt + →` |
-| **Previous (All Displays)** | `Cmd + Ctrl + ←` | `Ctrl + Alt + ←` |
-| **Shuffle (All Displays)** | `Cmd + Ctrl + R` | `Ctrl + Alt + R` |
-| **Info (Primary Display)** | `Cmd + Ctrl + I` | `Ctrl + Alt + I` |
-| **All Settings** | `Cmd + Ctrl + O` | `Ctrl + Alt + O` |
-| **Global Sync** | `Cmd + Ctrl + D` | `Ctrl + Alt + D` |
-| **Focus Mode** *(Full Edition)* | `Cmd + Ctrl + Z` | `Ctrl + Alt + Z` |
- 
- > [!TIP]
-> **Shortcut Conflicts:** If these hotkeys conflict with your browser (e.g., `Alt + Arrow` on Windows or `Cmd + Arrow` on macOS for navigation) or other apps, you can disable **Global** or **Targeted** shortcuts independently in the **App** settings.
- 
- > [!IMPORTANT]
-> **macOS Permissions:** Display-specific (chorded) hotkeys require **Accessibility** or **Input Monitoring** permissions to detect the number keys correctly. Go to *System Settings > Privacy & Security* to enable them for Spice.
+| Key Inside Quick Bar | Action |
+| :--- | :--- |
+| **`Tab` / `Shift + Tab`** *(or `1`–`9`, `0` = All)* | Switch targeted display on the spatial mini-map |
+| **`Q W E` / `A S D` / `Z X C`** *(physical grid)* + **`G`** | **9-way Crop Anchor Grid** (`S` = Center, `G` = Auto; preserves `3×3` geometry on QWERTZ & AZERTY) |
+| **`←` / `→`** *(or `V` / `B`)* · **`↑` / `↓`** | Previous / Next · Favorite / Delete & Block on targeted display |
+| **`F`** *(or `M`)* · **`P` / `R` / `Y`** | Toggle Frame · Pause / Shuffle / Sync |
+| **`I` / `O` / `H`** | Info / Preferences / Focus Mode *(closes bar)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close immediately *(also closes on outside click, `Alt+Tab`/`⌘Tab`, or 3.5s idle)* |
+
+> [!TIP]
+> **Zero macOS Permissions & Easy Customization:** Spice's shortcuts run natively inside the Mac App Store Sandbox with **zero** Accessibility or Input Monitoring prompts (and ignore European right-hand `AltGr` on Windows). You can customize the quick bar trigger or disable specific chords in **Preferences → App**.
 *   **🏷️ Instant Attribution:** See the artist/photographer name via the tray menu in real-time.
 *   **⏯️ Per-Display Pause:** Pause rotation on a specific monitor while keeping others moving, or stop all rotation via the "Never" frequency setting.
 *   **⛔ Blocklist:** Trash a wallpaper once, and it's gone forever.

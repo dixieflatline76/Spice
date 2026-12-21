@@ -29,6 +29,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/config"
 	"github.com/dixieflatline76/Spice/v3/pkg/api"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/pkg/sysinfo"
@@ -827,6 +828,18 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 		}
 	}
 
+	// Stage 2 Power HUD trigger presets (platform-aware: Left Ctrl+Alt tap on Windows, Option+Tab on macOS)
+	stage2Presets := keymap.Stage2TriggerPresets(runtime.GOOS)
+	stage2Options := make([]string, len(stage2Presets))
+	savedTrigger := keymap.NormalizeStage2Trigger(runtime.GOOS, keymap.Stage2TriggerID(wallpaper.GetInstance().GetStage2TriggerPreset()))
+	initialTriggerIdx := 0
+	for i, p := range stage2Presets {
+		stage2Options[i] = stage2TriggerLabel(p.ID)
+		if p.ID == savedTrigger {
+			initialTriggerIdx = i
+		}
+	}
+
 	// Language Selection
 	langOptions := i18n.GetLanguageNames()
 	langDisplayOptions := i18n.GetLanguageNames()
@@ -902,12 +915,12 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 						},
 					},
 					schema.BoolItem{
-						Name:         "enableTargetedShortcuts",
-						InitialValue: !wallpaper.GetInstance().GetTargetedShortcutsDisabled(),
-						Label:        i18n.T("Enable Display Specific Shortcuts (Alt + Arrow + 1-9):"),
-						Help:         i18n.T("Disable this if Alt+Arrow conflicts with your browser or other apps."),
+						Name:         "enablePowerHUD",
+						InitialValue: wallpaper.GetInstance().IsPowerHUDEnabled(),
+						Label:        i18n.T("Enable per-display quick bar:"),
+						Help:         i18n.T("Open a floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid."),
 						ApplyFunc: func(val bool) {
-							wallpaper.GetInstance().SetTargetedShortcutsDisabled(!val)
+							wallpaper.GetInstance().SetPowerHUDEnabled(val)
 							hotkey.StartListeners(GetPluginManager())
 						},
 						EnabledIf: func() bool {
@@ -916,6 +929,56 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 								return true
 							}
 							return val.(bool)
+						},
+					},
+					schema.SelectItem{
+						Name:         "stage2TriggerPreset",
+						Options:      stage2Options,
+						InitialValue: initialTriggerIdx,
+						Label:        i18n.T("Quick bar trigger:"),
+						Help:         i18n.T("Choose how to summon the floating per-display quick bar."),
+						ApplyFunc: func(val interface{}) {
+							idx := val.(int)
+							if idx < 0 || idx >= len(stage2Presets) {
+								return
+							}
+							wallpaper.GetInstance().SetStage2TriggerPreset(string(stage2Presets[idx].ID))
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							v1 := sm.GetValue("enableShortcuts")
+							v2 := sm.GetValue("enablePowerHUD")
+							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
+						},
+					},
+					schema.BoolItem{
+						Name:         "enableStage1Curate",
+						InitialValue: wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionFavorite)) && wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionBlock)),
+						Label:        i18n.T("Enable global Favorite and Block shortcuts:"),
+						Help:         i18n.T("Disable if Up/Down global chords conflict with your code editor."),
+						ApplyFunc: func(val bool) {
+							wp := wallpaper.GetInstance()
+							wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), val)
+							wp.SetTier1ActionEnabled(string(keymap.ActionBlock), val)
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							val := sm.GetValue("enableShortcuts")
+							return val == nil || val.(bool)
+						},
+					},
+					schema.BoolItem{
+						Name:         "enableStage1Frame",
+						InitialValue: wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionFrame)),
+						Label:        i18n.T("Enable global Museum Frame shortcut:"),
+						Help:         i18n.T("Toggle virtual museum framing directly without opening the quick bar."),
+						ApplyFunc: func(val bool) {
+							wallpaper.GetInstance().SetTier1ActionEnabled(string(keymap.ActionFrame), val)
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							val := sm.GetValue("enableShortcuts")
+							return val == nil || val.(bool)
 						},
 					},
 					schema.HyperlinkItem{
@@ -1428,6 +1491,36 @@ func (sa *SpiceApp) CreateAboutSplash() {
 			time.Sleep(delays[i])
 		}
 	}()
+}
+
+// stage2TriggerLabel maps a Stage2TriggerID to its localized user-facing dropdown label
+// using static i18n.T literals so gen_i18n validates every locale.
+func stage2TriggerLabel(id keymap.Stage2TriggerID) string {
+	switch id {
+	case keymap.TriggerOptionTab:
+		return i18n.T("Option + Tab (⌥⇥)")
+	case keymap.TriggerCtrlOptSpace:
+		return i18n.T("Control + Option + Space (⌃⌥Space)")
+	case keymap.TriggerCtrlCmdBackslash:
+		return i18n.T("Control + Command + \\ (⌃⌘\\)")
+	case keymap.TriggerLeftModsTap:
+		return i18n.T("Tap Left Ctrl + Left Alt")
+	case keymap.TriggerCtrlAltBackslash:
+		return i18n.T("Ctrl + Alt + \\")
+	case keymap.TriggerCtrlAltSpace:
+		return i18n.T("Ctrl + Alt + Space")
+	default:
+		return string(id)
+	}
+}
+
+// IsDarkTheme reports whether Spice is currently rendering in Dark mode
+// (implements pkg/hotkey/adapters.ThemeReader without coupling core/hudrender to Fyne).
+func (sa *SpiceApp) IsDarkTheme() bool {
+	if sa == nil || sa.App == nil || fyne.CurrentApp() == nil {
+		return true
+	}
+	return anchorIsDarkTheme()
 }
 
 // Anchor popup shared palette — theme-aware highlight colors.

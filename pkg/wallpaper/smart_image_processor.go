@@ -295,8 +295,12 @@ func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, tar
 		stats.Scale = faceScale
 	}
 
-	// Calculate Energy (needed for Flexible mode fallbacks and feet guard)
-	energy, energyErr := c.calculateImageEnergy(ctx, img)
+	// Calculate Energy (needed for Flexible mode fallbacks and feet guard only when AnchorAuto)
+	var energy float64
+	var energyErr error
+	if shouldCalculateEnergyForAnchor(opts.Anchor) {
+		energy, energyErr = c.calculateImageEnergy(ctx, img)
+	}
 
 	// 2. Gate Checks - REPLACED BY CheckCompatibility (unifying internal and external checks)
 	// FitImage does not gatekeep crop loss so manual Tune Image overrides (e.g. Force Frame Off) can still crop.
@@ -306,6 +310,10 @@ func (c *SmartImageProcessor) FitImage(ctx context.Context, img image.Image, tar
 
 	// 4. Execution
 	return strategy.Apply(ctx, img, systemWidth, systemHeight, c)
+}
+
+func shouldCalculateEnergyForAnchor(anchor provider.CropAnchor) bool {
+	return anchor == provider.AnchorAuto
 }
 
 func (c *SmartImageProcessor) analyzeFace(img image.Image) (bool, image.Rectangle, float32, int, error) {

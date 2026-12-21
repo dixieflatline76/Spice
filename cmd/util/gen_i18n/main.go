@@ -72,6 +72,7 @@ var allowIdenticalToEnglish = map[string]bool{
 	"Cleveland, OH, USA":     true,
 
 	// Short functional strings identical in many languages
+	"Ctrl + Alt + \\":                     true,
 	"Error: ":                             true,
 	"Minutes":                             true,
 	"OK":                                  true,

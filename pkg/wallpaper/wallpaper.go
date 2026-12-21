@@ -573,6 +573,11 @@ func (wp *Plugin) Activate() {
 		mc.OnFetchRequest = func() {
 			go wp.RequestFetch() // Defensive: ensure never called under mc.mu
 		}
+		mc.OnNotifyUser = func(title, message string) {
+			if wp.manager != nil {
+				go wp.manager.NotifyUser(title, message)
+			}
+		}
 		mc.IsGateSuppressed = wp.IsGateSuppressed
 		mc.ClaimImage = wp.claimImage
 		mc.Start()
@@ -916,6 +921,16 @@ func (wp *Plugin) SetTargetedShortcutsDisabled(disabled bool) {
 	wp.cfg.SetTargetedShortcutsDisabled(disabled)
 }
 
+func (wp *Plugin) IsPowerHUDEnabled() bool              { return wp.cfg.IsPowerHUDEnabled() }
+func (wp *Plugin) SetPowerHUDEnabled(enabled bool)      { wp.cfg.SetPowerHUDEnabled(enabled) }
+func (wp *Plugin) GetStage2TriggerPreset() string       { return wp.cfg.GetStage2TriggerPreset() }
+func (wp *Plugin) SetStage2TriggerPreset(preset string) { wp.cfg.SetStage2TriggerPreset(preset) }
+func (wp *Plugin) IsTier1ActionEnabled(id string) bool  { return wp.cfg.IsTier1ActionEnabled(id) }
+func (wp *Plugin) SetTier1ActionEnabled(id string, enabled bool) {
+	wp.cfg.SetTier1ActionEnabled(id, enabled)
+}
+func (wp *Plugin) GetTier1DisabledActions() []string { return wp.cfg.GetTier1DisabledActions() }
+
 // resetTimer asynchronously triggers a ticker reset if a background loop is running.
 func (wp *Plugin) resetTimer() {
 	if wp.resetTimerCh != nil {
@@ -1033,6 +1048,189 @@ func (wp *Plugin) SetTuningOptions(monitorID int, opts provider.TuningOptions) {
 	if ok {
 		mc.TuningChan <- opts
 	}
+}
+
+// SetCropAnchor dispatches a crop-anchor command to monitorID (or -1 for all displays)
+// through the serialized MonitorController command channel.
+func (wp *Plugin) SetCropAnchor(monitorID int, anchor provider.CropAnchor) {
+	if wp == nil || wp.IsFocusModeActive() {
+		return
+	}
+	if anchor < provider.AnchorAuto || anchor > provider.AnchorBottomRight {
+		return
+	}
+	wp.dispatch(monitorID, Command(anchor))
+}
+
+// DispatchToggleVirtualFrame dispatches a serialized frame command to monitorID
+// (or -1 to converge all displays uniformly: ON if any display is unframed, OFF if all are framed)
+// so rapid crop+frame toggles never race across channels.
+func (wp *Plugin) DispatchToggleVirtualFrame(monitorID int) {
+	if wp == nil || !wp.IsFrameToggleShortcutAllowed() || wp.IsFocusModeActive() {
+		return
+	}
+	if wp.cfg != nil && wp.cfg.GetSmartFitMode() == SmartFitOff {
+		if wp.manager != nil {
+			wp.manager.NotifyUser(i18n.T("Virtual Museum Frame"), i18n.T("Enable Smart Fit to use Virtual Framing"))
+		}
+		return
+	}
+	if monitorID == -1 {
+		wp.monMu.RLock()
+		controllers := make([]*MonitorController, 0, len(wp.Monitors))
+		for _, mc := range wp.Monitors {
+			if mc != nil {
+				controllers = append(controllers, mc)
+			}
+		}
+		wp.monMu.RUnlock()
+
+		sort.Slice(controllers, func(i, j int) bool {
+			return controllers[i].ID < controllers[j].ID
+		})
+
+		type monFrameSnap struct {
+			id         int
+			imgW, imgH int
+			monW, monH int
+			framed     bool
+		}
+		snaps := make([]monFrameSnap, 0, len(controllers))
+		anyUnframed := false
+		for _, mc := range controllers {
+			// Extract strictly scalar values and map lookups BEFORE releasing mc.mu.RLock()
+			// (provider.Image contains reference maps mutated in place by reprocessWithTuning).
+			mc.mu.RLock()
+			imgID := mc.State.CurrentImage.ID
+			imgW, imgH := mc.State.CurrentImage.Width, mc.State.CurrentImage.Height
+			monW, monH := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
+			var opts provider.TuningOptions
+			var autoFramed bool
+			if imgID != "" && monW > 0 && monH > 0 {
+				resKey := fmt.Sprintf("%dx%d", monW, monH)
+				opts = mc.State.CurrentImage.GetTuning(resKey)
+				autoFramed = mc.State.CurrentImage.ProcessingFlags["VirtualFramed:"+resKey]
+			}
+			mc.mu.RUnlock()
+
+			if imgID == "" || monW <= 0 || monH <= 0 {
+				continue
+			}
+			framed := opts.FrameOverride == provider.FrameOverrideForceOn ||
+				(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
+			if !framed {
+				anyUnframed = true
+			}
+			snaps = append(snaps, monFrameSnap{
+				id: mc.ID, imgW: imgW, imgH: imgH, monW: monW, monH: monH, framed: framed,
+			})
+		}
+
+		if len(snaps) == 0 || anyUnframed {
+			wp.dispatch(-1, CmdFrameOn)
+			return
+		}
+
+		// Turning OFF across all displays: emit at most ONE combined refusal notification for locked monitors.
+		if wp.imgProcessor != nil && wp.manager != nil {
+			var lockedLabels []string
+			for _, s := range snaps {
+				if wp.imgProcessor.CheckCompatibility(s.imgW, s.imgH, s.monW, s.monH) != nil {
+					lockedLabels = append(lockedLabels, fmt.Sprintf("%d", s.id+1))
+				}
+			}
+			if len(lockedLabels) > 0 {
+				wp.manager.NotifyUser(
+					i18n.T("Virtual Museum Frame"),
+					i18n.Tf("Display {{.ID}}: Frame Required (Aspect Ratio)", map[string]any{"ID": strings.Join(lockedLabels, ", ")}),
+				)
+			}
+		}
+		wp.dispatch(-1, CmdFrameOff)
+		return
+	}
+	wp.dispatch(monitorID, CmdToggleFrame)
+}
+
+// EvictTuningCaches dispatches CmdEvictTuningCache to all monitors so decoded master buffers
+// are released immediately when the quick bar closes.
+func (wp *Plugin) EvictTuningCaches() {
+	if wp != nil {
+		wp.dispatch(-1, CmdEvictTuningCache)
+	}
+}
+
+// HUDMonitorSnapshot is a lock-free snapshot of one monitor's state for the Power Shortcuts HUD.
+type HUDMonitorSnapshot struct {
+	ID           int
+	Name         string
+	Primary      bool
+	Bounds       image.Rectangle
+	Paused       bool
+	Favorited    bool
+	ActiveAnchor provider.CropAnchor
+	FrameActive  bool
+	LockFrame    bool
+}
+
+// SnapshotHUDMonitors snapshots all connected monitors sorted by ID under wp.monMu -> mc.mu.
+func (wp *Plugin) SnapshotHUDMonitors() []HUDMonitorSnapshot {
+	if wp == nil {
+		return nil
+	}
+	wp.monMu.RLock()
+	controllers := make([]*MonitorController, 0, len(wp.Monitors))
+	for _, mc := range wp.Monitors {
+		if mc != nil {
+			controllers = append(controllers, mc)
+		}
+	}
+	wp.monMu.RUnlock()
+
+	sort.Slice(controllers, func(i, j int) bool {
+		return controllers[i].ID < controllers[j].ID
+	})
+
+	snaps := make([]HUDMonitorSnapshot, 0, len(controllers))
+	for _, mc := range controllers {
+		mc.mu.RLock()
+		mon := mc.Monitor
+		paused := mc.State.Paused
+		imgID := mc.State.CurrentImage.ID
+		imgW, imgH := mc.State.CurrentImage.Width, mc.State.CurrentImage.Height
+		favorited := mc.State.CurrentImage.IsFavorited
+		monW, monH := mon.Rect.Dx(), mon.Rect.Dy()
+		resKey := fmt.Sprintf("%dx%d", monW, monH)
+		opts := mc.State.CurrentImage.GetTuning(resKey)
+		autoFramed := mc.State.CurrentImage.ProcessingFlags["VirtualFramed:"+resKey]
+		mc.mu.RUnlock()
+
+		frameActive := opts.FrameOverride == provider.FrameOverrideForceOn ||
+			(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
+		lockFrame := false
+		if frameActive && wp.imgProcessor != nil && imgID != "" && monW > 0 && monH > 0 {
+			if err := wp.imgProcessor.CheckCompatibility(imgW, imgH, monW, monH); err != nil {
+				lockFrame = true
+			}
+		}
+
+		bounds := mon.Bounds
+		if bounds.Empty() {
+			bounds = mon.Rect
+		}
+		snaps = append(snaps, HUDMonitorSnapshot{
+			ID:           mc.ID,
+			Name:         mon.Name,
+			Primary:      mon.Primary,
+			Bounds:       bounds,
+			Paused:       paused,
+			Favorited:    favorited,
+			ActiveAnchor: opts.Anchor,
+			FrameActive:  frameActive,
+			LockFrame:    lockFrame,
+		})
+	}
+	return snaps
 }
 
 func (wp *Plugin) TriggerOpenSettings() {
@@ -1381,6 +1579,11 @@ func (wp *Plugin) createMonitorControllerLocked(m Monitor, force bool) {
 	}
 	mc.OnFetchRequest = func() {
 		go wp.RequestFetch() // Defensive: ensure never called under mc.mu
+	}
+	mc.OnNotifyUser = func(title, message string) {
+		if wp.manager != nil {
+			go wp.manager.NotifyUser(title, message)
+		}
 	}
 	mc.IsGateSuppressed = wp.IsGateSuppressed
 	mc.ClaimImage = wp.claimImage

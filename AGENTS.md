@@ -16,7 +16,7 @@ Spice strictly separates its Pure-Go Domain Core (Inner Ring) from its Fyne UI A
 
 2. **Declarative Schema Port (`pkg/ui/schema/schema.go` & `pkg/ui/setting/setting_manager.go`)**:
    - `pkg/ui/schema/schema.go` defines pure-Go declarative structs (`BoolItem`, `TextItem`, `SelectItem`, `SliderItem`, `AppPickerItem`, `FolderPickerItem`, `QueryListItem`, `SecretItem`, etc.).
-   - **Zero Fyne imports** are permitted in `pkg/ui/schema/`, `pkg/wallpaper/`, or `pkg/wallpaper/providers/`.
+   - **Zero Fyne imports** are permitted in `pkg/ui/schema/`, `pkg/wallpaper/`, `pkg/wallpaper/providers/`, `pkg/hotkey/core/`, or `pkg/hotkey/native/`.
 
 3. **Declarative Builders (`pkg/wallpaper/ui_builder.go` & `pkg/wallpaper/providers/*`)**:
    - Builders must be **100% declarative**. They only map `b.plugin.cfg` getters and domain methods (`InitialValue`, `ApplyFunc`, `GetQueries`, etc.) onto `schema.*` structs.
@@ -53,7 +53,7 @@ wp.monMu -> mc.mu -> store.mu -> saveMu
 
 ## 3. Internationalization (i18n)
 
-- All user-visible strings in UI schemas, notifications, and tray menus must use `i18n.T("...")` or `i18n.Tf("...", map[string]any{...})`.
+- All user-visible strings in UI schemas, `SelectItem.Options` dropdown items, notifications, and tray menus must use static `i18n.T("...")` or `i18n.Tf("...", map[string]any{...})` literals (never pass raw English struct strings into `SelectItem.Options`, as `gen_i18n` only checks `i18n.T` calls).
 - Whenever adding or changing any `i18n.T` / `i18n.Tf` string, update all translation files in `pkg/i18n/translations/*.json` (note: non-English locales fail CI if a translation is identical to English unless allowlisted in `cmd/util/gen_i18n/main.go`).
 - Always verify with:
   ```powershell
@@ -86,7 +86,7 @@ wp.monMu -> mc.mu -> store.mu -> saveMu
 
 2. **Diagnose Locally First — Never Use CI as a Trial-and-Error Loop**:
    - Do not blindly rerun failed CI jobs (`gh run rerun`) without first reproducing or probing the failure locally.
-   - **Darwin CGO Rules**: Any `.go` file with inline Objective-C in its CGO preamble (`#import <AppKit/AppKit.h>`, `@autoreleasepool`, `NSWorkspace`, etc.) **must** specify `#cgo CFLAGS: -x objective-c` (or place Objective-C in a separate `.m` file like `pkg/wallpaper/wallpaper_native_darwin.m`) and use standard C / Toll-Free Bridging casts (`(NSDictionary *)`, `(NSString *)`, `(CFDictionaryRef)`).
+   - **Darwin CGO & Win32 Thread/Input Rules (see `.agents/skills/spice-native-os-and-cgo/SKILL.md`)**: When using ARC `.m` files, specify `#cgo CFLAGS: -x objective-c -fobjc-arc`, wrap every C entry point and GCD block in `@autoreleasepool`, and **never** hold a Go mutex across `dispatch_sync(dispatch_get_main_queue(), ...)` (use lock-free `atomic.Pointer` for main-thread callbacks). For non-ARC inline Objective-C, specify `#cgo CFLAGS: -x objective-c` and standard C casts (`(NSDictionary *)`, `(NSString *)`, `(CFDictionaryRef)`). On Windows, query `GetForegroundWindow()`'s thread `HKL` (never `GetKeyboardLayout(0)` on `HWND_MESSAGE` threads) and always `select` against `<-stopped` on Win32 thread-marshaling channels.
    - **Cross-Platform Path Normalization**: When extracting executable or file basenames from user strings that may originate on either Windows or macOS (e.g., `normalizeGameProcesses` in `pkg/wallpaper/config.go` or `normalizeProcessName` in `pkg/activity/activity.go`), split across **both** `/` and `\` (`strings.LastIndexAny(s, `/\`)`) instead of `filepath.Base`, which does not split on `\` when tests run on macOS/Linux.
 
 3. **Hermetic Tests (Zero Un-Gated Live Network Calls in CI)**:
@@ -99,17 +99,23 @@ wp.monMu -> mc.mu -> store.mu -> saveMu
      ```
    - To verify locally that no test leaks live network calls, run with a dead proxy (`HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost go test ./...`).
 
-4. **Keep Scratch Plans & Private Roadmaps Out of Git (`plans/`)**:
+4. **Keep Scratch Plans & Private Roadmaps Out of Git (`plans/`), Keep Shipped Docs in Sync & Never Push Unasked**:
    - Never commit AI task plans, risk assessments, brainstorming docs, or unreleased product roadmaps to the public repository. Store them in the conversation artifact/scratch directory or in the local gitignored `plans/` folder (never place temporary `.go` files inside `<repo>/scratch/`, as `./...` lint/test targets walk all subdirectories). Only polished user and contributor documentation for shipped features belongs in `docs/`.
+   - **Always Update User Docs (`docs/user_guide.md` & `README.md`)**: Whenever adding, modifying, or removing any user-facing setting, Preferences control, shortcut, default value, or OS permission requirement, update the matching tables/text in `docs/user_guide.md` (and `README.md` when top-level features, shortcuts, or defaults are affected), and run `git grep` for the old value/label so no stale references remain.
+   - **Never Push Until Explicitly Told**: **Never** run `git push`, push branches/tags, or trigger remote releases/CI workflows unless the user explicitly tells you to push.
 
 ---
 
-## 6. Mandatory Pre-Completion Full-Suite `make` & `>= 90%` Coverage Gate
+## 6. Mandatory Adversarial Self-Review, Full-Suite `make` & `>= 90%` Coverage Gate
 
 Never declare a coding task complete based only on targeted `go test` or `go build` commands. Before reporting completion on **any** code change (see `.agents/skills/spice-verification-and-coverage/SKILL.md`):
 
-1. **Format First — Zero Post-Verify Edits**:
-   - Format modified `.go` files (`gofmt -w <modified_files>`) **before** running verification. **Never** edit or run `gofmt -w` on any file after the final verification suite completes; if any file changes, re-run the suite.
+1. **Adversarial `git diff` Self-Review & Format First — Zero Post-Verify Edits**:
+   - Before running the verification suite, audit your full `git diff` like a hostile reviewer for:
+     1. **Hexagonal purity**: zero Fyne/`ui` imports in domain/core/schema packages; all config validation, clamping, defaults, and `c.save()` deep-copying in `pkg/wallpaper/config.go` (never in `ui/ui.go` or `ui_builder.go`); staged `ApplyFunc` persistence only.
+     2. **Cross-platform safety**: no OS-breaking assumptions across Windows, macOS, Linux, `lite`, and `msstore`/`appstore` build tags (cross-check with `--build-tags=lite`, `--build-tags=msstore`, and `CGO_ENABLED=0 GOOS=linux go vet` on touched cross-OS packages; explicitly note any uncompiled non-host native files).
+     3. **Concurrency safety**: no post-unlock map/slice reads on shallow-copied structs (`provider.Image`), and no mutex shared between Fyne/Cocoa UI callbacks and background workers calling `dispatch_sync(main_queue)`.
+   - Format **only** modified `.go` files (`gofmt -w <exact_modified_files>`, never whole directories) **before** running verification. **Never** edit or run `gofmt -w` on any file after the final verification suite completes; if any file changes, re-run the suite.
 2. **Run the Actual `make` Verification Suite Sequentially** (never run parallel `golangci-lint` processes):
    - `make check-i18n`
    - `golangci-lint run --timeout=10m ./...`
@@ -118,7 +124,7 @@ Never declare a coding task complete based only on targeted `go test` or `go bui
    - Platform `make` builds (`make build-win-amd64` and `make build-msix` / `make build-msix-dev` on Windows; `make build-darwin-arm64` / `make build-darwin-appstore-arm64` on macOS).
 3. **Enforce the `>= 90%` Test Coverage Threshold**:
    - Measure coverage with `go test -coverprofile` + `go tool cover -func` (saving `.out` files to `<artifactDir>/scratch/`, outside the repo).
-   - **New & Modified Code (`>= 90%`)**: Every newly added or modified non-OS-syscall Go file/function must achieve **`>= 90%` statement coverage** (keep Win32/WinRT/Cocoa CGO syscall shells thin around pure, hermetic Go logic).
+   - **New & Modified Code (`>= 90.0%` Per-Function & Per-File)**: Every newly added or modified non-OS-syscall Go file **and every individual newly added or modified function** must achieve **`>= 90.0%` statement coverage** (check every function row in `go tool cover -func`, never just `total:`). Keep Win32/WinRT/Cocoa CGO syscall shells thin around pure, hermetic Go logic.
    - **Zero Package Coverage Regression**: Never let any `>= 90%` package drop below **`90.0%`**, and never regress package-level coverage on touched packages below their pre-change baseline.
 
 
