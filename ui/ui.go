@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 	"fyne.io/fyne/v2/app"
 	"fyne.io/fyne/v2/canvas"
 	"fyne.io/fyne/v2/container"
+	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
@@ -35,6 +38,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/sysinfo"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 	"github.com/dixieflatline76/Spice/v3/util"
 	utilLog "github.com/dixieflatline76/Spice/v3/util/log"
@@ -1044,15 +1048,7 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 								}
 							}
 
-							activeID := "App"
-							selected := sa.prefsTabs.Selected()
-							for id, item := range sa.tabItems {
-								if item == selected {
-									activeID = id
-									break
-								}
-							}
-							sa.RebuildPreferencesContent(activeID)
+							sa.RebuildPreferencesContent(sa.activePreferencesTabID())
 							sa.RebuildTrayMenu()
 						},
 					},
@@ -1069,6 +1065,12 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 				},
 			},
 		},
+	}
+
+	if wp := wallpaper.GetInstance(); wp != nil {
+		if mcpSection := sa.buildMCPPreferencesSection(sm, wp, wp.IsMCPAllowed(), api.DetectPrimaryLANIPv4()); mcpSection != nil {
+			generalSchema.Sections = append(generalSchema.Sections, *mcpSection)
+		}
 	}
 
 	generalContainer := sm.RenderSchema(generalSchema)
@@ -1504,6 +1506,219 @@ func (sa *SpiceApp) CreateAboutSplash() {
 			time.Sleep(delays[i])
 		}
 	}()
+}
+
+// mcpAccessModeLabel maps an api.MCPAccessMode to its localized user-facing dropdown label
+// using static i18n.T literals so gen_i18n validates every locale.
+func mcpAccessModeLabel(mode api.MCPAccessMode) string {
+	switch api.NormalizeMCPAccessMode(string(mode)) {
+	case api.MCPAccessLocalhost:
+		return i18n.T("This Machine Only (127.0.0.1)")
+	case api.MCPAccessLAN:
+		return i18n.T("Local Network (0.0.0.0)")
+	default:
+		return i18n.T("Disabled")
+	}
+}
+
+func (sa *SpiceApp) activePreferencesTabID() string {
+	activeID := "App"
+	if sa == nil || sa.prefsTabs == nil {
+		return activeID
+	}
+	selected := sa.prefsTabs.Selected()
+	for id, item := range sa.tabItems {
+		if item == selected {
+			return id
+		}
+	}
+	return activeID
+}
+
+func (sa *SpiceApp) reportMCPBindError(err error) {
+	if sa == nil || err == nil {
+		return
+	}
+	msg := i18n.T("Error: ") + err.Error()
+	if sa.App != nil {
+		sa.NotifyUser(i18n.T("AI & MCP Server"), msg)
+	}
+	fyne.Do(func() {
+		if sa.prefsWindow != nil {
+			dialog.ShowError(err, sa.prefsWindow)
+		}
+	})
+}
+
+func (sa *SpiceApp) buildMCPPreferencesSection(sm setting.SettingsManager, wp *wallpaper.Plugin, mcpAllowed bool, detectedLANIP string) *schema.SectionSchema {
+	if wp == nil || !mcpAllowed {
+		return nil
+	}
+
+	mcpModes := []api.MCPAccessMode{
+		api.MCPAccessDisabled,
+		api.MCPAccessLocalhost,
+		api.MCPAccessLAN,
+	}
+	mcpModeOptions := make([]string, len(mcpModes))
+	savedMode := wp.GetMCPAccessMode()
+	initialModeIdx := 0
+	for i, m := range mcpModes {
+		mcpModeOptions[i] = mcpAccessModeLabel(m)
+		if m == savedMode {
+			initialModeIdx = i
+		}
+	}
+
+	savedPort := wp.GetMCPPort()
+	localURL, lanURL, hasLANIP := api.FormatMCPEndpointURLs(savedPort, detectedLANIP)
+
+	selectedMCPMode := func() api.MCPAccessMode {
+		if val := sm.GetValue("mcpAccessMode"); val != nil {
+			if idx, ok := val.(int); ok && idx >= 0 && idx < len(mcpModes) {
+				return mcpModes[idx]
+			}
+		}
+		return wp.GetMCPAccessMode()
+	}
+
+	liveMCPPort := func() int {
+		if val := sm.GetValue("mcpPort"); val != nil {
+			if raw, ok := val.(string); ok {
+				if p, kind := api.ParseAndValidateMCPPort(raw); kind == api.MCPPortOK {
+					return p
+				}
+			}
+		}
+		return wp.GetMCPPort()
+	}
+
+	copyToClipboard := func(text string) {
+		if sa != nil && sa.App != nil {
+			if cb := sa.Clipboard(); cb != nil {
+				cb.SetContent(text)
+			}
+		}
+	}
+
+	var mcpDirtyApplied bool
+	var mcpPortDirtyApplied bool
+	sm.RegisterOnSettingsSaved(func() {
+		if !mcpDirtyApplied {
+			return
+		}
+		portChanged := mcpPortDirtyApplied
+		mcpDirtyApplied = false
+		mcpPortDirtyApplied = false
+		if srv := api.GetServer(); srv != nil {
+			srv.ApplyMCPConfigAsync(wp.GetMCPAccessMode(), wp.GetMCPPort(), sa.reportMCPBindError)
+		}
+		if portChanged && sa.prefsWindow != nil && sa.prefsTabs != nil {
+			sa.RebuildPreferencesContent(sa.activePreferencesTabID())
+		}
+	})
+
+	lanHelpText := i18n.Tf("LAN endpoint: {{.LANURL}} (or {{.LocalURL}} on this machine; Transport: Streamable HTTP).\nPaste the LAN URL into OpenWebUI, AnythingLLM, or llama.cpp on your local server. Approve any OS firewall prompt after clicking Apply Changes; enable only on trusted private networks.", map[string]any{
+		"LANURL":   lanURL,
+		"LocalURL": localURL,
+	})
+	if !hasLANIP {
+		lanHelpText = i18n.Tf("LAN endpoint: {{.LANURL}} (no active private IPv4 detected right now; {{.LocalURL}} works on this machine).\nConnect to Wi-Fi or Ethernet and reopen Preferences to copy your LAN IP. Enable only on trusted private networks.", map[string]any{
+			"LANURL":   lanURL,
+			"LocalURL": localURL,
+		})
+	}
+
+	return &schema.SectionSchema{
+		Title:       i18n.T("AI & MCP Server"),
+		Description: i18n.T("Connect MCP-compatible AI assistants (OpenWebUI, AnythingLLM, llama.cpp, Claude Desktop, Cursor) to inspect displays, preview wallpapers, control rotation, and add collections in plain language."),
+		Items: []schema.ItemSchema{
+			schema.SelectItem{
+				Name:         "mcpAccessMode",
+				Options:      mcpModeOptions,
+				InitialValue: initialModeIdx,
+				Label:        i18n.T("MCP server access:"),
+				Help:         i18n.T("Choose whether AI assistants can connect from this computer only, from other devices on your private local network, or keep the MCP endpoint turned off."),
+				ApplyFunc: func(val interface{}) {
+					idx, ok := val.(int)
+					if !ok || idx < 0 || idx >= len(mcpModes) {
+						return
+					}
+					wp.SetMCPAccessMode(mcpModes[idx])
+					mcpDirtyApplied = true
+				},
+			},
+			schema.TextItem{
+				Name:         "mcpPort",
+				Label:        i18n.T("MCP port:"),
+				PlaceHolder:  strconv.Itoa(api.DefaultMCPPort),
+				InitialValue: strconv.Itoa(savedPort),
+				IsNumeric:    true,
+				Help:         i18n.T("TCP port for the MCP server (1024-65535). Leave as 49453 or clear to use the default port."),
+				Validator: func(s string) error {
+					_, kind := api.ParseAndValidateMCPPort(s)
+					switch kind {
+					case api.MCPPortErrReservedBridge:
+						return errors.New(i18n.T("Port 49452 is reserved for Spice's local browser extension"))
+					case api.MCPPortErrRange:
+						return errors.New(i18n.T("Port must be between 1024 and 65535"))
+					default:
+						return nil
+					}
+				},
+				ApplyFunc: func(val string) {
+					p, kind := api.ParseAndValidateMCPPort(val)
+					if kind != api.MCPPortOK {
+						return
+					}
+					wp.SetMCPPort(p)
+					mcpDirtyApplied = true
+					mcpPortDirtyApplied = true
+				},
+				VisibleIf: func() bool {
+					return selectedMCPMode() != api.MCPAccessDisabled
+				},
+			},
+			schema.ButtonItem{
+				Name:       "copyMCPLocalURL",
+				Label:      i18n.T("Local MCP endpoint:"),
+				ButtonText: i18n.T("Copy Local URL"),
+				Help: i18n.Tf("Endpoint: {{.URL}} (Transport: Streamable HTTP).\nPaste this URL into an MCP client running on this computer, then click Apply Changes.", map[string]any{
+					"URL": localURL,
+				}),
+				OnPressed: func() {
+					urlNow, _, _ := api.FormatMCPEndpointURLs(liveMCPPort(), detectedLANIP)
+					copyToClipboard(urlNow)
+				},
+				VisibleIf: func() bool {
+					return selectedMCPMode() == api.MCPAccessLocalhost
+				},
+			},
+			schema.ButtonItem{
+				Name:       "copyMCPLANURL",
+				Label:      i18n.T("Network MCP endpoint:"),
+				ButtonText: i18n.T("Copy Network URL"),
+				Help:       lanHelpText,
+				OnPressed: func() {
+					_, lanNow, okLAN := api.FormatMCPEndpointURLs(liveMCPPort(), detectedLANIP)
+					if okLAN {
+						copyToClipboard(lanNow)
+					}
+				},
+				EnabledIf: func() bool {
+					return hasLANIP
+				},
+				VisibleIf: func() bool {
+					return selectedMCPMode() == api.MCPAccessLAN
+				},
+			},
+			schema.HyperlinkItem{
+				ID:   "mcpSetupGuideLink",
+				Text: i18n.T("View MCP setup guide →"),
+				URL:  "https://github.com/dixieflatline76/Spice/blob/main/docs/user_guide.md#model-context-protocol-mcp-server",
+			},
+		},
+	}
 }
 
 // stage2TriggerLabel maps a Stage2TriggerID to its localized user-facing dropdown label

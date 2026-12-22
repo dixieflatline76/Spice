@@ -19,6 +19,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/asset"
 	"github.com/dixieflatline76/Spice/v3/config"
 	"github.com/dixieflatline76/Spice/v3/pkg/activity"
+	"github.com/dixieflatline76/Spice/v3/pkg/api"
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/zalando/go-keyring"
@@ -89,6 +90,8 @@ type Config struct {
 	PowerHUDTimeoutSeconds    float64              `json:"power_hud_timeout_seconds,omitempty"`
 	Stage2TriggerPreset       string               `json:"stage2_trigger_preset,omitempty"`
 	Tier1DisabledActions      []string             `json:"tier1_disabled_actions,omitempty"`
+	MCPAccessMode             string               `json:"mcp_access_mode,omitempty"`
+	MCPPort                   int                  `json:"mcp_port,omitempty"`
 	WallhavenSyncEnabled      bool                 `json:"-"`
 	MonitorPauseStates        map[string]bool      `json:"monitor_pause_states"`
 	KnownMonitors             map[string]string    `json:"known_monitors,omitempty"`
@@ -232,6 +235,8 @@ func newConfig(p Preferences, policy EditionPolicy) *Config {
 		PowerHUDEnabledSet:     true,
 		PowerHUDTimeoutSeconds: DefaultPowerHUDTimeoutSeconds,
 		Tier1DisabledActions:   make([]string, 0),
+		MCPAccessMode:          string(api.MCPAccessDisabled),
+		MCPPort:                api.DefaultMCPPort,
 		userid:                 u.Uid,
 		secretCache:            make(map[string]string),
 		Tuning:                 LoadTuningConfig(config.GetWorkingDir()),
@@ -331,6 +336,8 @@ func (c *Config) loadFromPrefs() error {
 	}
 	c.PowerHUDTimeoutSeconds = normalizePowerHUDTimeoutSeconds(c.PowerHUDTimeoutSeconds)
 	c.Tier1DisabledActions = normalizeActionIDs(c.Tier1DisabledActions)
+	c.MCPAccessMode = string(api.NormalizeMCPAccessMode(c.MCPAccessMode))
+	c.MCPPort = api.NormalizeMCPPort(c.MCPPort)
 
 	// Execute Migration Chain
 	migrations := NewMigrationChain()
@@ -1368,6 +1375,51 @@ func normalizeActionIDs(in []string) []string {
 	return out
 }
 
+// GetMCPAccessMode returns the persisted MCP server access mode, clamped to Disabled in Spice Lite.
+func (c *Config) GetMCPAccessMode() api.MCPAccessMode {
+	if c == nil {
+		return api.MCPAccessDisabled
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.editionPolicy.IsMCPAllowed() {
+		return api.MCPAccessDisabled
+	}
+	return api.NormalizeMCPAccessMode(c.MCPAccessMode)
+}
+
+// SetMCPAccessMode normalizes and persists the MCP server access mode.
+func (c *Config) SetMCPAccessMode(mode api.MCPAccessMode) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.MCPAccessMode = string(api.NormalizeMCPAccessMode(string(mode)))
+	c.save()
+}
+
+// GetMCPPort returns the persisted MCP server TCP port (normalized to DefaultMCPPort if unset/invalid).
+func (c *Config) GetMCPPort() int {
+	if c == nil {
+		return api.DefaultMCPPort
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return api.NormalizeMCPPort(c.MCPPort)
+}
+
+// SetMCPPort normalizes and persists the MCP server TCP port.
+func (c *Config) SetMCPPort(port int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.MCPPort = api.NormalizeMCPPort(port)
+	c.save()
+}
+
 // GetAssetManager returns the asset manager
 func (c *Config) GetAssetManager() *asset.Manager {
 	return c.assetMgr
@@ -1478,6 +1530,8 @@ func (c *Config) save() {
 		PowerHUDEnabledSet:     c.PowerHUDEnabledSet,
 		PowerHUDTimeoutSeconds: c.PowerHUDTimeoutSeconds,
 		Stage2TriggerPreset:    c.Stage2TriggerPreset,
+		MCPAccessMode:          c.MCPAccessMode,
+		MCPPort:                c.MCPPort,
 	}
 
 	if len(c.Tier1DisabledActions) > 0 {

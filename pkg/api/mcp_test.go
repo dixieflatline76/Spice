@@ -172,30 +172,50 @@ func extractMCPText(t *testing.T, res *mcp.CallToolResult) string {
 }
 
 func TestMCPServer_NotMountedInSpiceLiteOrNilController(t *testing.T) {
-	// 1. Nil controller -> /mcp is not mounted
+	// 1. Nil controller -> MCPHandler returns 404 Not Found
 	sNil := NewServer()
 	sNil.EnableMCP(nil)
 	recNil := httptest.NewRecorder()
 	reqNil := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	sNil.Handler().ServeHTTP(recNil, reqNil)
+	reqNil.RemoteAddr = "127.0.0.1:12345"
+	reqNil.Host = "127.0.0.1:49453"
+	sNil.MCPHandler().ServeHTTP(recNil, reqNil)
 	assert.Equal(t, http.StatusNotFound, recNil.Code)
 
-	// 2. Spice Lite controller (IsMCPAllowed == false) -> /mcp returns 404 Not Found
+	// 2. Spice Lite controller (IsMCPAllowed == false) -> MCPHandler returns 404 Not Found
 	sLite := NewServer()
 	sLite.EnableMCP(&fakeMCPWallpaperController{allowed: false})
-	ts := httptest.NewServer(sLite.Handler())
-	defer ts.Close()
+	sLite.SetMCPPolicy(MCPAccessLocalhost, DefaultMCPPort)
+	tsLite := httptest.NewServer(sLite.MCPHandler())
+	defer tsLite.Close()
 
-	resp, err := http.Post(ts.URL+"/mcp", "application/json", nil)
+	resp, err := http.Post(tsLite.URL+"/mcp", "application/json", nil)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 
-	// /health still works normally in Spice Lite
-	healthResp, err := http.Get(ts.URL + "/health")
+	// 3. Full edition controller defaults to MCPAccessDisabled -> 404 on MCPHandler and :49452 bridge
+	sFull := NewServer()
+	sFull.EnableMCP(&fakeMCPWallpaperController{allowed: true})
+	tsFullMCP := httptest.NewServer(sFull.MCPHandler())
+	defer tsFullMCP.Close()
+	respDef, err := http.Post(tsFullMCP.URL+"/mcp", "application/json", nil)
+	require.NoError(t, err)
+	defer respDef.Body.Close()
+	assert.Equal(t, http.StatusNotFound, respDef.StatusCode)
+
+	// /health still works normally on internal bridge s.Handler() in Spice Lite, while /mcp is 404
+	tsBridge := httptest.NewServer(sLite.Handler())
+	defer tsBridge.Close()
+	healthResp, err := http.Get(tsBridge.URL + "/health")
 	require.NoError(t, err)
 	defer healthResp.Body.Close()
 	assert.Equal(t, http.StatusOK, healthResp.StatusCode)
+
+	bridgeMCPResp, err := http.Post(tsBridge.URL+"/mcp", "application/json", nil)
+	require.NoError(t, err)
+	defer bridgeMCPResp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, bridgeMCPResp.StatusCode)
 }
 
 func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
@@ -294,7 +314,8 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 
 	s := NewServer()
 	s.EnableMCP(ctrl)
-	ts := httptest.NewServer(s.Handler())
+	s.SetMCPPolicy(MCPAccessLocalhost, DefaultMCPPort)
+	ts := httptest.NewServer(s.MCPHandler())
 	defer ts.Close()
 
 	ctx := context.Background()
@@ -306,7 +327,7 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	require.NoError(t, err)
 	defer session.Close()
 
-	// 1. Verify all 14 tools are advertised with schemas
+	// 1. Verify all 10 streamlined tools are advertised with schemas
 	toolsRes, err := session.ListTools(ctx, nil)
 	require.NoError(t, err)
 	gotNames := make([]string, 0, len(toolsRes.Tools))
@@ -318,17 +339,13 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	expectedNames := []string{
 		"add_wallpaper_query",
 		"block_wallpaper",
+		"control_rotation",
 		"favorite_wallpaper",
 		"get_wallpaper_image",
 		"get_wallpapers",
 		"list_wallpaper_queries",
 		"manage_wallpaper_query",
-		"next_wallpaper",
-		"pause_rotation",
-		"previous_wallpaper",
-		"resume_rotation",
 		"set_focus_mode",
-		"shuffle_wallpapers",
 		"tune_wallpaper",
 	}
 	assert.Equal(t, expectedNames, gotNames)
@@ -368,64 +385,100 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.True(t, getMissingRes.IsError)
 	assert.Contains(t, extractMCPText(t, getMissingRes), "display 9 not found")
 
-	// 3. next_wallpaper (all displays: omitted/0, and Display 2 -> monitorID 1)
-	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "next_wallpaper"})
+	// 3. control_rotation: next, previous (incl. alias prev), shuffle, pause, resume (incl. alias unpause)
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": " NEXT "},
+	})
 	require.NoError(t, err)
 	assert.False(t, res.IsError)
 	res, err = session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "next_wallpaper",
-		Arguments: map[string]any{"display": 2},
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": "next", "display": 2},
 	})
 	require.NoError(t, err)
 	assert.False(t, res.IsError)
 	assert.Equal(t, []int{-1, 1}, ctrl.nextCalls)
 
-	// Negative display number validation across all display-accepting tools
-	for _, toolName := range []string{
-		"get_wallpapers", "get_wallpaper_image",
-		"next_wallpaper", "previous_wallpaper", "shuffle_wallpapers",
-		"pause_rotation", "resume_rotation",
-		"favorite_wallpaper", "block_wallpaper", "tune_wallpaper",
-	} {
-		badDispRes, badErr := session.CallTool(ctx, &mcp.CallToolParams{
-			Name:      toolName,
-			Arguments: map[string]any{"display": -1},
-		})
-		require.NoError(t, badErr)
-		assert.True(t, badDispRes.IsError, "tool %s must reject negative display number", toolName)
-	}
-
-	// 4. previous_wallpaper
 	res, err = session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "previous_wallpaper",
-		Arguments: map[string]any{"display": 1},
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": "previous", "display": 1},
 	})
 	require.NoError(t, err)
 	assert.False(t, res.IsError)
-	assert.Equal(t, []int{0}, ctrl.prevCalls)
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": "prev"},
+	})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	assert.Equal(t, []int{0, -1}, ctrl.prevCalls)
 
-	// 5. shuffle_wallpapers
-	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "shuffle_wallpapers"})
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": "shuffle"},
+	})
 	require.NoError(t, err)
 	assert.False(t, res.IsError)
 	assert.Equal(t, []int{-1}, ctrl.shuffleCalls)
 
-	// 6. pause_rotation & resume_rotation
 	res, err = session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "pause_rotation",
-		Arguments: map[string]any{"display": 2},
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": "pause", "display": 2},
 	})
 	require.NoError(t, err)
 	assert.False(t, res.IsError)
 
-	res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "resume_rotation"})
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": "resume"},
+	})
 	require.NoError(t, err)
 	assert.False(t, res.IsError)
-	require.Len(t, ctrl.pauseCalls, 2)
+
+	res, err = session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "control_rotation",
+		Arguments: map[string]any{"action": "unpause", "display": 1},
+	})
+	require.NoError(t, err)
+	assert.False(t, res.IsError)
+	require.Len(t, ctrl.pauseCalls, 3)
 	assert.Equal(t, 1, ctrl.pauseCalls[0].id)
 	assert.True(t, ctrl.pauseCalls[0].paused)
 	assert.Equal(t, -1, ctrl.pauseCalls[1].id)
 	assert.False(t, ctrl.pauseCalls[1].paused)
+	assert.Equal(t, 0, ctrl.pauseCalls[2].id)
+	assert.False(t, ctrl.pauseCalls[2].paused)
+
+	// Invalid / empty control_rotation action
+	for _, badAct := range []string{"", "   ", "teleport"} {
+		badActRes, badErr := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "control_rotation",
+			Arguments: map[string]any{"action": badAct},
+		})
+		require.NoError(t, badErr)
+		assert.True(t, badActRes.IsError, "action=%q must fail", badAct)
+	}
+
+	// Negative display number validation across all display-accepting tools
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"get_wallpapers", map[string]any{"display": -1}},
+		{"get_wallpaper_image", map[string]any{"display": -1}},
+		{"control_rotation", map[string]any{"action": "next", "display": -1}},
+		{"favorite_wallpaper", map[string]any{"display": -1}},
+		{"block_wallpaper", map[string]any{"display": -1}},
+		{"tune_wallpaper", map[string]any{"display": -1}},
+	} {
+		badDispRes, badErr := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      tc.name,
+			Arguments: tc.args,
+		})
+		require.NoError(t, badErr)
+		assert.True(t, badDispRes.IsError, "tool %s must reject negative display number", tc.name)
+	}
 
 	// 7. set_focus_mode (enter and exit)
 	res, err = session.CallTool(ctx, &mcp.CallToolParams{
@@ -602,6 +655,8 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	// Error propagation from controller & dynamic edition guard across all tools
 	toolValidArgs := func(toolName string) map[string]any {
 		switch toolName {
+		case "control_rotation":
+			return map[string]any{"action": "next"}
 		case "set_focus_mode":
 			return map[string]any{"enabled": false}
 		case "add_wallpaper_query":
@@ -616,13 +671,20 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	ctrl.forceErr = errors.New("Focus Mode is active")
 	for _, toolName := range []string{
 		"get_wallpaper_image", "list_wallpaper_queries", "add_wallpaper_query", "manage_wallpaper_query",
-		"next_wallpaper", "previous_wallpaper", "shuffle_wallpapers",
-		"pause_rotation", "resume_rotation", "set_focus_mode",
+		"control_rotation", "set_focus_mode",
 		"favorite_wallpaper", "block_wallpaper", "tune_wallpaper",
 	} {
 		errRes, callErr := session.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: toolValidArgs(toolName)})
 		require.NoError(t, callErr)
 		assert.True(t, errRes.IsError, "tool %s must surface controller error as IsError=true", toolName)
+	}
+	for _, act := range []string{"previous", "shuffle", "pause", "resume"} {
+		errRes, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "control_rotation",
+			Arguments: map[string]any{"action": act},
+		})
+		require.NoError(t, callErr)
+		assert.True(t, errRes.IsError, "control_rotation action=%s must surface controller error", act)
 	}
 
 	ctrl.forceErr = nil
@@ -649,7 +711,8 @@ func TestMCPServer_StatelessIgnoresStaleSessionHeader(t *testing.T) {
 
 	s := NewServer()
 	s.EnableMCP(ctrl)
-	ts := httptest.NewServer(s.Handler())
+	s.SetMCPPolicy(MCPAccessLocalhost, DefaultMCPPort)
+	ts := httptest.NewServer(s.MCPHandler())
 	defer ts.Close()
 
 	payload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_wallpapers","arguments":{"display":2}}}`

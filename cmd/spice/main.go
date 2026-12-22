@@ -81,11 +81,13 @@ func main() {
 	breadcrumb("wallpaper plugin loaded")
 
 	// --- BROWSER & MCP INTEGRATION START ---
-	// Start the Local API Server
+	// Start the Local API Server (loopback :49452) and isolated MCP listener (when enabled in Preferences)
 	apiServer := api.NewServer()
+	defer func() { _ = apiServer.Stop() }()
 	wp := wallpaper.GetInstance()
 	if wp.IsMCPAllowed() {
 		apiServer.EnableMCP(wp)
+		apiServer.SetMCPPolicy(wp.GetMCPAccessMode(), wp.GetMCPPort())
 	}
 
 	// Register Add Handler

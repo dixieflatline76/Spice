@@ -1134,3 +1134,63 @@ func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 	nilWP.setActiveSettingsManager(nil)
 	nilWP.refreshActivePrefsUI()
 }
+
+func TestConfigAndPlugin_MCPAccessModeAndPortPersistence(t *testing.T) {
+	// Nil safety
+	var nilCfg *Config
+	assert.Equal(t, api.MCPAccessDisabled, nilCfg.GetMCPAccessMode())
+	assert.Equal(t, api.DefaultMCPPort, nilCfg.GetMCPPort())
+	nilCfg.SetMCPAccessMode(api.MCPAccessLAN)
+	nilCfg.SetMCPPort(49500)
+
+	var nilWP *Plugin
+	assert.Equal(t, api.MCPAccessDisabled, nilWP.GetMCPAccessMode())
+	assert.Equal(t, api.DefaultMCPPort, nilWP.GetMCPPort())
+	nilWP.SetMCPAccessMode(api.MCPAccessLAN)
+	nilWP.SetMCPPort(49500)
+
+	// Fresh Full Edition config defaults to Disabled + 49453
+	prefs := NewMockPreferences()
+	cfg := newConfig(prefs, EditionPolicy{Lite: false})
+	assert.Equal(t, api.MCPAccessDisabled, cfg.GetMCPAccessMode())
+	assert.Equal(t, api.DefaultMCPPort, cfg.GetMCPPort())
+
+	// Persist LAN mode + custom port 49550 and reload from same MockPreferences
+	cfg.SetMCPAccessMode(api.MCPAccessLAN)
+	cfg.SetMCPPort(49550)
+	assert.Equal(t, api.MCPAccessLAN, cfg.GetMCPAccessMode())
+	assert.Equal(t, 49550, cfg.GetMCPPort())
+
+	reloaded := newConfig(prefs, EditionPolicy{Lite: false})
+	assert.Equal(t, api.MCPAccessLAN, reloaded.GetMCPAccessMode())
+	assert.Equal(t, 49550, reloaded.GetMCPPort())
+
+	// Invalid ports and mode strings normalize cleanly on Set and reload
+	reloaded.SetMCPPort(api.InternalBridgePort) // 49452 reserved
+	assert.Equal(t, api.DefaultMCPPort, reloaded.GetMCPPort())
+	reloaded.SetMCPPort(80)
+	assert.Equal(t, api.DefaultMCPPort, reloaded.GetMCPPort())
+	reloaded.SetMCPPort(70000)
+	assert.Equal(t, api.DefaultMCPPort, reloaded.GetMCPPort())
+	reloaded.SetMCPAccessMode(api.MCPAccessMode("bogus"))
+	assert.Equal(t, api.MCPAccessDisabled, reloaded.GetMCPAccessMode())
+
+	// Plugin wrappers (Full edition)
+	wp := &Plugin{cfg: reloaded}
+	wp.SetMCPAccessMode(api.MCPAccessLocalhost)
+	wp.SetMCPPort(49600)
+	assert.Equal(t, api.MCPAccessLocalhost, wp.GetMCPAccessMode())
+	assert.Equal(t, 49600, wp.GetMCPPort())
+
+	// Spice Lite always clamps GetMCPAccessMode to Disabled and ignores SetMCPAccessMode/SetMCPPort
+	litePrefs := NewMockPreferences()
+	liteCfg := newConfig(litePrefs, EditionPolicy{Lite: true})
+	liteCfg.SetMCPAccessMode(api.MCPAccessLAN)
+	assert.Equal(t, api.MCPAccessDisabled, liteCfg.GetMCPAccessMode())
+
+	liteWP := &Plugin{cfg: liteCfg}
+	liteWP.SetMCPAccessMode(api.MCPAccessLAN)
+	liteWP.SetMCPPort(49700)
+	assert.Equal(t, api.MCPAccessDisabled, liteWP.GetMCPAccessMode())
+	assert.Equal(t, api.DefaultMCPPort, liteWP.GetMCPPort())
+}

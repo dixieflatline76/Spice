@@ -26,9 +26,41 @@ const (
 	mcpVisionNotice       = "JPEG pixels are attached in the accompanying MCP ImageContent block. If no visual attachment is visible in your multimodal vision context (e.g. text-only model or mmproj not loaded), tell the user vision input is unavailable rather than guessing what the image looks like."
 )
 
-// IsMCPAllowed reports whether the built-in loopback MCP server is enabled in this edition.
+// IsMCPAllowed reports whether the built-in MCP server is enabled in this edition.
 func (wp *Plugin) IsMCPAllowed() bool {
 	return wp.editionPolicy().IsMCPAllowed()
+}
+
+// GetMCPAccessMode returns the configured MCP access mode, clamped to Disabled in Spice Lite.
+func (wp *Plugin) GetMCPAccessMode() api.MCPAccessMode {
+	if wp == nil || !wp.IsMCPAllowed() || wp.cfg == nil {
+		return api.MCPAccessDisabled
+	}
+	return wp.cfg.GetMCPAccessMode()
+}
+
+// SetMCPAccessMode persists the configured MCP access mode when permitted by the active edition.
+func (wp *Plugin) SetMCPAccessMode(mode api.MCPAccessMode) {
+	if wp == nil || !wp.IsMCPAllowed() || wp.cfg == nil {
+		return
+	}
+	wp.cfg.SetMCPAccessMode(mode)
+}
+
+// GetMCPPort returns the configured dedicated MCP TCP port (default 49453).
+func (wp *Plugin) GetMCPPort() int {
+	if wp == nil || wp.cfg == nil {
+		return api.DefaultMCPPort
+	}
+	return wp.cfg.GetMCPPort()
+}
+
+// SetMCPPort persists the configured dedicated MCP TCP port when permitted by the active edition.
+func (wp *Plugin) SetMCPPort(port int) {
+	if wp == nil || !wp.IsMCPAllowed() || wp.cfg == nil {
+		return
+	}
+	wp.cfg.SetMCPPort(port)
 }
 
 func smartFitModeLabel(mode SmartFitMode) string {

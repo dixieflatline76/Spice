@@ -84,16 +84,16 @@ type MCPQueryListSnapshot struct {
 // MCPAddQueryRequest specifies a natural-language or URL query to add to Wallhaven, Pexels, or Wikimedia Commons.
 type MCPAddQueryRequest struct {
 	Provider      string `json:"provider" jsonschema:"Target source: wallhaven, pexels, or wikimedia."`
-	Query         string `json:"query" jsonschema:"Plain search keywords/topic (e.g. 'cyberpunk rainy night', 'Impressionist paintings') OR a full browser URL from wallhaven.cc, pexels.com, or commons.wikimedia.org."`
-	Description   string `json:"description,omitempty" jsonschema:"Optional friendly label shown in Spice Preferences (auto-generated when omitted)."`
-	Displays      []int  `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers to pin this source to specific monitors (e.g. [1] or [2]). Omit or pass [] for All Displays."`
-	Active        *bool  `json:"active,omitempty" jsonschema:"Optional: whether to activate and start fetching immediately (defaults to true)."`
-	Sorting       string `json:"sorting,omitempty" jsonschema:"Optional Wallhaven sort mode: toplist (default), favorites, random, date_added, views, or relevance."`
-	TopRange      string `json:"top_range,omitempty" jsonschema:"Optional Wallhaven toplist time window when sorting=toplist: 1d, 3d, 1w, 1M, 3M, 6M (default), or 1y."`
-	IncludeAnime  bool   `json:"include_anime,omitempty" jsonschema:"Optional Wallhaven category flag: false (default, General only) or true (General + Anime)."`
-	AllowAIArt    bool   `json:"allow_ai_art,omitempty" jsonschema:"Optional Wallhaven AI filter: false (default, hides AI-generated art) or true (allows AI art)."`
-	Orientation   string `json:"orientation,omitempty" jsonschema:"Optional Pexels orientation filter: landscape, portrait, or square."`
-	WikimediaMode string `json:"wikimedia_mode,omitempty" jsonschema:"Optional Wikimedia keyword mode when query is not a URL: search (default), category, or page."`
+	Query         string `json:"query" jsonschema:"Plain keywords (e.g. 'cyberpunk rainy night') or a wallhaven.cc, pexels.com, or commons.wikimedia.org URL."`
+	Description   string `json:"description,omitempty" jsonschema:"Optional label shown in Spice Preferences."`
+	Displays      []int  `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers to pin (e.g. [1]); omit or [] for All Displays."`
+	Active        *bool  `json:"active,omitempty" jsonschema:"Activate and start fetching immediately (default true)."`
+	Sorting       string `json:"sorting,omitempty" jsonschema:"Wallhaven sort: toplist (default), favorites, random, date_added, views, or relevance."`
+	TopRange      string `json:"top_range,omitempty" jsonschema:"Wallhaven toplist window: 1d, 3d, 1w, 1M, 3M, 6M (default), or 1y."`
+	IncludeAnime  bool   `json:"include_anime,omitempty" jsonschema:"Wallhaven categories: false (General only) or true (General + Anime)."`
+	AllowAIArt    bool   `json:"allow_ai_art,omitempty" jsonschema:"Wallhaven AI filter: false (hide AI art, default) or true (allow AI art)."`
+	Orientation   string `json:"orientation,omitempty" jsonschema:"Pexels orientation: landscape, portrait, or square."`
+	WikimediaMode string `json:"wikimedia_mode,omitempty" jsonschema:"Wikimedia keyword mode: search (default), category, or page."`
 }
 
 // MCPManageQueryRequest enables, disables, retargets displays, or removes an existing query by ID.
@@ -123,6 +123,11 @@ type MCPWallpaperController interface {
 
 type mcpDisplayInput struct {
 	Display int `json:"display,omitempty" jsonschema:"1-based display number from get_wallpapers (1 for Display 1, 2 for Display 2). Omit or pass 0 to target all displays."`
+}
+
+type mcpControlRotationInput struct {
+	Action  string `json:"action" jsonschema:"Playback action: next, previous, shuffle, pause, or resume."`
+	Display int    `json:"display,omitempty" jsonschema:"Optional 1-based display number (omit or 0 for all displays)."`
 }
 
 type mcpImageInput struct {
@@ -354,9 +359,9 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 	})
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
-		Name:        "next_wallpaper",
-		Description: "Advance to the next wallpaper on a specific display (1-based) or across all displays (0 or omitted).",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpDisplayInput) (*mcp.CallToolResult, any, error) {
+		Name:        "control_rotation",
+		Description: "Advance (next), go back (previous), reshuffle (shuffle), pause, or resume wallpaper rotation on a specific 1-based display or across all displays (0 or omitted).",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpControlRotationInput) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
 		}
@@ -364,78 +369,36 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 		if err != nil {
 			return mcpErrorResult(err.Error()), nil, nil
 		}
-		if err := ctrl.NextWallpaper(mid); err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
+		scope := formatDisplayScope(in.Display)
+		switch strings.ToLower(strings.TrimSpace(in.Action)) {
+		case "next":
+			if err := ctrl.NextWallpaper(mid); err != nil {
+				return mcpErrorResult(err.Error()), nil, nil
+			}
+			return mcpTextResult(fmt.Sprintf("Advanced to next wallpaper on %s.", scope)), nil, nil
+		case "previous", "prev":
+			if err := ctrl.PreviousWallpaper(mid); err != nil {
+				return mcpErrorResult(err.Error()), nil, nil
+			}
+			return mcpTextResult(fmt.Sprintf("Returned to previous wallpaper on %s.", scope)), nil, nil
+		case "shuffle":
+			if err := ctrl.ShuffleWallpapers(mid); err != nil {
+				return mcpErrorResult(err.Error()), nil, nil
+			}
+			return mcpTextResult(fmt.Sprintf("Shuffled wallpaper deck on %s.", scope)), nil, nil
+		case "pause":
+			if err := ctrl.SetRotationPaused(mid, true); err != nil {
+				return mcpErrorResult(err.Error()), nil, nil
+			}
+			return mcpTextResult(fmt.Sprintf("Paused automatic rotation on %s.", scope)), nil, nil
+		case "resume", "unpause", "play":
+			if err := ctrl.SetRotationPaused(mid, false); err != nil {
+				return mcpErrorResult(err.Error()), nil, nil
+			}
+			return mcpTextResult(fmt.Sprintf("Resumed automatic rotation on %s.", scope)), nil, nil
+		default:
+			return mcpErrorResult("action must be one of: next, previous, shuffle, pause, or resume"), nil, nil
 		}
-		return mcpTextResult(fmt.Sprintf("Advanced to next wallpaper on %s.", formatDisplayScope(in.Display))), nil, nil
-	})
-
-	mcp.AddTool(mcpServer, &mcp.Tool{
-		Name:        "previous_wallpaper",
-		Description: "Return to the previous wallpaper on a specific display (1-based) or across all displays (0 or omitted).",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpDisplayInput) (*mcp.CallToolResult, any, error) {
-		if !ctrl.IsMCPAllowed() {
-			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
-		}
-		mid, err := resolveOptionalAllDisplay(in.Display)
-		if err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		if err := ctrl.PreviousWallpaper(mid); err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		return mcpTextResult(fmt.Sprintf("Returned to previous wallpaper on %s.", formatDisplayScope(in.Display))), nil, nil
-	})
-
-	mcp.AddTool(mcpServer, &mcp.Tool{
-		Name:        "shuffle_wallpapers",
-		Description: "Reshuffle the wallpaper rotation deck on a specific display (1-based) or across all displays (0 or omitted).",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpDisplayInput) (*mcp.CallToolResult, any, error) {
-		if !ctrl.IsMCPAllowed() {
-			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
-		}
-		mid, err := resolveOptionalAllDisplay(in.Display)
-		if err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		if err := ctrl.ShuffleWallpapers(mid); err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		return mcpTextResult(fmt.Sprintf("Shuffled wallpaper deck on %s.", formatDisplayScope(in.Display))), nil, nil
-	})
-
-	mcp.AddTool(mcpServer, &mcp.Tool{
-		Name:        "pause_rotation",
-		Description: "Pause automatic wallpaper rotation on a specific display (1-based) or across all displays (0 or omitted).",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpDisplayInput) (*mcp.CallToolResult, any, error) {
-		if !ctrl.IsMCPAllowed() {
-			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
-		}
-		mid, err := resolveOptionalAllDisplay(in.Display)
-		if err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		if err := ctrl.SetRotationPaused(mid, true); err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		return mcpTextResult(fmt.Sprintf("Paused automatic rotation on %s.", formatDisplayScope(in.Display))), nil, nil
-	})
-
-	mcp.AddTool(mcpServer, &mcp.Tool{
-		Name:        "resume_rotation",
-		Description: "Resume automatic wallpaper rotation on a specific display (1-based) or across all displays (0 or omitted).",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpDisplayInput) (*mcp.CallToolResult, any, error) {
-		if !ctrl.IsMCPAllowed() {
-			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
-		}
-		mid, err := resolveOptionalAllDisplay(in.Display)
-		if err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		if err := ctrl.SetRotationPaused(mid, false); err != nil {
-			return mcpErrorResult(err.Error()), nil, nil
-		}
-		return mcpTextResult(fmt.Sprintf("Resumed automatic rotation on %s.", formatDisplayScope(in.Display))), nil, nil
 	})
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
@@ -516,5 +479,6 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 	}, &mcp.StreamableHTTPOptions{
 		Stateless: true,
 	})
-	s.mux.Handle("/mcp", handler)
+	s.mcpCtrl = ctrl
+	s.mcpRawHandler = handler
 }

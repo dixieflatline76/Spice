@@ -133,6 +133,8 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 | **Enable single-display Favorite and Block chords** | When only one display is connected, enable direct `↑` / `↓` global chords for Favorite and Block (disable if they conflict with your code editor; automatically omitted on 2+ displays). |
 | **Theme** | Choose between *System* (follows OS dark/light mode), *Dark*, or *Light*. Changes apply immediately. |
 | **Language** | Select between 12 supported languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, or Chinese Traditional). Choosing **System Default** follows your OS language. |
+| **MCP server access** *(Full Edition)* | Choose whether the built-in MCP server is **Disabled** *(default)*, reachable on **This Machine Only (127.0.0.1)**, or reachable across your **Local Network (0.0.0.0)** for home servers running OpenWebUI, AnythingLLM, or `llama.cpp`. |
+| **MCP port** *(Full Edition)* | Dedicated TCP port for the MCP server (`1024–65535`, default **`49453`**; port `49452` is reserved for Spice's local browser extension bridge). Shown when MCP access is enabled, along with one-click **Copy Local URL** / **Copy Network URL** buttons. |
 
 ---
 
@@ -394,41 +396,48 @@ The extension is pre-tuned for high-resolution discovery on:
 
 *(Spice Full Edition)*
 
-Spice includes a built-in **Model Context Protocol (MCP)** server over **stateless Streamable HTTP** on your local loopback interface (`http://127.0.0.1:49452/mcp`), letting MCP-compatible desktop clients (Claude Desktop, Claude Code, Cursor, Antigravity, LM Studio, VS Code) inspect displays, preview wallpapers visually with vision-capable models, control rotation/framing, and add custom collections in plain language.
+Spice includes an opt-in **Model Context Protocol (MCP)** server over **stateless Streamable HTTP** on its own dedicated port (default **`49453`**), letting MCP-compatible clients (OpenWebUI, AnythingLLM, `llama.cpp` WebUI, Claude Desktop, Claude Code, Cursor, Antigravity, LM Studio, VS Code) inspect displays, preview wallpapers visually with vision-capable models, control rotation/framing, and add custom collections in plain language.
+
+### Enabling & Configuring MCP Access
+
+MCP is **Disabled by default** so fresh installs expose no MCP endpoint and trigger no unsolicited OS firewall prompts. To turn it on, open **Preferences → App → AI & MCP Server**:
+
+1. **MCP server access:**
+   - **Disabled** *(default)* — No MCP TCP listener is opened.
+   - **This Machine Only (`127.0.0.1`)** — Listens on `http://127.0.0.1:49453/mcp` for local desktop clients (Claude Desktop, Cursor, Antigravity, LM Studio).
+   - **Local Network (`0.0.0.0`)** — Listens on `http://<your-lan-ip>:49453/mcp` so AI servers on another machine on your private network (e.g., an Ubuntu GPU box running OpenWebUI, AnythingLLM, or `llama.cpp`) can reach Spice. Only private LAN / Tailscale source IPs are accepted, Spice's internal `/local/` folders remain strictly locked to `127.0.0.1:49452`, and you should approve the OS firewall prompt only on trusted private networks.
+2. **MCP port:** Defaults to **`49453`** (leaving it blank uses `49453`), or enter any custom port from `1024`–`65535` (port `49452` is reserved for Spice's local browser extension bridge).
+3. Click **Copy Local URL** or **Copy Network URL**, then click **Apply Changes**.
 
 ### Client Configuration
 
-Point any Streamable-HTTP MCP client at `http://127.0.0.1:49452/mcp` while Spice is running. Because `/mcp` uses **stateless Streamable HTTP**, active chat sessions automatically reconnect across long idle breaks or Spice restarts without needing to start a new chat:
+Point any Streamable-HTTP MCP client at your copied URL (`http://127.0.0.1:49453/mcp` locally or `http://<your-lan-ip>:49453/mcp` over LAN) while Spice is running. Because `/mcp` uses **stateless Streamable HTTP**, active chat sessions automatically reconnect across long idle breaks or Spice restarts without needing to start a new chat:
 
 ```json
 {
   "mcpServers": {
     "spice": {
       "type": "http",
-      "url": "http://127.0.0.1:49452/mcp"
+      "url": "http://127.0.0.1:49453/mcp"
     }
   }
 }
 ```
 
-### Available MCP Tools
+### Available MCP Tools (10 Tools)
 
 | Tool | Description |
 | :--- | :--- |
 | `get_wallpapers` | Inspect all connected displays (or filter to a specific `display: 1..N`), active wallpapers, sources, title, artist, year, curatorial/photo description, subject tags, rotation pause state, and Focus Mode |
 | `get_wallpaper_image` | Fetch a compact (`<= 640px`) JPEG pixel preview of a display's on-screen fitted/framed wallpaper (or uncropped original master via `original: true`) when explicitly requesting visual analysis of an untitled photo or crop-anchor framing advice with a vision-enabled LLM |
-| `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, removable flags, and pinned displays |
-| `add_wallpaper_query` | Add a custom search, category, or collection query to **Wallhaven**, **Pexels**, or **Wikimedia Commons** from plain keywords + filters or a browser URL, with optional per-display pinning (`displays: [1, 2]`) |
-| `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query by `query_id` (built-in museum presets and managed collections are protected from deletion) |
-| `next_wallpaper` | Advance to the next wallpaper on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
-| `previous_wallpaper` | Return to the previous wallpaper on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
-| `shuffle_wallpapers` | Reshuffle the wallpaper deck on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
-| `pause_rotation` | Pause automatic wallpaper rotation on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
-| `resume_rotation` | Resume automatic wallpaper rotation on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
+| `control_rotation` | Control wallpaper playback with `action`: `next`, `previous`, `shuffle`, `pause`, or `resume` on a specific display (`display: 1..N`) or all displays (`0` / omitted) |
 | `set_focus_mode` | Enter (`enabled: true`) or exit (`enabled: false`) Focus Mode across all connected displays |
 | `favorite_wallpaper` | Add, remove, or toggle the current wallpaper on a display in Local Favorites |
 | `block_wallpaper` | Delete the current wallpaper on a display, add it to the permanent block list, and advance |
 | `tune_wallpaper` | Toggle the Virtual Museum Frame (`virtual_frame: true/false`) and/or adjust the crop anchor (`auto`, `center`, `top`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right`) |
+| `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, removable flags, and pinned displays |
+| `add_wallpaper_query` | Add a custom search, category, or collection query to **Wallhaven**, **Pexels**, or **Wikimedia Commons** from plain keywords + filters or a browser URL, with optional per-display pinning (`displays: [1, 2]`) |
+| `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query by `query_id` (built-in museum presets and managed collections are protected from deletion) |
 
 > **Example Prompts:** Try asking your MCP client *"Add dark cyberpunk rainy Tokyo wallpapers from Wallhaven to Display 1 without anime or AI art"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
 

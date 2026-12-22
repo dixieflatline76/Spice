@@ -68,7 +68,6 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 	w := a.NewWindow("prefs-real")
 	defer w.Close()
 
-	wp := wallpaper.GetInstance()
 	appCfg := config.NewAppConfig(a.Preferences())
 	appCfg.SetTheme("Dark")
 	langs := i18n.GetLanguageNames()
@@ -81,7 +80,7 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 		prefsWindow: w,
 		plugins:     []ui.Plugin{stubPrefsPlugin{}},
 	}
-	wp.Init(sa)
+	wp := ensureTestWallpaperPluginInit(sa)
 	t.Cleanup(func() {
 		hotkey.StopListeners()
 		i18n.SetLanguage("")
