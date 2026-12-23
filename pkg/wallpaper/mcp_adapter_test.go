@@ -746,6 +746,7 @@ type mcpStubQueryProvider struct {
 	title        string
 	supportsUser bool
 	parseFn      func(string) (string, error)
+	fetchFn      func(context.Context, string, int) ([]provider.Image, error)
 }
 
 func (p *mcpStubQueryProvider) ID() string                   { return p.id }
@@ -759,8 +760,11 @@ func (p *mcpStubQueryProvider) GetAttributionType() provider.AttributionType {
 func (p *mcpStubQueryProvider) HomeURL() string                     { return "https://example.com" }
 func (p *mcpStubQueryProvider) SupportsUserQueries() bool           { return p.supportsUser }
 func (p *mcpStubQueryProvider) ParseURL(raw string) (string, error) { return p.parseFn(raw) }
-func (p *mcpStubQueryProvider) FetchImages(context.Context, string, int) ([]provider.Image, error) {
-	return nil, nil
+func (p *mcpStubQueryProvider) FetchImages(ctx context.Context, apiURL string, page int) ([]provider.Image, error) {
+	if p.fetchFn != nil {
+		return p.fetchFn(ctx, apiURL, page)
+	}
+	return []provider.Image{{ID: p.id + "_probe_1", Provider: p.id, Width: 3840, Height: 2160}}, nil
 }
 func (p *mcpStubQueryProvider) EnrichImage(_ context.Context, img provider.Image) (provider.Image, error) {
 	return img, nil
@@ -770,6 +774,174 @@ func (p *mcpStubQueryProvider) CreateSettingsPanel(setting.SettingsManager) *sch
 }
 func (p *mcpStubQueryProvider) CreateQueryPanel(setting.SettingsManager, string) *schema.PanelSchema {
 	return nil
+}
+
+// mcpStubSearchProvider implements provider.SearchQueryProvider (without ExclusionQueryProvider).
+type mcpStubSearchProvider struct {
+	*mcpStubQueryProvider
+	aliases      []string
+	readyFn      func() (bool, string)
+	urlMatchFn   func(string) bool
+	nativeFn     func(provider.QueryBuildRequest) bool
+	styleScoreFn func(provider.QueryStyle) int
+	buildFn      func(provider.QueryBuildRequest) (string, string, error)
+}
+
+func (p *mcpStubSearchProvider) QueryAliases() []string { return p.aliases }
+func (p *mcpStubSearchProvider) IsSearchReady() (bool, string) {
+	if p.readyFn != nil {
+		return p.readyFn()
+	}
+	return true, ""
+}
+func (p *mcpStubSearchProvider) MatchesQueryURL(raw string) bool {
+	if p.urlMatchFn != nil {
+		return p.urlMatchFn(raw)
+	}
+	return false
+}
+func (p *mcpStubSearchProvider) MatchesNativeSyntax(req provider.QueryBuildRequest) bool {
+	if p.nativeFn != nil {
+		return p.nativeFn(req)
+	}
+	return false
+}
+func (p *mcpStubSearchProvider) SupportsQueryStyle(style provider.QueryStyle) int {
+	if p.styleScoreFn != nil {
+		return p.styleScoreFn(style)
+	}
+	return 0
+}
+func (p *mcpStubSearchProvider) BuildSearchQuery(req provider.QueryBuildRequest) (string, string, error) {
+	return p.buildFn(req)
+}
+
+// mcpStubExclusionProvider implements provider.ExclusionQueryProvider.
+type mcpStubExclusionProvider struct {
+	*mcpStubSearchProvider
+	buildExclFn func(provider.QueryBuildRequest, []string) (string, string, error)
+}
+
+func (p *mcpStubExclusionProvider) BuildSearchQueryWithExclusions(req provider.QueryBuildRequest, exclude []string) (string, string, error) {
+	return p.buildExclFn(req, exclude)
+}
+
+func newTestMCPStubProviders(cfg *Config) map[string]provider.ImageProvider {
+	whSearch := &mcpStubSearchProvider{
+		mcpStubQueryProvider: &mcpStubQueryProvider{
+			id: "Wallhaven", title: "Wallhaven", supportsUser: true,
+			parseFn: func(raw string) (string, error) { return raw, nil },
+		},
+		aliases: []string{"wallhaven"},
+		urlMatchFn: func(raw string) bool {
+			return strings.Contains(strings.ToLower(raw), "wallhaven.cc")
+		},
+		nativeFn: func(req provider.QueryBuildRequest) bool {
+			return req.IncludeAnime || req.AllowAIArt || req.Sorting != "" || req.TopRange != "" || strings.HasPrefix(strings.TrimSpace(req.Query), "-")
+		},
+		styleScoreFn: func(style provider.QueryStyle) int {
+			switch style {
+			case provider.QueryStyleDigitalArt, provider.QueryStyleAnime:
+				return 100
+			case provider.QueryStyleAuto, provider.QueryStylePhoto:
+				return 80
+			case provider.QueryStyleClassicArt:
+				return 30
+			default:
+				return 0
+			}
+		},
+		buildFn: func(req provider.QueryBuildRequest) (string, string, error) {
+			if strings.Contains(req.Query, "bad-parse") {
+				return "", "", fmt.Errorf("unsupported Wallhaven URL")
+			}
+			if req.Sorting == "bogus" {
+				return "", "", fmt.Errorf("unsupported Wallhaven sorting")
+			}
+			return "https://wallhaven.cc/api/v1/search?q=" + strings.ReplaceAll(strings.TrimSpace(req.Query), " ", "+"), "Wallhaven: " + req.Query, nil
+		},
+	}
+	whExcl := &mcpStubExclusionProvider{
+		mcpStubSearchProvider: whSearch,
+		buildExclFn: func(req provider.QueryBuildRequest, exclude []string) (string, string, error) {
+			base, _, err := whSearch.BuildSearchQuery(req)
+			if err != nil {
+				return "", "", err
+			}
+			for _, ex := range exclude {
+				base += "+-" + strings.ReplaceAll(ex, " ", "-")
+			}
+			return base, fmt.Sprintf("Wallhaven: %s (no %s)", req.Query, strings.Join(exclude, ", ")), nil
+		},
+	}
+	pxSearch := &mcpStubSearchProvider{
+		mcpStubQueryProvider: &mcpStubQueryProvider{
+			id: "Pexels", title: "Pexels", supportsUser: true,
+			parseFn: func(raw string) (string, error) { return raw, nil },
+		},
+		aliases: []string{"pexels"},
+		readyFn: func() (bool, string) {
+			if cfg != nil && strings.TrimSpace(cfg.GetPexelsAPIKey()) != "" {
+				return true, ""
+			}
+			return false, "Pexels requires a free API key"
+		},
+		urlMatchFn: func(raw string) bool {
+			return strings.Contains(strings.ToLower(raw), "pexels.com")
+		},
+		styleScoreFn: func(style provider.QueryStyle) int {
+			if style == provider.QueryStyleAuto || style == provider.QueryStylePhoto {
+				return 100
+			}
+			return 0
+		},
+		buildFn: func(req provider.QueryBuildRequest) (string, string, error) {
+			u := "https://api.pexels.com/v1/search?query=" + strings.ReplaceAll(strings.TrimSpace(req.Query), " ", "+")
+			if req.Orientation != "" {
+				u += "&orientation=" + req.Orientation
+			}
+			return u, "Pexels: " + req.Query, nil
+		},
+	}
+	wmSearch := &mcpStubSearchProvider{
+		mcpStubQueryProvider: &mcpStubQueryProvider{
+			id: "Wikimedia", title: "Wikimedia Commons", supportsUser: true,
+			parseFn: func(raw string) (string, error) { return raw, nil },
+		},
+		aliases: []string{"wikimedia", "wikimedia_commons", "wikimedia commons", "commons"},
+		urlMatchFn: func(raw string) bool {
+			return strings.Contains(strings.ToLower(raw), "wikimedia.org")
+		},
+		nativeFn: func(req provider.QueryBuildRequest) bool {
+			lower := strings.ToLower(strings.TrimSpace(req.Query))
+			return req.WikimediaMode != "" || strings.HasPrefix(lower, "category:") || strings.HasPrefix(lower, "page:")
+		},
+		styleScoreFn: func(style provider.QueryStyle) int {
+			if style == provider.QueryStyleClassicArt {
+				return 100
+			}
+			if style == provider.QueryStyleAuto || style == provider.QueryStylePhoto {
+				return 40
+			}
+			return 0
+		},
+		buildFn: func(req provider.QueryBuildRequest) (string, string, error) {
+			mode := req.WikimediaMode
+			if mode == "" {
+				mode = "search"
+			}
+			return mode + ":" + req.Query, "Wikimedia: " + req.Query, nil
+		},
+	}
+	return map[string]provider.ImageProvider{
+		"Wallhaven": whExcl,
+		"Pexels":    pxSearch,
+		"Wikimedia": wmSearch,
+		"MetMuseum": &mcpStubQueryProvider{
+			id: "MetMuseum", title: "The Metropolitan Museum of Art", supportsUser: false,
+			parseFn: func(raw string) (string, error) { return raw, nil },
+		},
+	}
 }
 
 type countingPrefsSM struct {
@@ -789,128 +961,7 @@ func (c *countingPrefsSM) RegisterOnSettingsSaved(cb func()) {
 func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 	keyring.MockInit()
 
-	// 1. CompileMCPQueryInput & normalizeMCPAddProvider unit checks
-	for _, tc := range []struct {
-		in   string
-		want string
-	}{
-		{"wallhaven", "Wallhaven"},
-		{"Wallhaven", "Wallhaven"},
-		{"pexels", "Pexels"},
-		{"wikimedia", "Wikimedia"},
-		{"wikimedia_commons", "Wikimedia"},
-		{"Wikimedia Commons", "Wikimedia"},
-		{"commons", "Wikimedia"},
-	} {
-		got, err := normalizeMCPAddProvider(tc.in)
-		require.NoError(t, err, "provider %q", tc.in)
-		assert.Equal(t, tc.want, got)
-	}
-	_, err := normalizeMCPAddProvider("metmuseum")
-	assert.Error(t, err)
-
-	// Wallhaven defaults (General only, SFW purity=100, toplist, 6M, ai_art_filter=1)
-	rawWH, descWH, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
-		Provider: "wallhaven",
-		Query:    "cyberpunk rain",
-	}, "Wallhaven")
-	require.NoError(t, err)
-	assert.Equal(t, "Wallhaven: cyberpunk rain", descWH)
-	assert.Contains(t, rawWH, "https://wallhaven.cc/search?")
-	assert.Contains(t, rawWH, "categories=100")
-	assert.Contains(t, rawWH, "purity=100")
-	assert.Contains(t, rawWH, "sorting=toplist")
-	assert.Contains(t, rawWH, "topRange=6M")
-	assert.Contains(t, rawWH, "ai_art_filter=1")
-
-	// Wallhaven with anime + AI allowed + random sort (omits topRange) + custom description
-	rawWH2, descWH2, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
-		Provider:     "wallhaven",
-		Query:        "neon city",
-		Description:  "Neon Vibes",
-		IncludeAnime: true,
-		AllowAIArt:   true,
-		Sorting:      "random",
-	}, "Wallhaven")
-	require.NoError(t, err)
-	assert.Equal(t, "Neon Vibes", descWH2)
-	assert.Contains(t, rawWH2, "categories=110")
-	assert.Contains(t, rawWH2, "ai_art_filter=0")
-	assert.Contains(t, rawWH2, "sorting=random")
-	assert.NotContains(t, rawWH2, "topRange=")
-
-	// Wallhaven topRange case normalization (1m -> 1M, 1y -> 1y) and invalid sorting/topRange
-	rawWH3, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
-		Provider: "wallhaven", Query: "forest", Sorting: "toplist", TopRange: "1m",
-	}, "Wallhaven")
-	require.NoError(t, err)
-	assert.Contains(t, rawWH3, "topRange=1M")
-
-	for _, tr := range []string{"1d", "3d", "1w", "3m", "6m", "1y"} {
-		_, _, trErr := CompileMCPQueryInput(api.MCPAddQueryRequest{
-			Provider: "wallhaven", Query: "forest", TopRange: tr,
-		}, "Wallhaven")
-		require.NoError(t, trErr, "topRange %s", tr)
-	}
-
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest", Sorting: "bogus"}, "Wallhaven")
-	assert.Error(t, err)
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest", TopRange: "10y"}, "Wallhaven")
-	assert.Error(t, err)
-
-	// Direct HTTP URL passthrough
-	rawURL, descURL, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
-		Provider: "wallhaven",
-		Query:    "https://wallhaven.cc/toplist?topRange=1y",
-	}, "Wallhaven")
-	require.NoError(t, err)
-	assert.Equal(t, "https://wallhaven.cc/toplist?topRange=1y", rawURL)
-	assert.NotEmpty(t, descURL)
-
-	// Pexels keywords + orientation + slash sanitization + invalid orientation
-	rawPX, descPX, err := CompileMCPQueryInput(api.MCPAddQueryRequest{
-		Provider:    "pexels",
-		Query:       "minimalist/architecture",
-		Orientation: "landscape",
-	}, "Pexels")
-	require.NoError(t, err)
-	assert.Equal(t, "Pexels: minimalist/architecture", descPX)
-	assert.Equal(t, "https://www.pexels.com/search/minimalist%20architecture/?orientation=landscape", rawPX)
-
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "pexels", Query: "sky", Orientation: "diagonal"}, "Pexels")
-	assert.Error(t, err)
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "pexels", Query: "///"}, "Pexels")
-	assert.Error(t, err)
-
-	// Wikimedia search, category (strips duplicate Category:), page, pre-prefixed, and invalid mode
-	rawWM1, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "ukiyo-e"}, "Wikimedia")
-	require.NoError(t, err)
-	assert.Equal(t, "search:ukiyo-e", rawWM1)
-
-	rawWM2, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "Category:Impressionist paintings", WikimediaMode: "category"}, "Wikimedia")
-	require.NoError(t, err)
-	assert.Equal(t, "category:Impressionist paintings", rawWM2)
-
-	rawWM3, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "Commons:Featured_pictures/Astronomy", WikimediaMode: "page"}, "Wikimedia")
-	require.NoError(t, err)
-	assert.Equal(t, "page:Commons:Featured_pictures/Astronomy", rawWM3)
-
-	rawWM4, _, err := CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "category:Astronomy"}, "Wikimedia")
-	require.NoError(t, err)
-	assert.Equal(t, "category:Astronomy", rawWM4)
-
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "stars", WikimediaMode: "gallery"}, "Wikimedia")
-	assert.Error(t, err)
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wikimedia", Query: "category:   "}, "Wikimedia")
-	assert.Error(t, err)
-
-	// Empty query & unsupported provider
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "  "}, "Wallhaven")
-	assert.Error(t, err)
-	_, _, err = CompileMCPQueryInput(api.MCPAddQueryRequest{Provider: "metmuseum", Query: "monet"}, "MetMuseum")
-	assert.Error(t, err)
-
-	// 2. Full lifecycle on Plugin with monitors + live Preferences RefreshUI + Pexels key guard
+	// Full lifecycle on Plugin with monitors + live Preferences RefreshUI + polymorphic SearchQueryProvider
 	ResetConfig()
 	fullCfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
 	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "dev-0", Rect: image.Rect(0, 0, 1920, 1080), Primary: true}
@@ -923,31 +974,7 @@ func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 		Monitors:           make(map[int]*MonitorController),
 		fetchingInProgress: util.NewSafeBool(),
 		gateSuppressed:     util.NewSafeBoolWithValue(true), // suppress background network fetches
-		providers: map[string]provider.ImageProvider{
-			"Wallhaven": &mcpStubQueryProvider{
-				id: "Wallhaven", title: "Wallhaven", supportsUser: true,
-				parseFn: func(raw string) (string, error) {
-					if strings.Contains(raw, "bad-parse") {
-						return "", fmt.Errorf("unsupported Wallhaven URL")
-					}
-					return strings.Replace(raw, "https://wallhaven.cc/search", "https://wallhaven.cc/api/v1/search", 1), nil
-				},
-			},
-			"Pexels": &mcpStubQueryProvider{
-				id: "Pexels", title: "Pexels", supportsUser: true,
-				parseFn: func(raw string) (string, error) {
-					return strings.Replace(raw, "https://www.pexels.com/search/", "https://api.pexels.com/v1/search?raw=", 1), nil
-				},
-			},
-			"Wikimedia": &mcpStubQueryProvider{
-				id: "Wikimedia", title: "Wikimedia Commons", supportsUser: true,
-				parseFn: func(raw string) (string, error) { return raw, nil },
-			},
-			"MetMuseum": &mcpStubQueryProvider{
-				id: "MetMuseum", title: "The Metropolitan Museum of Art", supportsUser: false,
-				parseFn: func(raw string) (string, error) { return raw, nil },
-			},
-		},
+		providers:          newTestMCPStubProviders(fullCfg),
 	}
 	wp.Monitors[0] = NewMonitorController(0, mon0, nil, nil, recOS, fullCfg, nil)
 	wp.Monitors[1] = NewMonitorController(1, mon1, nil, nil, recOS, fullCfg, nil)
@@ -960,7 +987,7 @@ func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 
 	// Pexels pre-flight API key check fails cleanly when unset, succeeds when set
 	fullCfg.SetPexelsAPIKey("")
-	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "pexels", Query: "forest"})
+	_, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "pexels", Query: "forest"})
 	assert.ErrorContains(t, err, "Pexels requires a free API key")
 
 	fullCfg.SetPexelsAPIKey("test-pexels-key")
@@ -994,10 +1021,12 @@ func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 	})
 	assert.Error(t, err)
 
-	// ParseURL error propagation, uninitialized provider, invalid provider/compile args, and duplicate query errors
+	// ParseURL / build error propagation, empty search providers, invalid provider/compile args
 	emptyProvidersWP := &Plugin{cfg: fullCfg, providers: map[string]provider.ImageProvider{}}
 	_, err = emptyProvidersWP.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest"})
-	assert.ErrorContains(t, err, "is not initialized")
+	assert.Error(t, err)
+	_, err = emptyProvidersWP.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "forest"})
+	assert.ErrorContains(t, err, "no search providers")
 	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "metmuseum", Query: "monet"})
 	assert.Error(t, err)
 	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "wallhaven", Query: "forest", Sorting: "bogus"})
@@ -1412,137 +1441,13 @@ func TestMonitorController_ShowQueryWhenReady(t *testing.T) {
 }
 
 func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
-	// 1. ResolveMCPQueryProvider table tests
-	resolveCases := []struct {
-		name         string
-		in           api.MCPAddQueryRequest
-		pexelsKey    bool
-		wantProv     string
-		wantAnime    bool
-		wantErrMatch string
-	}{
-		{
-			name:      "default photo uses Pexels when configured",
-			in:        api.MCPAddQueryRequest{Query: "waterfall landscapes"},
-			pexelsKey: true,
-			wantProv:  "Pexels",
-		},
-		{
-			name:      "photo style falls back to Wallhaven when Pexels unconfigured",
-			in:        api.MCPAddQueryRequest{Provider: "auto", Query: "waterfall landscapes", Style: "photo"},
-			pexelsKey: false,
-			wantProv:  "Wallhaven",
-		},
-		{
-			name:      "photography alias uses Pexels when configured",
-			in:        api.MCPAddQueryRequest{Query: "autumn forest", Style: "photography"},
-			pexelsKey: true,
-			wantProv:  "Pexels",
-		},
-		{
-			name:      "digital_art routes to Wallhaven even when Pexels configured",
-			in:        api.MCPAddQueryRequest{Provider: "auto", Query: "cyberpunk neon", Style: "digital_art"},
-			pexelsKey: true,
-			wantProv:  "Wallhaven",
-		},
-		{
-			name:      "anime style routes to Wallhaven and sets IncludeAnime",
-			in:        api.MCPAddQueryRequest{Query: "Studio Ghibli", Style: "anime"},
-			pexelsKey: true,
-			wantProv:  "Wallhaven",
-			wantAnime: true,
-		},
-		{
-			name:      "classic_art routes to Wikimedia",
-			in:        api.MCPAddQueryRequest{Query: "Hokusai woodblock prints", Style: "classic_art"},
-			pexelsKey: true,
-			wantProv:  "Wikimedia",
-		},
-		{
-			name:      "wikimedia category prefix auto-routes to Wikimedia",
-			in:        api.MCPAddQueryRequest{Query: "Category:Waterfalls"},
-			pexelsKey: true,
-			wantProv:  "Wikimedia",
-		},
-		{
-			name:      "wikimedia_mode auto-routes to Wikimedia",
-			in:        api.MCPAddQueryRequest{Query: "Waterfalls", WikimediaMode: "category"},
-			pexelsKey: true,
-			wantProv:  "Wikimedia",
-		},
-		{
-			name:      "Wallhaven sorting hint auto-routes to Wallhaven",
-			in:        api.MCPAddQueryRequest{Query: "minimalist", Sorting: "favorites"},
-			pexelsKey: true,
-			wantProv:  "Wallhaven",
-		},
-		{
-			name:      "URL auto-detects Pexels",
-			in:        api.MCPAddQueryRequest{Query: "https://www.pexels.com/search/waterfalls/"},
-			pexelsKey: true,
-			wantProv:  "Pexels",
-		},
-		{
-			name:      "URL auto-detects Wallhaven",
-			in:        api.MCPAddQueryRequest{Provider: "auto", Query: "https://wallhaven.cc/search?q=waterfall"},
-			pexelsKey: true,
-			wantProv:  "Wallhaven",
-		},
-		{
-			name:      "URL auto-detects Wikimedia",
-			in:        api.MCPAddQueryRequest{Query: "https://commons.wikimedia.org/wiki/Category:Waterfalls"},
-			pexelsKey: true,
-			wantProv:  "Wikimedia",
-		},
-		{
-			name:         "unsupported HTTP URL returns clear error",
-			in:           api.MCPAddQueryRequest{Query: "https://unsplash.com/s/photos/waterfall"},
-			pexelsKey:    true,
-			wantErrMatch: "wallhaven.cc, pexels.com, commons.wikimedia.org",
-		},
-		{
-			name:         "malformed hostless HTTP URL returns invalid URL error",
-			in:           api.MCPAddQueryRequest{Query: "https://"},
-			pexelsKey:    true,
-			wantErrMatch: "invalid URL",
-		},
-		{
-			name:         "unknown style returns validation error",
-			in:           api.MCPAddQueryRequest{Query: "waterfalls", Style: "vaporwave_invalid"},
-			pexelsKey:    true,
-			wantErrMatch: "photo, digital_art, anime, classic_art",
-		},
-		{
-			name:      "explicit wallhaven with anime style sets IncludeAnime",
-			in:        api.MCPAddQueryRequest{Provider: "wallhaven", Query: "ghibli", Style: "anime"},
-			pexelsKey: true,
-			wantProv:  "Wallhaven",
-			wantAnime: true,
-		},
-		{
-			name:         "explicit provider with unknown style errors",
-			in:           api.MCPAddQueryRequest{Provider: "wallhaven", Query: "ghibli", Style: "bogus"},
-			pexelsKey:    true,
-			wantErrMatch: "photo, digital_art, anime, classic_art",
-		},
-	}
-
-	for _, tc := range resolveCases {
-		t.Run(tc.name, func(t *testing.T) {
-			prov, norm, err := ResolveMCPQueryProvider(tc.in, tc.pexelsKey)
-			if tc.wantErrMatch != "" {
-				require.Error(t, err)
-				assert.ErrorContains(t, err, tc.wantErrMatch)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantProv, prov)
-			assert.Equal(t, tc.wantAnime, norm.IncludeAnime)
-		})
-	}
-
-	// 2. InferMCPTargetOrientation unit tests
+	// 1. InferMCPTargetOrientation & search-provider helper edge cases
 	assert.Equal(t, "", InferMCPTargetOrientation(nil))
+	noAliasSP := &mcpStubSearchProvider{
+		mcpStubQueryProvider: &mcpStubQueryProvider{id: "CustomSource", title: "Custom"},
+	}
+	assert.Equal(t, "customsource", searchProviderPrimarySlug(noAliasSP))
+	assert.False(t, matchesSearchProviderAlias(noAliasSP, "   "))
 	assert.Equal(t, "", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 0, 0)}}))
 	assert.Equal(t, "landscape", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 3440, 1440)}}))
 	assert.Equal(t, "portrait", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 1600, 2560)}}))
@@ -1552,7 +1457,7 @@ func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
 		{Rect: image.Rect(3440, 0, 5040, 2560)},
 	}))
 
-	// 3. End-to-end AddWallpaperQuery, ListWallpaperQueries AvailableSearchProviders, auto-orientation & ShowWhenReady
+	// 2. End-to-end polymorphic SearchQueryProvider vs ExclusionQueryProvider routing
 	fullCfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
 	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "dev-0", Rect: image.Rect(0, 0, 3440, 1440), Primary: true}
 	mon1 := Monitor{ID: 1, Name: "Vertical", DevicePath: "dev-1", Rect: image.Rect(3440, 0, 5040, 2560)}
@@ -1564,24 +1469,7 @@ func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
 		Monitors:           make(map[int]*MonitorController),
 		fetchingInProgress: util.NewSafeBool(),
 		gateSuppressed:     util.NewSafeBoolWithValue(true),
-		providers: map[string]provider.ImageProvider{
-			"Wallhaven": &mcpStubQueryProvider{
-				id: "Wallhaven", title: "Wallhaven", supportsUser: true,
-				parseFn: func(raw string) (string, error) {
-					return strings.Replace(raw, "https://wallhaven.cc/search", "https://wallhaven.cc/api/v1/search", 1), nil
-				},
-			},
-			"Pexels": &mcpStubQueryProvider{
-				id: "Pexels", title: "Pexels", supportsUser: true,
-				parseFn: func(raw string) (string, error) {
-					return strings.Replace(raw, "https://www.pexels.com/search/", "https://api.pexels.com/v1/search?raw=", 1), nil
-				},
-			},
-			"Wikimedia": &mcpStubQueryProvider{
-				id: "Wikimedia", title: "Wikimedia Commons", supportsUser: true,
-				parseFn: func(raw string) (string, error) { return raw, nil },
-			},
-		},
+		providers:          newTestMCPStubProviders(fullCfg),
 	}
 	mc0 := NewMonitorController(0, mon0, nil, nil, recOS, fullCfg, nil)
 	mc1 := NewMonitorController(1, mon1, nil, nil, recOS, fullCfg, nil)
@@ -1604,13 +1492,18 @@ func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
 	assert.False(t, whFallback.ShowWhenReady)
 	assert.Contains(t, whFallback.StatusNote, "Added to active rotation")
 
-	// With Pexels API key: AvailableSearchProviders includes pexels
+	// With Pexels API key: AvailableSearchProviders includes pexels (sorted deterministically)
 	fullCfg.SetPexelsAPIKey("test-pexels-key")
 	snapWithKey, err := wp.ListWallpaperQueries("", false)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"wallhaven", "pexels", "wikimedia"}, snapWithKey.AvailableSearchProviders)
+	assert.Equal(t, []string{"pexels", "wallhaven", "wikimedia"}, snapWithKey.AvailableSearchProviders)
+	// Non-search provider filter falls through resolveProviderFilterAlias cleanly
+	metSnap, err := wp.ListWallpaperQueries("metmuseum", false)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, metSnap.Count, 1)
+	assert.Equal(t, "MetMuseum", metSnap.Queries[0].Provider)
 
-	// Mixed connected displays (All Displays) -> Pexels URL has NO orientation filter
+	// "waterfalls" (no exclusions, photo) -> Pexels wins via SupportsQueryStyle(photo)=100
 	pxAll, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
 		Query:         "waterfall landscapes",
 		Style:         "photo",
@@ -1624,6 +1517,108 @@ func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
 	assert.Equal(t, pxAll.ID, <-mc0.ShowQueryChan)
 	assert.Equal(t, pxAll.ID, <-mc1.ShowQueryChan)
 
+	// "waterfalls, no people" (exclude non-empty, style=photo, even with Pexels ready!)
+	// -> automatically skips Pexels/Wikimedia and routes to Wallhaven (ExclusionQueryProvider)!
+	whExcl, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:   "waterfall",
+		Exclude: []string{"people", "  ", "People", "text"},
+		Style:   "photo",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven", whExcl.Provider)
+	assert.Contains(t, whExcl.URL, "-people")
+	assert.Contains(t, whExcl.URL, "-text")
+	assert.Contains(t, whExcl.Description, "no people, text")
+
+	// Explicit provider="pexels" + exclude -> clean capability error!
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Provider: "pexels",
+		Query:    "waterfall",
+		Exclude:  []string{"people"},
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "does not support negative exclusion filters")
+
+	// Pasted Pexels URL + exclude -> clean capability error!
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:   "https://www.pexels.com/search/waterfalls/",
+		Exclude: []string{"people"},
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "does not support negative exclusion filters")
+
+	// Pasted URL auto-detection (Wallhaven, Pexels, Wikimedia, unsupported host, malformed URL)
+	urlWH, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:   "https://wallhaven.cc/search?q=neon",
+		Exclude: []string{"cars"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven", urlWH.Provider)
+
+	urlPX, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query: "https://www.pexels.com/search/aurora/",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Pexels", urlPX.Provider)
+
+	urlWM, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query: "https://commons.wikimedia.org/wiki/Category:Waterfalls",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Wikimedia", urlWM.Provider)
+
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "https://unsplash.com/s/photos/waterfall"})
+	assert.ErrorContains(t, err, "unsupported URL")
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "https://"})
+	assert.ErrorContains(t, err, "invalid URL")
+
+	// Native syntax routing (Wikimedia category:, Wallhaven -rock-band) and style routing (digital_art, anime, classic_art)
+	wmCat, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "Category:Waterfalls"})
+	require.NoError(t, err)
+	assert.Equal(t, "Wikimedia", wmCat.Provider)
+
+	wmClassic, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "ukiyo-e", Style: "classic_art"})
+	require.NoError(t, err)
+	assert.Equal(t, "Wikimedia", wmClassic.Provider)
+
+	whDig, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "cyberpunk neon", Style: "digital_art"})
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven", whDig.Provider)
+
+	whAnime, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "ghibli", Style: "anime"})
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven", whAnime.Provider)
+
+	whRawDSL, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "-rock-band -text"})
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven", whRawDSL.Provider)
+
+	// Invalid style returns validation error
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "waterfalls", Style: "vaporwave_invalid"})
+	assert.ErrorContains(t, err, "photo, digital_art, anime, classic_art")
+
+	// No ready exclusion provider error
+	noExclWP := &Plugin{
+		cfg: fullCfg,
+		providers: map[string]provider.ImageProvider{
+			"Pexels": wp.providers["Pexels"],
+		},
+	}
+	_, err = noExclWP.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "waterfall", Exclude: []string{"people"}})
+	assert.ErrorContains(t, err, "supports exclusion filters")
+
+	// No ready search provider error when Pexels is the only registered provider and unconfigured
+	fullCfg.SetPexelsAPIKey("")
+	_, err = noExclWP.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "waterfall"})
+	assert.ErrorContains(t, err, "no search providers are ready")
+	_, err = noExclWP.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "https://www.pexels.com/search/waterfalls/"})
+	assert.ErrorContains(t, err, "Pexels requires a free API key")
+	fullCfg.SetPexelsAPIKey("test-pexels-key")
+
+	// No ready provider supports requested style
+	_, err = noExclWP.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "cyberpunk", Style: "digital_art"})
+	assert.ErrorContains(t, err, "supports style")
+
 	// Pinned to Display 1 (3440x1440 landscape) -> orientation=landscape and arms ONLY mc0
 	pxLand, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
 		Query:         "misty mountains",
@@ -1636,7 +1631,7 @@ func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
 	assert.Equal(t, pxLand.ID, <-mc0.ShowQueryChan)
 	assert.Empty(t, mc1.ShowQueryChan)
 
-	// Pinned to Display 2 (1600x2560 portrait) -> orientation=portrait and arms ONLY mc1
+	// Pinned to Display 2 (1600x2560 portrait) -> orientation=portrait
 	pxPort, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
 		Query:    "forest path",
 		Displays: []int{2},
@@ -1677,4 +1672,195 @@ func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
 	assert.False(t, pxFocus.ShowWhenReady)
 	assert.Empty(t, mc0.ShowQueryChan)
 	wp.focusModeActive.Store(false)
+}
+
+type mcpPreflightStubProvider struct {
+	*mcpStubExclusionProvider
+	throttled  bool
+	apiPacing  time.Duration
+	withResFn  func(string, int, int) string
+	fetchCalls int
+}
+
+func (p *mcpPreflightStubProvider) IsThrottled() bool               { return p.throttled }
+func (p *mcpPreflightStubProvider) GetAPIPacing() time.Duration     { return p.apiPacing }
+func (p *mcpPreflightStubProvider) GetProcessPacing() time.Duration { return 0 }
+func (p *mcpPreflightStubProvider) WithResolution(apiURL string, w, h int) string {
+	if p.withResFn != nil {
+		return p.withResFn(apiURL, w, h)
+	}
+	return fmt.Sprintf("%s&atleast=%dx%d", apiURL, w, h)
+}
+
+func TestMCPAdapter_PreflightPreventsEmptyQuerySave(t *testing.T) {
+	// 1. resolutionFloorForMonitors & hasCompatiblePreflightCandidate direct edge cases
+	w, h := resolutionFloorForMonitors(nil)
+	assert.Equal(t, 0, w)
+	assert.Equal(t, 0, h)
+	w, h = resolutionFloorForMonitors([]Monitor{
+		{Rect: image.Rect(0, 0, 3440, 1440)},
+		{Rect: image.Rect(3440, 0, 5040, 2560)},
+	})
+	assert.Equal(t, 1600, w)
+	assert.Equal(t, 1440, h)
+	w, h = resolutionFloorForMonitors([]Monitor{
+		{Rect: image.Rect(0, 0, 1600, 2560)},
+		{Rect: image.Rect(1600, 0, 5040, 1440)},
+	})
+	assert.Equal(t, 1600, w)
+	assert.Equal(t, 1440, h)
+
+	cfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+	cfg.SetSmartFit(true)
+	cfg.SetSmartFitMode(SmartFitNormal)
+	cfg.SetVirtualFramingMode(FramingBalanced)
+
+	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "dev-0", Rect: image.Rect(0, 0, 3440, 1440), Primary: true}
+	mon1 := Monitor{ID: 1, Name: "Vertical", DevicePath: "dev-1", Rect: image.Rect(3440, 0, 5040, 2560)}
+	recOS := newRecordingOS([]Monitor{mon0, mon1})
+	proc := NewVirtualFramer(NewSmartImageProcessor(recOS, cfg, nil), cfg)
+
+	var lastProbeURL string
+	var probeImages []provider.Image
+	var probeErr error
+
+	baseStubs := newTestMCPStubProviders(cfg)
+	whBase := baseStubs["Wallhaven"].(*mcpStubExclusionProvider)
+	preflightProv := &mcpPreflightStubProvider{
+		mcpStubExclusionProvider: whBase,
+		apiPacing:                time.Millisecond,
+	}
+	whBase.fetchFn = func(_ context.Context, apiURL string, _ int) ([]provider.Image, error) {
+		preflightProv.fetchCalls++
+		lastProbeURL = apiURL
+		return probeImages, probeErr
+	}
+
+	wp := &Plugin{
+		cfg:                cfg,
+		os:                 recOS,
+		imgProcessor:       proc,
+		Monitors:           make(map[int]*MonitorController),
+		fetchingInProgress: util.NewSafeBool(),
+		gateSuppressed:     util.NewSafeBoolWithValue(true),
+		providers: map[string]provider.ImageProvider{
+			"Wallhaven": preflightProv,
+		},
+	}
+	mc0 := NewMonitorController(0, mon0, nil, nil, recOS, cfg, nil)
+	mc1 := NewMonitorController(1, mon1, nil, nil, recOS, cfg, nil)
+	wp.Monitors[0] = mc0
+	wp.Monitors[1] = mc1
+
+	assert.False(t, wp.hasCompatiblePreflightCandidate("Wallhaven", nil, []Monitor{mon0}))
+	assert.True(t, wp.hasCompatiblePreflightCandidate("Wallhaven", []provider.Image{{ID: "a", Width: 800, Height: 600}}, nil))
+	assert.True(t, wp.hasCompatiblePreflightCandidate("Wallhaven", []provider.Image{{ID: "a", Width: 0, Height: 0}}, []Monitor{mon0}))
+	assert.False(t, wp.hasCompatiblePreflightCandidate("Wallhaven", []provider.Image{{ID: "a", Width: 800, Height: 600}}, []Monitor{mon0}))
+	assert.True(t, wp.hasCompatiblePreflightCandidate("Wallhaven", []provider.Image{{ID: "a", Width: 3440, Height: 1440}}, []Monitor{mon0}))
+
+	beforeCount := len(cfg.GetQueries())
+
+	// 2. 0 results at targeted display resolution -> NOT saved & ShowQueryChan NOT armed!
+	probeImages = nil
+	probeErr = nil
+	_, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:         "cyberpunk rainy neon",
+		Style:         "digital_art",
+		Displays:      []int{1},
+		ShowWhenReady: true,
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "returned 0 matching wallpapers at >= 3440x1440")
+	assert.ErrorContains(t, err, "query was not saved")
+	assert.Contains(t, lastProbeURL, "atleast=3440x1440")
+	assert.Len(t, cfg.GetQueries(), beforeCount, "0-result MCP query must NOT be saved to Config")
+	assert.Empty(t, mc0.ShowQueryChan, "0-result MCP query must NOT arm ShowQueryChan")
+
+	// 3. Results returned, but ALL incompatible (undersized for 3440x1440) -> NOT saved!
+	probeImages = []provider.Image{
+		{ID: "tiny1", Provider: "Wallhaven", Width: 1920, Height: 1080},
+		{ID: "tiny2", Provider: "Wallhaven", Width: 1280, Height: 720},
+	}
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:    "cyberpunk tiny",
+		Style:    "digital_art",
+		Displays: []int{1},
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "none fit your targeted display resolution/orientation")
+	assert.Len(t, cfg.GetQueries(), beforeCount)
+
+	// 4. Upstream API error -> records cooldown failure & NOT saved!
+	probeImages = nil
+	probeErr = fmt.Errorf("HTTP 503 service unavailable")
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query: "cyberpunk outage",
+		Style: "digital_art",
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "search check failed")
+	assert.Len(t, cfg.GetQueries(), beforeCount)
+
+	// 5. Throttled provider -> fails fast without hitting FetchImages & NOT saved!
+	callsBeforeThrottle := preflightProv.fetchCalls
+	preflightProv.throttled = true
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query: "cyberpunk throttled",
+		Style: "digital_art",
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "rate-limited or cooling down")
+	assert.Equal(t, callsBeforeThrottle, preflightProv.fetchCalls)
+	assert.Len(t, cfg.GetQueries(), beforeCount)
+	preflightProv.throttled = false
+
+	// 6. 0 results when no displays are connected -> clean error without resolution suffix
+	noMonOS := newRecordingOS(nil)
+	noMonWP := &Plugin{
+		cfg:                cfg,
+		os:                 noMonOS,
+		Monitors:           make(map[int]*MonitorController),
+		fetchingInProgress: util.NewSafeBool(),
+		gateSuppressed:     util.NewSafeBoolWithValue(true),
+		providers:          map[string]provider.ImageProvider{"Wallhaven": preflightProv},
+	}
+	probeImages = nil
+	probeErr = nil
+	_, err = noMonWP.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query: "cyberpunk empty nomon",
+		Style: "digital_art",
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "returned 0 matching wallpapers; query was not saved")
+	assert.Len(t, cfg.GetQueries(), beforeCount)
+
+	// 7. active=false skips pre-flight probe and saves inactive cleanly
+	callsBeforeInactive := preflightProv.fetchCalls
+	wantInactive := false
+	inactiveInfo, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:  "cyberpunk draft",
+		Style:  "digital_art",
+		Active: &wantInactive,
+	})
+	require.NoError(t, err)
+	assert.False(t, inactiveInfo.Active)
+	assert.Equal(t, callsBeforeInactive, preflightProv.fetchCalls)
+	assert.Len(t, cfg.GetQueries(), beforeCount+1)
+
+	// 8. Compatible image returned -> saves active query and arms ShowQueryChan!
+	probeImages = []provider.Image{
+		{ID: "good1", Provider: "Wallhaven", Width: 3440, Height: 1440},
+	}
+	probeErr = nil
+	goodInfo, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:         "cyberpunk neon",
+		Style:         "digital_art",
+		Displays:      []int{1},
+		ShowWhenReady: true,
+	})
+	require.NoError(t, err)
+	assert.True(t, goodInfo.Active)
+	assert.True(t, goodInfo.ShowWhenReady)
+	assert.Equal(t, goodInfo.ID, <-mc0.ShowQueryChan)
+	assert.Len(t, cfg.GetQueries(), beforeCount+2)
 }

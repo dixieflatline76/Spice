@@ -609,11 +609,12 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.Equal(t, "cyberpunk rain", ctrl.addCalls[0].Query)
 	assert.Equal(t, []int{1}, ctrl.addCalls[0].Displays)
 
-	// Zero-jargon add_wallpaper_query with omitted provider, style, and show_when_ready
+	// Zero-jargon add_wallpaper_query with omitted provider, style, exclude, and show_when_ready
 	autoAddRes, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "add_wallpaper_query",
 		Arguments: map[string]any{
-			"query":           "waterfall landscapes",
+			"query":           "waterfall",
+			"exclude":         []string{"people", "text"},
 			"style":           "photo",
 			"show_when_ready": true,
 		},
@@ -626,7 +627,8 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.NotEmpty(t, autoAddedInfo.StatusNote)
 	require.Len(t, ctrl.addCalls, 2)
 	assert.Equal(t, "", ctrl.addCalls[1].Provider)
-	assert.Equal(t, "waterfall landscapes", ctrl.addCalls[1].Query)
+	assert.Equal(t, "waterfall", ctrl.addCalls[1].Query)
+	assert.Equal(t, []string{"people", "text"}, ctrl.addCalls[1].Exclude)
 	assert.Equal(t, "photo", ctrl.addCalls[1].Style)
 	assert.True(t, ctrl.addCalls[1].ShowWhenReady)
 

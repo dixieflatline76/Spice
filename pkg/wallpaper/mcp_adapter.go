@@ -2,6 +2,7 @@ package wallpaper
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/disintegration/imaging"
@@ -607,108 +609,6 @@ func encodeMCPPreviewJPEG(path string, maxLongEdge, quality int) ([]byte, int, i
 	return buf.Bytes(), srcW, srcH, outB.Dx(), outB.Dy(), nil
 }
 
-func normalizeMCPAddProvider(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "wallhaven":
-		return "Wallhaven", nil
-	case "pexels":
-		return "Pexels", nil
-	case "wikimedia", "wikimedia_commons", "wikimedia commons", "commons":
-		return "Wikimedia", nil
-	default:
-		return "", fmt.Errorf("add_wallpaper_query supports auto, wallhaven, pexels, or wikimedia (got %q); use manage_wallpaper_query to enable/disable or pin existing museum, Google Photos, or Local Folder collections", raw)
-	}
-}
-
-func normalizeMCPQueryStyle(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "auto":
-		return "", nil
-	case "photo", "photography":
-		return "photo", nil
-	case "digital_art", "digital", "wallpaper", "abstract", "scifi", "sci-fi", "gaming":
-		return "digital_art", nil
-	case "anime":
-		return "anime", nil
-	case "classic_art", "art", "fine_art", "museum", "encyclopedic", "wikimedia":
-		return "classic_art", nil
-	default:
-		return "", fmt.Errorf("unsupported style %q (valid: photo, digital_art, anime, classic_art)", raw)
-	}
-}
-
-func detectMCPProviderFromURL(rawURL string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || strings.TrimSpace(u.Host) == "" {
-		return "", fmt.Errorf("invalid URL %q (supported URLs: wallhaven.cc, pexels.com, commons.wikimedia.org)", rawURL)
-	}
-	host := strings.ToLower(u.Hostname())
-	switch {
-	case host == "wallhaven.cc" || strings.HasSuffix(host, ".wallhaven.cc") || host == "whvn.cc":
-		return "Wallhaven", nil
-	case host == "pexels.com" || strings.HasSuffix(host, ".pexels.com"):
-		return "Pexels", nil
-	case host == "wikimedia.org" || strings.HasSuffix(host, ".wikimedia.org"):
-		return "Wikimedia", nil
-	default:
-		return "", fmt.Errorf("unsupported URL host %q (supported URLs: wallhaven.cc, pexels.com, commons.wikimedia.org)", u.Host)
-	}
-}
-
-// ResolveMCPQueryProvider resolves the target provider ID and normalizes style-derived
-// query flags when provider is omitted or "auto".
-func ResolveMCPQueryProvider(in api.MCPAddQueryRequest, pexelsConfigured bool) (string, api.MCPAddQueryRequest, error) {
-	norm := in
-	style, err := normalizeMCPQueryStyle(in.Style)
-	if err != nil {
-		return "", norm, err
-	}
-
-	rawProv := strings.TrimSpace(in.Provider)
-	if rawProv != "" && !strings.EqualFold(rawProv, "auto") {
-		providerID, provErr := normalizeMCPAddProvider(rawProv)
-		if provErr != nil {
-			return "", norm, provErr
-		}
-		if providerID == "Wallhaven" && style == "anime" {
-			norm.IncludeAnime = true
-		}
-		return providerID, norm, nil
-	}
-
-	q := strings.TrimSpace(in.Query)
-	lowerQ := strings.ToLower(q)
-	if strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://") {
-		providerID, urlErr := detectMCPProviderFromURL(q)
-		return providerID, norm, urlErr
-	}
-
-	if strings.TrimSpace(in.WikimediaMode) != "" ||
-		strings.HasPrefix(lowerQ, "category:") ||
-		strings.HasPrefix(lowerQ, "page:") ||
-		strings.HasPrefix(lowerQ, "file:") ||
-		strings.HasPrefix(lowerQ, "search:") {
-		return "Wikimedia", norm, nil
-	}
-
-	if style == "anime" {
-		norm.IncludeAnime = true
-		return "Wallhaven", norm, nil
-	}
-	if style == "digital_art" || in.IncludeAnime || in.AllowAIArt ||
-		strings.TrimSpace(in.Sorting) != "" || strings.TrimSpace(in.TopRange) != "" {
-		return "Wallhaven", norm, nil
-	}
-	if style == "classic_art" {
-		return "Wikimedia", norm, nil
-	}
-
-	if pexelsConfigured {
-		return "Pexels", norm, nil
-	}
-	return "Wallhaven", norm, nil
-}
-
 // InferMCPTargetOrientation returns "landscape", "portrait", or "square" when every
 // valid monitor in monitors shares that orientation, or "" when empty or mixed.
 func InferMCPTargetOrientation(monitors []Monitor) string {
@@ -733,144 +633,196 @@ func InferMCPTargetOrientation(monitors []Monitor) string {
 	return orient
 }
 
-func normalizeMCPWallhavenSorting(raw string) (string, error) {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	if s == "" {
-		return "toplist", nil
+func normalizeMCPExclusions(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
 	}
-	switch s {
-	case "toplist", "favorites", "random", "date_added", "views", "relevance":
-		return s, nil
-	default:
-		return "", fmt.Errorf("unsupported Wallhaven sorting %q (valid: toplist, favorites, random, date_added, views, relevance)", raw)
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			continue
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, trimmed)
 	}
+	return out
 }
 
-func normalizeMCPWallhavenTopRange(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "6M", nil
+func searchProviderPrimarySlug(sp provider.SearchQueryProvider) string {
+	if aliases := sp.QueryAliases(); len(aliases) > 0 && strings.TrimSpace(aliases[0]) != "" {
+		return strings.ToLower(strings.TrimSpace(aliases[0]))
 	}
-	switch strings.ToLower(s) {
-	case "1d":
-		return "1d", nil
-	case "3d":
-		return "3d", nil
-	case "1w":
-		return "1w", nil
-	case "1m":
-		return "1M", nil
-	case "3m":
-		return "3M", nil
-	case "6m":
-		return "6M", nil
-	case "1y":
-		return "1y", nil
-	default:
-		return "", fmt.Errorf("unsupported Wallhaven top_range %q (valid: 1d, 3d, 1w, 1M, 3M, 6M, 1y)", raw)
-	}
+	return strings.ToLower(strings.TrimSpace(sp.ID()))
 }
 
-// CompileMCPQueryInput converts plain keywords + structured options or a direct browser URL
-// into a canonical input string ready for provider.ParseURL, plus a friendly description label.
-func CompileMCPQueryInput(in api.MCPAddQueryRequest, providerID string) (string, string, error) {
-	q := strings.TrimSpace(in.Query)
-	if q == "" {
-		return "", "", fmt.Errorf("query cannot be empty")
+func matchesSearchProviderAlias(sp provider.SearchQueryProvider, raw string) bool {
+	target := strings.ToLower(strings.TrimSpace(raw))
+	if target == "" {
+		return false
+	}
+	if strings.EqualFold(sp.ID(), target) {
+		return true
+	}
+	for _, alias := range sp.QueryAliases() {
+		if strings.EqualFold(strings.TrimSpace(alias), target) {
+			return true
+		}
+	}
+	return false
+}
+
+func (wp *Plugin) registeredSearchProviders() []provider.SearchQueryProvider {
+	if wp == nil || len(wp.providers) == 0 {
+		return nil
+	}
+	out := make([]provider.SearchQueryProvider, 0, len(wp.providers))
+	for _, p := range wp.providers {
+		if sp, ok := p.(provider.SearchQueryProvider); ok && sp != nil {
+			out = append(out, sp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].ID()) < strings.ToLower(out[j].ID())
+	})
+	return out
+}
+
+func (wp *Plugin) resolveProviderFilterAlias(raw string) string {
+	norm := strings.ToLower(strings.TrimSpace(raw))
+	if norm == "" {
+		return ""
+	}
+	for _, sp := range wp.registeredSearchProviders() {
+		if matchesSearchProviderAlias(sp, norm) {
+			return strings.ToLower(sp.ID())
+		}
+	}
+	return norm
+}
+
+func (wp *Plugin) selectMCPSearchProvider(in api.MCPAddQueryRequest, buildReq provider.QueryBuildRequest, exclude []string) (provider.SearchQueryProvider, error) {
+	allSearch := wp.registeredSearchProviders()
+	if len(allSearch) == 0 {
+		return nil, fmt.Errorf("no search providers are initialized")
 	}
 
-	desc := strings.TrimSpace(in.Description)
+	rawProv := strings.TrimSpace(in.Provider)
+	if rawProv != "" && !strings.EqualFold(rawProv, "auto") {
+		var matched provider.SearchQueryProvider
+		for _, sp := range allSearch {
+			if matchesSearchProviderAlias(sp, rawProv) {
+				matched = sp
+				break
+			}
+		}
+		if matched == nil {
+			slugs := make([]string, 0, len(allSearch))
+			for _, sp := range allSearch {
+				slugs = append(slugs, searchProviderPrimarySlug(sp))
+			}
+			sort.Strings(slugs)
+			return nil, fmt.Errorf("add_wallpaper_query supports auto or %s (got %q); use manage_wallpaper_query to enable/disable or pin existing museum, Google Photos, or Local Folder collections", strings.Join(slugs, ", "), rawProv)
+		}
+		if len(exclude) > 0 {
+			if _, ok := matched.(provider.ExclusionQueryProvider); !ok {
+				return nil, fmt.Errorf("%s does not support negative exclusion filters (exclude); omit provider (auto) to route automatically to an exclusion-capable source", wp.GetProviderTitle(matched.ID()))
+			}
+		}
+		if ready, reason := matched.IsSearchReady(); !ready {
+			return nil, errors.New(reason)
+		}
+		return matched, nil
+	}
+
+	q := strings.TrimSpace(buildReq.Query)
 	lowerQ := strings.ToLower(q)
-	isHTTP := strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://")
-
-	switch providerID {
-	case "Wallhaven":
-		if desc == "" {
-			desc = fmt.Sprintf("Wallhaven: %s", q)
+	if strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://") {
+		u, err := url.Parse(q)
+		if err != nil || strings.TrimSpace(u.Host) == "" {
+			return nil, fmt.Errorf("invalid URL %q", q)
 		}
-		if isHTTP {
-			return q, desc, nil
-		}
-		sorting, err := normalizeMCPWallhavenSorting(in.Sorting)
-		if err != nil {
-			return "", "", err
-		}
-		params := url.Values{}
-		params.Set("q", q)
-		if in.IncludeAnime {
-			params.Set("categories", "110")
-		} else {
-			params.Set("categories", "100")
-		}
-		params.Set("purity", "100")
-		params.Set("sorting", sorting)
-		params.Set("order", "desc")
-		if sorting == "toplist" {
-			topRange, err := normalizeMCPWallhavenTopRange(in.TopRange)
-			if err != nil {
-				return "", "", err
-			}
-			params.Set("topRange", topRange)
-		}
-		if in.AllowAIArt {
-			params.Set("ai_art_filter", "0")
-		} else {
-			params.Set("ai_art_filter", "1")
-		}
-		return "https://wallhaven.cc/search?" + params.Encode(), desc, nil
-
-	case "Pexels":
-		if desc == "" {
-			desc = fmt.Sprintf("Pexels: %s", q)
-		}
-		if isHTTP {
-			return q, desc, nil
-		}
-		orient := strings.ToLower(strings.TrimSpace(in.Orientation))
-		if orient != "" && orient != "landscape" && orient != "portrait" && orient != "square" {
-			return "", "", fmt.Errorf("unsupported Pexels orientation %q (valid: landscape, portrait, square)", in.Orientation)
-		}
-		safeSlug := strings.TrimSpace(strings.ReplaceAll(q, "/", " "))
-		if safeSlug == "" {
-			return "", "", fmt.Errorf("query cannot be empty")
-		}
-		raw := "https://www.pexels.com/search/" + url.PathEscape(safeSlug) + "/"
-		if orient != "" {
-			raw += "?orientation=" + url.QueryEscape(orient)
-		}
-		return raw, desc, nil
-
-	case "Wikimedia":
-		if desc == "" {
-			desc = fmt.Sprintf("Wikimedia: %s", q)
-		}
-		if isHTTP {
-			return q, desc, nil
-		}
-		for _, prefix := range []string{"search:", "category:", "page:", "file:"} {
-			if strings.HasPrefix(lowerQ, prefix) {
-				rest := strings.TrimSpace(q[len(prefix):])
-				if rest == "" {
-					return "", "", fmt.Errorf("query cannot be empty")
-				}
-				return prefix + rest, desc, nil
+		var matched provider.SearchQueryProvider
+		for _, sp := range allSearch {
+			if sp.MatchesQueryURL(q) {
+				matched = sp
+				break
 			}
 		}
-		mode := strings.ToLower(strings.TrimSpace(in.WikimediaMode))
-		switch mode {
-		case "", "search":
-			return "search:" + q, desc, nil
-		case "category":
-			return "category:" + q, desc, nil
-		case "page":
-			return "page:" + q, desc, nil
-		default:
-			return "", "", fmt.Errorf("unsupported wikimedia_mode %q (valid: search, category, page)", in.WikimediaMode)
+		if matched == nil {
+			slugs := make([]string, 0, len(allSearch))
+			for _, sp := range allSearch {
+				slugs = append(slugs, searchProviderPrimarySlug(sp))
+			}
+			sort.Strings(slugs)
+			return nil, fmt.Errorf("unsupported URL host %q (supported search providers: %s)", u.Host, strings.Join(slugs, ", "))
 		}
-
-	default:
-		return "", "", fmt.Errorf("unsupported provider %q for query compilation", providerID)
+		if len(exclude) > 0 {
+			if _, ok := matched.(provider.ExclusionQueryProvider); !ok {
+				return nil, fmt.Errorf("%s does not support negative exclusion filters (exclude); omit the URL or use an exclusion-capable source", wp.GetProviderTitle(matched.ID()))
+			}
+		}
+		if ready, reason := matched.IsSearchReady(); !ready {
+			return nil, errors.New(reason)
+		}
+		return matched, nil
 	}
+
+	candidates := make([]provider.SearchQueryProvider, 0, len(allSearch))
+	for _, sp := range allSearch {
+		if len(exclude) > 0 {
+			if _, ok := sp.(provider.ExclusionQueryProvider); !ok {
+				continue
+			}
+		}
+		if ready, _ := sp.IsSearchReady(); !ready {
+			continue
+		}
+		candidates = append(candidates, sp)
+	}
+	if len(candidates) == 0 {
+		if len(exclude) > 0 {
+			return nil, fmt.Errorf("no ready search provider supports exclusion filters")
+		}
+		return nil, fmt.Errorf("no search providers are ready")
+	}
+
+	if buildReq.Style == provider.QueryStyleAuto {
+		var nativeBest provider.SearchQueryProvider
+		bestScore := -1
+		for _, sp := range candidates {
+			if !sp.MatchesNativeSyntax(buildReq) {
+				continue
+			}
+			score := sp.SupportsQueryStyle(buildReq.Style)
+			if nativeBest == nil || score > bestScore {
+				nativeBest = sp
+				bestScore = score
+			}
+		}
+		if nativeBest != nil {
+			return nativeBest, nil
+		}
+	}
+
+	var best provider.SearchQueryProvider
+	bestScore := 0
+	for _, sp := range candidates {
+		score := sp.SupportsQueryStyle(buildReq.Style)
+		if score > bestScore {
+			best = sp
+			bestScore = score
+		}
+	}
+	if best == nil {
+		return nil, fmt.Errorf("no ready search provider supports style %q", buildReq.Style)
+	}
+	return best, nil
 }
 
 func (wp *Plugin) resolveMCPDisplayTargets(displays []int) ([]string, error) {
@@ -948,10 +900,15 @@ func (wp *Plugin) buildMCPQueryInfo(q ImageQuery, keyToDisplay map[string]int) a
 }
 
 func (wp *Plugin) availableMCPSearchProviders() []string {
-	if wp != nil && wp.cfg != nil && strings.TrimSpace(wp.cfg.GetPexelsAPIKey()) != "" {
-		return []string{"wallhaven", "pexels", "wikimedia"}
+	searchProvs := wp.registeredSearchProviders()
+	out := make([]string, 0, len(searchProvs))
+	for _, sp := range searchProvs {
+		if ready, _ := sp.IsSearchReady(); ready {
+			out = append(out, searchProviderPrimarySlug(sp))
+		}
 	}
-	return []string{"wallhaven", "wikimedia"}
+	sort.Strings(out)
+	return out
 }
 
 func (wp *Plugin) targetedMonitorsForKeys(targetKeys []string) []Monitor {
@@ -1017,10 +974,7 @@ func (wp *Plugin) ListWallpaperQueries(providerFilter string, activeOnly bool) (
 	if !wp.IsMCPAllowed() {
 		return api.MCPQueryListSnapshot{}, ErrEditionLimit
 	}
-	filterNorm := strings.ToLower(strings.TrimSpace(providerFilter))
-	if filterNorm == "wikimedia_commons" || filterNorm == "wikimedia commons" || filterNorm == "commons" {
-		filterNorm = "wikimedia"
-	}
+	filterNorm := wp.resolveProviderFilterAlias(providerFilter)
 
 	keyToDisplay := wp.connectedDisplayKeyMap()
 	all := wp.cfg.GetQueries()
@@ -1072,48 +1026,155 @@ func (wp *Plugin) upsertExistingMCPQuery(existing ImageQuery, normalized api.MCP
 	return info, nil
 }
 
-// AddWallpaperQuery compiles and persists a user query for Wallhaven, Pexels, or Wikimedia Commons.
+var mcpPreflightTimeout = 10 * time.Second
+
+func resolutionFloorForMonitors(monitors []Monitor) (int, int) {
+	resolutions := GetUniqueResolutions(monitors)
+	if len(resolutions) == 0 {
+		return 0, 0
+	}
+	minW, minH := resolutions[0].Width, resolutions[0].Height
+	for _, r := range resolutions[1:] {
+		if r.Width > 0 && r.Width < minW {
+			minW = r.Width
+		}
+		if r.Height > 0 && r.Height < minH {
+			minH = r.Height
+		}
+	}
+	return minW, minH
+}
+
+func (wp *Plugin) hasCompatiblePreflightCandidate(providerID string, images []provider.Image, targetMonitors []Monitor) bool {
+	if len(images) == 0 {
+		return false
+	}
+	if wp.imgProcessor == nil {
+		return true
+	}
+	resolutions := GetUniqueResolutions(targetMonitors)
+	if len(resolutions) == 0 {
+		return true
+	}
+	for _, img := range images {
+		if img.Width <= 0 || img.Height <= 0 {
+			return true
+		}
+		for _, res := range resolutions {
+			if err := wp.isCompatibleWithMonitor(providerID, img.Width, img.Height, res.Width, res.Height); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (wp *Plugin) preflightMCPSearchQuery(sp provider.SearchQueryProvider, parsedURL string, targetMonitors []Monitor) error {
+	if wp.isProviderThrottled(sp) {
+		return fmt.Errorf("%s is currently rate-limited or cooling down; query was not saved — try again shortly", wp.GetProviderTitle(sp.ID()))
+	}
+
+	probeURL := parsedURL
+	minW, minH := resolutionFloorForMonitors(targetMonitors)
+	if minW > 0 && minH > 0 {
+		if rap, ok := sp.(provider.ResolutionAwareProvider); ok {
+			probeURL = rap.WithResolution(probeURL, minW, minH)
+		}
+	}
+
+	probeCtx, cancel := context.WithTimeout(context.Background(), mcpPreflightTimeout)
+	defer cancel()
+
+	if limiter := wp.getAPILimiter(sp); limiter != nil {
+		if err := limiter.Wait(probeCtx); err != nil {
+			return fmt.Errorf("failed to verify query on %s: %w (query was not saved)", wp.GetProviderTitle(sp.ID()), err)
+		}
+	}
+
+	images, err := sp.FetchImages(probeCtx, probeURL, 1)
+	if err != nil {
+		wp.recordProviderError(sp, probeCtx, err)
+		return fmt.Errorf("%s search check failed (%v); query was not saved", wp.GetProviderTitle(sp.ID()), err)
+	}
+	wp.recordProviderSuccess(sp)
+
+	if len(images) == 0 {
+		if minW > 0 && minH > 0 {
+			return fmt.Errorf("%s returned 0 matching wallpapers at >= %dx%d; query was not saved — try 1-2 broader keywords or fewer exclusions", wp.GetProviderTitle(sp.ID()), minW, minH)
+		}
+		return fmt.Errorf("%s returned 0 matching wallpapers; query was not saved — try 1-2 broader keywords or fewer exclusions", wp.GetProviderTitle(sp.ID()))
+	}
+
+	if !wp.hasCompatiblePreflightCandidate(sp.ID(), images, targetMonitors) {
+		return fmt.Errorf("%s returned %d results, but none fit your targeted display resolution/orientation; query was not saved — try broader keywords or a different style", wp.GetProviderTitle(sp.ID()), len(images))
+	}
+
+	return nil
+}
+
+// AddWallpaperQuery routes, compiles, and persists a user query through provider.SearchQueryProvider
+// and provider.ExclusionQueryProvider capability interfaces.
 func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo, error) {
 	if !wp.IsMCPAllowed() {
 		return api.MCPQueryInfo{}, ErrEditionLimit
 	}
-	pexelsConfigured := strings.TrimSpace(wp.cfg.GetPexelsAPIKey()) != ""
-	providerID, normalized, err := ResolveMCPQueryProvider(in, pexelsConfigured)
-	if err != nil {
-		return api.MCPQueryInfo{}, err
-	}
-	prov, ok := wp.providers[providerID]
-	if !ok || prov == nil {
-		return api.MCPQueryInfo{}, fmt.Errorf("provider %s is not initialized", providerID)
-	}
-	if providerID == "Pexels" && !pexelsConfigured {
-		return api.MCPQueryInfo{}, fmt.Errorf("Pexels requires a free API key before adding searches: open Spice Preferences -> Wallpaper -> Community -> Pexels to verify an API key, or use wallhaven or wikimedia right now with no API key required")
-	}
-
-	targetKeys, err := wp.resolveMCPDisplayTargets(normalized.Displays)
+	exclude := normalizeMCPExclusions(in.Exclude)
+	style, err := provider.NormalizeQueryStyle(in.Style)
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}
 
-	lowerQ := strings.ToLower(strings.TrimSpace(normalized.Query))
+	buildReq := provider.QueryBuildRequest{
+		Query:         in.Query,
+		Style:         style,
+		Orientation:   in.Orientation,
+		Description:   in.Description,
+		Sorting:       in.Sorting,
+		TopRange:      in.TopRange,
+		IncludeAnime:  in.IncludeAnime,
+		AllowAIArt:    in.AllowAIArt,
+		WikimediaMode: in.WikimediaMode,
+	}
+
+	sp, err := wp.selectMCPSearchProvider(in, buildReq, exclude)
+	if err != nil {
+		return api.MCPQueryInfo{}, err
+	}
+	providerID := sp.ID()
+
+	targetKeys, err := wp.resolveMCPDisplayTargets(in.Displays)
+	if err != nil {
+		return api.MCPQueryInfo{}, err
+	}
+	targetedMonitors := wp.targetedMonitorsForKeys(targetKeys)
+
+	lowerQ := strings.ToLower(strings.TrimSpace(buildReq.Query))
 	isHTTP := strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://")
-	if providerID == "Pexels" && strings.TrimSpace(normalized.Orientation) == "" && !isHTTP {
-		normalized.Orientation = InferMCPTargetOrientation(wp.targetedMonitorsForKeys(targetKeys))
+	if strings.TrimSpace(buildReq.Orientation) == "" && !isHTTP {
+		buildReq.Orientation = InferMCPTargetOrientation(targetedMonitors)
 	}
 
-	rawForParse, desc, err := CompileMCPQueryInput(normalized, providerID)
+	var parsedURL, desc string
+	if len(exclude) > 0 {
+		ep := sp.(provider.ExclusionQueryProvider)
+		parsedURL, desc, err = ep.BuildSearchQueryWithExclusions(buildReq, exclude)
+	} else {
+		parsedURL, desc, err = sp.BuildSearchQuery(buildReq)
+	}
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}
-	parsedURL, err := prov.ParseURL(rawForParse)
-	if err != nil {
-		return api.MCPQueryInfo{}, err
-	}
 
-	wantActive := normalized.Active == nil || *normalized.Active
+	wantActive := in.Active == nil || *in.Active
 	candidateID := GenerateQueryID(providerID + ":" + parsedURL)
 	if existing, exists := wp.cfg.GetQuery(candidateID); exists {
-		return wp.upsertExistingMCPQuery(existing, normalized, targetKeys, wantActive)
+		return wp.upsertExistingMCPQuery(existing, in, targetKeys, wantActive)
+	}
+
+	if wantActive {
+		if err := wp.preflightMCPSearchQuery(sp, parsedURL, targetedMonitors); err != nil {
+			return api.MCPQueryInfo{}, err
+		}
 	}
 
 	// When pinning an active query to specific displays, add inactive first so TargetMonitors
@@ -1134,7 +1195,7 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 	}
 
 	armedShow := false
-	if normalized.ShowWhenReady && wantActive && !wp.IsFocusModeActive() {
+	if in.ShowWhenReady && wantActive && !wp.IsFocusModeActive() {
 		wp.requestShowQueryWhenReady(id, targetKeys)
 		armedShow = true
 	}

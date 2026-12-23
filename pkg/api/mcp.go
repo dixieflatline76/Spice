@@ -85,21 +85,22 @@ type MCPQueryListSnapshot struct {
 	Queries                  []MCPQueryInfo `json:"queries"`
 }
 
-// MCPAddQueryRequest specifies a natural-language or URL query to add to Wallhaven, Pexels, or Wikimedia Commons.
+// MCPAddQueryRequest specifies a natural-language or URL query to add to a search-capable provider.
 type MCPAddQueryRequest struct {
-	Provider      string `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice picks the best configured source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, or wikimedia."`
-	Query         string `json:"query" jsonschema:"Plain keywords (e.g. 'waterfall landscape', 'cyberpunk rainy night') or a wallhaven.cc, pexels.com, or commons.wikimedia.org URL."`
-	Style         string `json:"style,omitempty" jsonschema:"Optional content style when provider is omitted/auto: photo (real-world photography; uses Pexels if configured, else Wallhaven), digital_art (widescreen/ultrawide wallpapers, sci-fi, abstract, gaming), anime (anime/manga art), or classic_art (historical paintings, prints, landmarks via Wikimedia Commons)."`
-	ShowWhenReady bool   `json:"show_when_ready,omitempty" jsonschema:"Set true ONLY when the user asks to put/show the new topic on screen right now; leave false when adding to their rotation mix. When true, targeted displays update automatically as soon as the first compatible wallpaper downloads (do NOT call control_rotation next right now)."`
-	Description   string `json:"description,omitempty" jsonschema:"Optional label shown in Spice Preferences."`
-	Displays      []int  `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers to pin (e.g. [1]); omit or [] for All Displays."`
-	Active        *bool  `json:"active,omitempty" jsonschema:"Activate and start fetching immediately (default true)."`
-	Sorting       string `json:"sorting,omitempty" jsonschema:"Wallhaven sort: toplist (default), favorites, random, date_added, views, or relevance."`
-	TopRange      string `json:"top_range,omitempty" jsonschema:"Wallhaven toplist window: 1d, 3d, 1w, 1M, 3M, 6M (default), or 1y."`
-	IncludeAnime  bool   `json:"include_anime,omitempty" jsonschema:"Wallhaven categories: false (General only) or true (General + Anime)."`
-	AllowAIArt    bool   `json:"allow_ai_art,omitempty" jsonschema:"Wallhaven AI filter: false (hide AI art, default) or true (allow AI art)."`
-	Orientation   string `json:"orientation,omitempty" jsonschema:"Pexels orientation override: landscape, portrait, or square (auto-matched to pinned display orientation when omitted)."`
-	WikimediaMode string `json:"wikimedia_mode,omitempty" jsonschema:"Wikimedia keyword mode: search (default), category, or page."`
+	Provider      string   `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice selects the best capable source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, or wikimedia."`
+	Query         string   `json:"query" jsonschema:"Concise 1-2 core positive subject keywords (e.g. 'waterfall', 'cyberpunk neon', 'misty pine forest') or a browser URL. Put negative exclusions in exclude rather than writing long multi-word sentences."`
+	Exclude       []string `json:"exclude,omitempty" jsonschema:"Optional negative subjects/tags to exclude when the user says 'no X' or 'without Y' (e.g. ['people', 'text', 'cars']). Automatically routes to an exclusion-capable source."`
+	Style         string   `json:"style,omitempty" jsonschema:"Optional visual medium when provider is omitted/auto: photo (real-world photography), digital_art (widescreen/ultrawide wallpapers, sci-fi, abstract, gaming), anime (anime/manga art), or classic_art (historical paintings, prints, landmarks)."`
+	ShowWhenReady bool     `json:"show_when_ready,omitempty" jsonschema:"Set true ONLY when the user asks to put/show the new topic on screen right now; leave false when adding to their rotation mix. When true, targeted displays update automatically as soon as the first compatible wallpaper downloads (do NOT call control_rotation next right now)."`
+	Description   string   `json:"description,omitempty" jsonschema:"Optional label shown in Spice Preferences."`
+	Displays      []int    `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers to pin (e.g. [1]); omit or [] for All Displays."`
+	Active        *bool    `json:"active,omitempty" jsonschema:"Activate and start fetching immediately (default true)."`
+	Sorting       string   `json:"sorting,omitempty" jsonschema:"Wallhaven sort: favorites (default, all-time), toplist, random, date_added, views, or relevance."`
+	TopRange      string   `json:"top_range,omitempty" jsonschema:"Wallhaven toplist window (only used when sorting=toplist): 1d, 3d, 1w, 1M, 3M, 6M (default), or 1y."`
+	IncludeAnime  bool     `json:"include_anime,omitempty" jsonschema:"Wallhaven categories: false (General only) or true (General + Anime)."`
+	AllowAIArt    bool     `json:"allow_ai_art,omitempty" jsonschema:"Wallhaven AI filter: false (hide AI art, default) or true (allow AI art)."`
+	Orientation   string   `json:"orientation,omitempty" jsonschema:"Pexels orientation override: landscape, portrait, or square (auto-matched to pinned display orientation when omitted)."`
+	WikimediaMode string   `json:"wikimedia_mode,omitempty" jsonschema:"Wikimedia keyword mode: search (default), category, or page."`
 }
 
 // MCPManageQueryRequest enables, disables, retargets displays, or removes an existing query by ID.
@@ -308,12 +309,12 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "add_wallpaper_query",
-		Description: "Add a wallpaper topic, vibe, or browser URL to Spice's rotation with automatic source selection and optional per-display pinning. Leave provider omitted (auto) and set style (photo, digital_art, anime, classic_art) from the user's request — never ask the user to choose between Wallhaven, Pexels, or Wikimedia unless they name one.",
+		Description: "Add a wallpaper topic, vibe, or browser URL to Spice's rotation with automatic capability-based source selection, optional negative tag exclusions (exclude), and per-display pinning. Leave provider omitted (auto), use 1-2 concise core keywords in query, put any 'no X / without Y' terms in exclude, and never ask the user to choose a provider unless they name one. Active queries are verified before saving; if 0 compatible matches are found, retry with 1-2 broader keywords.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in MCPAddQueryRequest) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
 		}
-		if strings.TrimSpace(in.Query) == "" {
+		if strings.TrimSpace(in.Query) == "" && len(in.Exclude) == 0 {
 			return mcpErrorResult("query is required (keywords or URL)"), nil, nil
 		}
 		info, err := ctrl.AddWallpaperQuery(in)

@@ -3,7 +3,9 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
@@ -355,6 +357,76 @@ type ResolutionAwareProvider interface {
 	ImageProvider
 	// WithResolution returns a new search query URL constrained to at least (width, height) if no user resolution filter is already present.
 	WithResolution(apiURL string, width, height int) string
+}
+
+// QueryStyle classifies the visual medium of a natural-language wallpaper request.
+type QueryStyle string
+
+const (
+	QueryStyleAuto       QueryStyle = ""
+	QueryStylePhoto      QueryStyle = "photo"
+	QueryStyleDigitalArt QueryStyle = "digital_art"
+	QueryStyleAnime      QueryStyle = "anime"
+	QueryStyleClassicArt QueryStyle = "classic_art"
+)
+
+// NormalizeQueryStyle maps user/LLM style synonyms onto canonical QueryStyle constants.
+func NormalizeQueryStyle(raw string) (QueryStyle, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return QueryStyleAuto, nil
+	case "photo", "photography":
+		return QueryStylePhoto, nil
+	case "digital_art", "digital", "wallpaper", "abstract", "scifi", "sci-fi", "gaming":
+		return QueryStyleDigitalArt, nil
+	case "anime":
+		return QueryStyleAnime, nil
+	case "classic_art", "art", "fine_art", "museum", "encyclopedic":
+		return QueryStyleClassicArt, nil
+	default:
+		return "", fmt.Errorf("unsupported style %q (valid: photo, digital_art, anime, classic_art)", raw)
+	}
+}
+
+// QueryBuildRequest carries provider-agnostic search intent from MCP or natural-language UI.
+type QueryBuildRequest struct {
+	Query         string     // Concise positive subject keywords, provider DSL, or direct HTTP(S) URL
+	Style         QueryStyle // Canonical normalized visual style (photo, digital_art, anime, classic_art, or "")
+	Orientation   string     // Optional orientation hint ("landscape", "portrait", "square", or "")
+	Description   string     // Optional human-readable label override
+	Sorting       string     // Optional provider sort override
+	TopRange      string     // Optional time-window override (when sorting uses a time range)
+	IncludeAnime  bool       // Include anime category when supported
+	AllowAIArt    bool       // Allow AI-generated art when supported
+	WikimediaMode string     // Optional encyclopedic mode ("search", "category", "page")
+}
+
+// SearchQueryProvider is an optional capability interface for providers that compile
+// natural-language keyword searches or pasted web URLs into canonical saved API URLs.
+type SearchQueryProvider interface {
+	ImageProvider
+	// QueryAliases returns lowercase identifier aliases accepted in API/MCP requests (e.g. ["wallhaven"]).
+	// The first element is the canonical public slug advertised in available_search_providers.
+	QueryAliases() []string
+	// IsSearchReady reports whether the provider has any required credentials configured
+	// to execute new user searches right now, plus an actionable message when false.
+	IsSearchReady() (ready bool, reason string)
+	// MatchesQueryURL reports whether rawURL is an HTTP(S) URL belonging to this provider's domain(s).
+	MatchesQueryURL(rawURL string) bool
+	// MatchesNativeSyntax reports whether a non-URL request uses provider-specific flags or DSL prefixes.
+	MatchesNativeSyntax(req QueryBuildRequest) bool
+	// SupportsQueryStyle returns an affinity score for style (0 = unsupported; higher score wins when auto-routing).
+	SupportsQueryStyle(style QueryStyle) int
+	// BuildSearchQuery compiles a positive search request or direct provider URL into a canonical saved API URL and label.
+	BuildSearchQuery(req QueryBuildRequest) (apiURL string, description string, err error)
+}
+
+// ExclusionQueryProvider is an optional capability extension for SearchQueryProviders
+// whose search engine natively supports negative tag/keyword exclusions (e.g. Wallhaven -tag).
+type ExclusionQueryProvider interface {
+	SearchQueryProvider
+	// BuildSearchQueryWithExclusions compiles a search request together with negative exclusion terms/tags.
+	BuildSearchQueryWithExclusions(req QueryBuildRequest, exclude []string) (apiURL string, description string, err error)
 }
 
 // HeaderProvider is an optional interface for providers that need custom headers for image downloads.
