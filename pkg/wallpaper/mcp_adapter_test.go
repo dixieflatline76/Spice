@@ -935,7 +935,9 @@ func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 			},
 			"Pexels": &mcpStubQueryProvider{
 				id: "Pexels", title: "Pexels", supportsUser: true,
-				parseFn: func(raw string) (string, error) { return "https://api.pexels.com/v1/search?query=forest", nil },
+				parseFn: func(raw string) (string, error) {
+					return strings.Replace(raw, "https://www.pexels.com/search/", "https://api.pexels.com/v1/search?raw=", 1), nil
+				},
 			},
 			"Wikimedia": &mcpStubQueryProvider{
 				id: "Wikimedia", title: "Wikimedia Commons", supportsUser: true,
@@ -1015,18 +1017,30 @@ func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 	assert.Equal(t, []int{2}, whInfo.TargetDisplays)
 	assert.Equal(t, []string{mon1.DeviceKey()}, fullCfg.GetQueryTargetMonitors(whInfo.ID))
 
-	// Duplicate pinned active query and duplicate unpinned query both surface error cleanly
-	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+	// Re-adding an existing query is an idempotent upsert (updates pinning/re-enables cleanly instead of failing)
+	dupPinned, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
 		Provider: "wallhaven",
 		Query:    "cyberpunk rain",
 		Displays: []int{2},
 	})
-	assert.ErrorContains(t, err, "duplicate query")
-	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+	require.NoError(t, err)
+	assert.Equal(t, whInfo.ID, dupPinned.ID)
+	assert.True(t, dupPinned.AlreadyExisted)
+	assert.Equal(t, []int{2}, dupPinned.TargetDisplays)
+
+	require.NoError(t, fullCfg.DisableImageQuery(whInfo.ID))
+	dupReEnabled, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
 		Provider: "wallhaven",
 		Query:    "cyberpunk rain",
+		Displays: []int{0}, // retarget to All Displays and re-enable
 	})
-	assert.ErrorContains(t, err, "duplicate query")
+	require.NoError(t, err)
+	assert.Equal(t, whInfo.ID, dupReEnabled.ID)
+	assert.True(t, dupReEnabled.AlreadyExisted)
+	assert.True(t, dupReEnabled.Active)
+	assert.Empty(t, dupReEnabled.TargetDisplays)
+	// Restore Display 2 pin so subsequent assertions remain consistent
+	require.NoError(t, fullCfg.SetQueryTargetMonitors(whInfo.ID, []string{mon1.DeviceKey()}))
 
 	// Add inactive Wikimedia query pinned to Display 1
 	wantInactive := false
@@ -1193,4 +1207,474 @@ func TestConfigAndPlugin_MCPAccessModeAndPortPersistence(t *testing.T) {
 	liteWP.SetMCPPort(49700)
 	assert.Equal(t, api.MCPAccessDisabled, liteWP.GetMCPAccessMode())
 	assert.Equal(t, api.DefaultMCPPort, liteWP.GetMCPPort())
+}
+
+func TestMonitorController_ShowQueryWhenReady(t *testing.T) {
+	// Nil safety & full-channel latest-wins overwrite on RequestShowQueryWhenReady
+	var nilMC *MonitorController
+	nilMC.RequestShowQueryWhenReady("q-nil")
+	(&MonitorController{}).RequestShowQueryWhenReady("q-nochan")
+
+	buf1MC := &MonitorController{ShowQueryChan: make(chan string, 1)}
+	buf1MC.RequestShowQueryWhenReady("q-stale")
+	buf1MC.RequestShowQueryWhenReady("q-latest")
+	assert.Equal(t, "q-latest", <-buf1MC.ShowQueryChan)
+
+	tmpDir := t.TempDir()
+	makeFile := func(name string) string {
+		p := filepath.Join(tmpDir, name)
+		require.NoError(t, os.WriteFile(p, []byte("fake-jpg"), 0600))
+		return p
+	}
+
+	cfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+	qOldID, err := cfg.AddProviderQuery("Old", "https://wallhaven.cc/api/v1/search?q=old", "Wallhaven", true, false)
+	require.NoError(t, err)
+	qWaterID, err := cfg.AddProviderQuery("Waterfalls", "https://wallhaven.cc/api/v1/search?q=waterfalls", "Wallhaven", true, false)
+	require.NoError(t, err)
+	qStreamID, err := cfg.AddProviderQuery("Stream", "https://wallhaven.cc/api/v1/search?q=stream", "Wallhaven", true, false)
+	require.NoError(t, err)
+	qCancelID, err := cfg.AddProviderQuery("Cancel", "https://wallhaven.cc/api/v1/search?q=cancel", "Wallhaven", true, false)
+	require.NoError(t, err)
+	qDisabledID, err := cfg.AddProviderQuery("Disabled", "https://wallhaven.cc/api/v1/search?q=disabled", "Wallhaven", false, false)
+	require.NoError(t, err)
+
+	mon0 := Monitor{ID: 0, Name: "Landscape", DevicePath: "dev-0", Rect: image.Rect(0, 0, 1920, 1080), Primary: true}
+	mon1 := Monitor{ID: 1, Name: "Portrait", DevicePath: "dev-1", Rect: image.Rect(1920, 0, 3000, 1920)}
+	recOS := newRecordingOS([]Monitor{mon0, mon1})
+	store := NewImageStore()
+	store.SetOS(recOS)
+
+	wp := &Plugin{cfg: cfg, os: recOS, store: store}
+
+	applied0 := make(chan string, 16)
+	applied1 := make(chan string, 16)
+	mc0 := NewMonitorController(0, mon0, store, nil, recOS, cfg, nil)
+	mc1 := NewMonitorController(1, mon1, store, nil, recOS, cfg, nil)
+	mc0.ClaimImage = wp.claimImage
+	mc1.ClaimImage = wp.claimImage
+	mc0.OnWallpaperChanged = func(img provider.Image, _ int) { applied0 <- img.ID }
+	mc1.OnWallpaperChanged = func(img provider.Image, _ int) { applied1 <- img.ID }
+
+	// Seed old wallpaper + immediate waterfall wallpaper
+	oldPath := makeFile("old.jpg")
+	waterPath := makeFile("water1.jpg")
+	store.Add(provider.Image{
+		ID:            "Wallhaven_old1",
+		SourceQueryID: qOldID,
+		FilePath:      oldPath,
+		DerivativePaths: map[string]string{
+			"1920x1080": oldPath,
+			"1080x1920": oldPath,
+		},
+	})
+	store.Add(provider.Image{
+		ID:            "Wallhaven_water1",
+		SourceQueryID: qWaterID,
+		FilePath:      waterPath,
+		DerivativePaths: map[string]string{
+			"1920x1080": waterPath,
+			"1080x1920": waterPath,
+		},
+	})
+
+	mc0.Start()
+	mc1.Start()
+	defer mc0.Stop()
+	defer mc1.Stop()
+
+	waitApplied := func(ch <-chan string) string {
+		t.Helper()
+		select {
+		case id := <-ch:
+			return id
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for wallpaper application")
+			return ""
+		}
+	}
+
+	// 1. Immediate cache hit on ShowQueryChan
+	mc0.RequestShowQueryWhenReady(qWaterID)
+	assert.Equal(t, "Wallhaven_water1", waitApplied(applied0))
+
+	// Re-arming for the same already-shown query is a clean no-op (clears pendingShowQueryID)
+	mc0.RequestShowQueryWhenReady(qWaterID)
+	// Disabled query clears pendingShowQueryID immediately without applying
+	mc0.RequestShowQueryWhenReady(qDisabledID)
+
+	// 2. Deferred arrival via <-updateCh + cross-monitor de-duplication
+	mc0.RequestShowQueryWhenReady(qStreamID)
+	mc1.RequestShowQueryWhenReady(qStreamID)
+
+	// Unrelated image must NOT trigger either monitor
+	otherPath := makeFile("other.jpg")
+	store.Add(provider.Image{
+		ID:            "Wallhaven_other1",
+		SourceQueryID: qOldID,
+		FilePath:      otherPath,
+		DerivativePaths: map[string]string{
+			"1920x1080": otherPath,
+			"1080x1920": otherPath,
+		},
+	})
+
+	// Add two distinct stream images: mc0 and mc1 should each claim a distinct one
+	s1Path := makeFile("stream1.jpg")
+	s2Path := makeFile("stream2.jpg")
+	store.Add(provider.Image{
+		ID:            "Wallhaven_stream1",
+		SourceQueryID: qStreamID,
+		FilePath:      s1Path,
+		DerivativePaths: map[string]string{
+			"1920x1080": s1Path,
+			"1080x1920": s1Path,
+		},
+	})
+	store.Add(provider.Image{
+		ID:            "Wallhaven_stream2",
+		SourceQueryID: qStreamID,
+		FilePath:      s2Path,
+		DerivativePaths: map[string]string{
+			"1920x1080": s2Path,
+			"1080x1920": s2Path,
+		},
+	})
+
+	got0 := waitApplied(applied0)
+	got1 := waitApplied(applied1)
+	assert.Contains(t, []string{"Wallhaven_stream1", "Wallhaven_stream2"}, got0)
+	assert.Contains(t, []string{"Wallhaven_stream1", "Wallhaven_stream2"}, got1)
+	assert.NotEqual(t, got0, got1, "ClaimImage must prevent both monitors from showing the same newly arrived image")
+
+	// 3. Cancellation on manual CmdNext: armed pending query must NOT hijack after manual next
+	mc0.RequestShowQueryWhenReady(qCancelID)
+	mc0.Commands <- CmdNext
+	_ = waitApplied(applied0)
+
+	cancelPath := makeFile("cancel1.jpg")
+	store.Add(provider.Image{
+		ID:            "Wallhaven_cancel1",
+		SourceQueryID: qCancelID,
+		FilePath:      cancelPath,
+		DerivativePaths: map[string]string{
+			"1920x1080": cancelPath,
+		},
+	})
+	// Synchronize actor via CmdSyncState to prove <-updateCh was processed without switching to Wallhaven_cancel1
+	mc0.Commands <- CmdSyncState
+	assert.Eventually(t, func() bool {
+		mc0.mu.RLock()
+		defer mc0.mu.RUnlock()
+		return mc0.pendingShowQueryID == ""
+	}, time.Second, 10*time.Millisecond)
+	mc0.mu.RLock()
+	cur0 := mc0.State.CurrentID
+	mc0.mu.RUnlock()
+	assert.NotEqual(t, "Wallhaven_cancel1", cur0)
+
+	// 4. Cancellation on CmdFocusModeOn + CmdBlock, plus tryShowPendingQueryLocked guard edge cases
+	mc0.RequestShowQueryWhenReady(qCancelID)
+	mc0.Commands <- CmdFocusModeOn
+	assert.Eventually(t, func() bool {
+		mc0.mu.RLock()
+		defer mc0.mu.RUnlock()
+		return mc0.State.FocusMode && mc0.pendingShowQueryID == ""
+	}, time.Second, 10*time.Millisecond)
+	mc0.mu.Lock()
+	assert.False(t, mc0.tryShowPendingQueryLocked())
+	mc0.mu.Unlock()
+	mc0.Commands <- CmdFocusModeOff
+	mc0.RequestShowQueryWhenReady(qCancelID)
+	mc0.Commands <- CmdBlock
+	assert.Eventually(t, func() bool {
+		mc0.mu.RLock()
+		defer mc0.mu.RUnlock()
+		return !mc0.State.FocusMode && mc0.pendingShowQueryID == ""
+	}, time.Second, 10*time.Millisecond)
+
+	// Missing-file candidate in tryShowPendingQueryLocked gracefully falls through to next candidate / returns false
+	qMissingID, err := cfg.AddProviderQuery("Missing", "https://wallhaven.cc/api/v1/search?q=missing", "Wallhaven", true, false)
+	require.NoError(t, err)
+	store.Add(provider.Image{
+		ID:            "Wallhaven_missing1",
+		SourceQueryID: qMissingID,
+		FilePath:      filepath.Join(tmpDir, "does-not-exist.jpg"),
+		DerivativePaths: map[string]string{
+			"1920x1080": filepath.Join(tmpDir, "does-not-exist.jpg"),
+		},
+	})
+	mc0.mu.Lock()
+	mc0.pendingShowQueryID = qMissingID
+	assert.False(t, mc0.tryShowPendingQueryLocked())
+	mc0.pendingShowQueryID = ""
+	mc0.mu.Unlock()
+}
+
+func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
+	// 1. ResolveMCPQueryProvider table tests
+	resolveCases := []struct {
+		name         string
+		in           api.MCPAddQueryRequest
+		pexelsKey    bool
+		wantProv     string
+		wantAnime    bool
+		wantErrMatch string
+	}{
+		{
+			name:      "default photo uses Pexels when configured",
+			in:        api.MCPAddQueryRequest{Query: "waterfall landscapes"},
+			pexelsKey: true,
+			wantProv:  "Pexels",
+		},
+		{
+			name:      "photo style falls back to Wallhaven when Pexels unconfigured",
+			in:        api.MCPAddQueryRequest{Provider: "auto", Query: "waterfall landscapes", Style: "photo"},
+			pexelsKey: false,
+			wantProv:  "Wallhaven",
+		},
+		{
+			name:      "photography alias uses Pexels when configured",
+			in:        api.MCPAddQueryRequest{Query: "autumn forest", Style: "photography"},
+			pexelsKey: true,
+			wantProv:  "Pexels",
+		},
+		{
+			name:      "digital_art routes to Wallhaven even when Pexels configured",
+			in:        api.MCPAddQueryRequest{Provider: "auto", Query: "cyberpunk neon", Style: "digital_art"},
+			pexelsKey: true,
+			wantProv:  "Wallhaven",
+		},
+		{
+			name:      "anime style routes to Wallhaven and sets IncludeAnime",
+			in:        api.MCPAddQueryRequest{Query: "Studio Ghibli", Style: "anime"},
+			pexelsKey: true,
+			wantProv:  "Wallhaven",
+			wantAnime: true,
+		},
+		{
+			name:      "classic_art routes to Wikimedia",
+			in:        api.MCPAddQueryRequest{Query: "Hokusai woodblock prints", Style: "classic_art"},
+			pexelsKey: true,
+			wantProv:  "Wikimedia",
+		},
+		{
+			name:      "wikimedia category prefix auto-routes to Wikimedia",
+			in:        api.MCPAddQueryRequest{Query: "Category:Waterfalls"},
+			pexelsKey: true,
+			wantProv:  "Wikimedia",
+		},
+		{
+			name:      "wikimedia_mode auto-routes to Wikimedia",
+			in:        api.MCPAddQueryRequest{Query: "Waterfalls", WikimediaMode: "category"},
+			pexelsKey: true,
+			wantProv:  "Wikimedia",
+		},
+		{
+			name:      "Wallhaven sorting hint auto-routes to Wallhaven",
+			in:        api.MCPAddQueryRequest{Query: "minimalist", Sorting: "favorites"},
+			pexelsKey: true,
+			wantProv:  "Wallhaven",
+		},
+		{
+			name:      "URL auto-detects Pexels",
+			in:        api.MCPAddQueryRequest{Query: "https://www.pexels.com/search/waterfalls/"},
+			pexelsKey: true,
+			wantProv:  "Pexels",
+		},
+		{
+			name:      "URL auto-detects Wallhaven",
+			in:        api.MCPAddQueryRequest{Provider: "auto", Query: "https://wallhaven.cc/search?q=waterfall"},
+			pexelsKey: true,
+			wantProv:  "Wallhaven",
+		},
+		{
+			name:      "URL auto-detects Wikimedia",
+			in:        api.MCPAddQueryRequest{Query: "https://commons.wikimedia.org/wiki/Category:Waterfalls"},
+			pexelsKey: true,
+			wantProv:  "Wikimedia",
+		},
+		{
+			name:         "unsupported HTTP URL returns clear error",
+			in:           api.MCPAddQueryRequest{Query: "https://unsplash.com/s/photos/waterfall"},
+			pexelsKey:    true,
+			wantErrMatch: "wallhaven.cc, pexels.com, commons.wikimedia.org",
+		},
+		{
+			name:         "malformed hostless HTTP URL returns invalid URL error",
+			in:           api.MCPAddQueryRequest{Query: "https://"},
+			pexelsKey:    true,
+			wantErrMatch: "invalid URL",
+		},
+		{
+			name:         "unknown style returns validation error",
+			in:           api.MCPAddQueryRequest{Query: "waterfalls", Style: "vaporwave_invalid"},
+			pexelsKey:    true,
+			wantErrMatch: "photo, digital_art, anime, classic_art",
+		},
+		{
+			name:      "explicit wallhaven with anime style sets IncludeAnime",
+			in:        api.MCPAddQueryRequest{Provider: "wallhaven", Query: "ghibli", Style: "anime"},
+			pexelsKey: true,
+			wantProv:  "Wallhaven",
+			wantAnime: true,
+		},
+		{
+			name:         "explicit provider with unknown style errors",
+			in:           api.MCPAddQueryRequest{Provider: "wallhaven", Query: "ghibli", Style: "bogus"},
+			pexelsKey:    true,
+			wantErrMatch: "photo, digital_art, anime, classic_art",
+		},
+	}
+
+	for _, tc := range resolveCases {
+		t.Run(tc.name, func(t *testing.T) {
+			prov, norm, err := ResolveMCPQueryProvider(tc.in, tc.pexelsKey)
+			if tc.wantErrMatch != "" {
+				require.Error(t, err)
+				assert.ErrorContains(t, err, tc.wantErrMatch)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantProv, prov)
+			assert.Equal(t, tc.wantAnime, norm.IncludeAnime)
+		})
+	}
+
+	// 2. InferMCPTargetOrientation unit tests
+	assert.Equal(t, "", InferMCPTargetOrientation(nil))
+	assert.Equal(t, "", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 0, 0)}}))
+	assert.Equal(t, "landscape", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 3440, 1440)}}))
+	assert.Equal(t, "portrait", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 1600, 2560)}}))
+	assert.Equal(t, "square", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 1080, 1080)}}))
+	assert.Equal(t, "", InferMCPTargetOrientation([]Monitor{
+		{Rect: image.Rect(0, 0, 3440, 1440)},
+		{Rect: image.Rect(3440, 0, 5040, 2560)},
+	}))
+
+	// 3. End-to-end AddWallpaperQuery, ListWallpaperQueries AvailableSearchProviders, auto-orientation & ShowWhenReady
+	fullCfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "dev-0", Rect: image.Rect(0, 0, 3440, 1440), Primary: true}
+	mon1 := Monitor{ID: 1, Name: "Vertical", DevicePath: "dev-1", Rect: image.Rect(3440, 0, 5040, 2560)}
+	recOS := newRecordingOS([]Monitor{mon0, mon1})
+
+	wp := &Plugin{
+		cfg:                fullCfg,
+		os:                 recOS,
+		Monitors:           make(map[int]*MonitorController),
+		fetchingInProgress: util.NewSafeBool(),
+		gateSuppressed:     util.NewSafeBoolWithValue(true),
+		providers: map[string]provider.ImageProvider{
+			"Wallhaven": &mcpStubQueryProvider{
+				id: "Wallhaven", title: "Wallhaven", supportsUser: true,
+				parseFn: func(raw string) (string, error) {
+					return strings.Replace(raw, "https://wallhaven.cc/search", "https://wallhaven.cc/api/v1/search", 1), nil
+				},
+			},
+			"Pexels": &mcpStubQueryProvider{
+				id: "Pexels", title: "Pexels", supportsUser: true,
+				parseFn: func(raw string) (string, error) {
+					return strings.Replace(raw, "https://www.pexels.com/search/", "https://api.pexels.com/v1/search?raw=", 1), nil
+				},
+			},
+			"Wikimedia": &mcpStubQueryProvider{
+				id: "Wikimedia", title: "Wikimedia Commons", supportsUser: true,
+				parseFn: func(raw string) (string, error) { return raw, nil },
+			},
+		},
+	}
+	mc0 := NewMonitorController(0, mon0, nil, nil, recOS, fullCfg, nil)
+	mc1 := NewMonitorController(1, mon1, nil, nil, recOS, fullCfg, nil)
+	wp.Monitors[0] = mc0
+	wp.Monitors[1] = mc1
+
+	// Without Pexels API key: AvailableSearchProviders omits pexels, and omitted provider falls back to Wallhaven
+	fullCfg.SetPexelsAPIKey("")
+	snapNoKey, err := wp.ListWallpaperQueries("", false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"wallhaven", "wikimedia"}, snapNoKey.AvailableSearchProviders)
+
+	whFallback, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query: "waterfall landscapes",
+		Style: "photo",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Wallhaven", whFallback.Provider)
+	assert.False(t, whFallback.AlreadyExisted)
+	assert.False(t, whFallback.ShowWhenReady)
+	assert.Contains(t, whFallback.StatusNote, "Added to active rotation")
+
+	// With Pexels API key: AvailableSearchProviders includes pexels
+	fullCfg.SetPexelsAPIKey("test-pexels-key")
+	snapWithKey, err := wp.ListWallpaperQueries("", false)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"wallhaven", "pexels", "wikimedia"}, snapWithKey.AvailableSearchProviders)
+
+	// Mixed connected displays (All Displays) -> Pexels URL has NO orientation filter
+	pxAll, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:         "waterfall landscapes",
+		Style:         "photo",
+		ShowWhenReady: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Pexels", pxAll.Provider)
+	assert.NotContains(t, pxAll.URL, "orientation=")
+	assert.True(t, pxAll.ShowWhenReady)
+	assert.Contains(t, pxAll.StatusNote, "do not call control_rotation next")
+	assert.Equal(t, pxAll.ID, <-mc0.ShowQueryChan)
+	assert.Equal(t, pxAll.ID, <-mc1.ShowQueryChan)
+
+	// Pinned to Display 1 (3440x1440 landscape) -> orientation=landscape and arms ONLY mc0
+	pxLand, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:         "misty mountains",
+		Displays:      []int{1},
+		ShowWhenReady: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Pexels", pxLand.Provider)
+	assert.Contains(t, pxLand.URL, "orientation=landscape")
+	assert.Equal(t, pxLand.ID, <-mc0.ShowQueryChan)
+	assert.Empty(t, mc1.ShowQueryChan)
+
+	// Pinned to Display 2 (1600x2560 portrait) -> orientation=portrait and arms ONLY mc1
+	pxPort, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:    "forest path",
+		Displays: []int{2},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Pexels", pxPort.Provider)
+	assert.Contains(t, pxPort.URL, "orientation=portrait")
+
+	// Explicit Orientation wins over inferred display orientation
+	pxExplicit, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:       "zen garden",
+		Displays:    []int{1},
+		Orientation: "square",
+	})
+	require.NoError(t, err)
+	assert.Contains(t, pxExplicit.URL, "orientation=square")
+
+	// Idempotent duplicate upsert with ShowWhenReady arms mc0 immediately
+	pxDup, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:         "misty mountains",
+		Displays:      []int{1},
+		ShowWhenReady: true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, pxLand.ID, pxDup.ID)
+	assert.True(t, pxDup.AlreadyExisted)
+	assert.True(t, pxDup.ShowWhenReady)
+	assert.Equal(t, pxLand.ID, <-mc0.ShowQueryChan)
+
+	// Focus Mode active: ShowWhenReady does NOT arm monitors and reports ShowWhenReady=false
+	wp.focusModeActive.Store(true)
+	pxFocus, err := wp.AddWallpaperQuery(api.MCPAddQueryRequest{
+		Query:         "quiet desert",
+		Displays:      []int{1},
+		ShowWhenReady: true,
+	})
+	require.NoError(t, err)
+	assert.False(t, pxFocus.ShowWhenReady)
+	assert.Empty(t, mc0.ShowQueryChan)
+	wp.focusModeActive.Store(false)
 }

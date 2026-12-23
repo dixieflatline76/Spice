@@ -73,18 +73,24 @@ type MCPQueryInfo struct {
 	Removable              bool   `json:"removable"`
 	TargetDisplays         []int  `json:"target_displays,omitempty"` // Empty means All Displays
 	HasDisconnectedTargets bool   `json:"has_disconnected_targets,omitempty"`
+	AlreadyExisted         bool   `json:"already_existed,omitempty"`
+	ShowWhenReady          bool   `json:"show_when_ready,omitempty"`
+	StatusNote             string `json:"status_note,omitempty"`
 }
 
 // MCPQueryListSnapshot wraps the list of configured wallpaper queries.
 type MCPQueryListSnapshot struct {
-	Count   int            `json:"count"`
-	Queries []MCPQueryInfo `json:"queries"`
+	Count                    int            `json:"count"`
+	AvailableSearchProviders []string       `json:"available_search_providers,omitempty"`
+	Queries                  []MCPQueryInfo `json:"queries"`
 }
 
 // MCPAddQueryRequest specifies a natural-language or URL query to add to Wallhaven, Pexels, or Wikimedia Commons.
 type MCPAddQueryRequest struct {
-	Provider      string `json:"provider" jsonschema:"Target source: wallhaven, pexels, or wikimedia."`
-	Query         string `json:"query" jsonschema:"Plain keywords (e.g. 'cyberpunk rainy night') or a wallhaven.cc, pexels.com, or commons.wikimedia.org URL."`
+	Provider      string `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice picks the best configured source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, or wikimedia."`
+	Query         string `json:"query" jsonschema:"Plain keywords (e.g. 'waterfall landscape', 'cyberpunk rainy night') or a wallhaven.cc, pexels.com, or commons.wikimedia.org URL."`
+	Style         string `json:"style,omitempty" jsonschema:"Optional content style when provider is omitted/auto: photo (real-world photography; uses Pexels if configured, else Wallhaven), digital_art (widescreen/ultrawide wallpapers, sci-fi, abstract, gaming), anime (anime/manga art), or classic_art (historical paintings, prints, landmarks via Wikimedia Commons)."`
+	ShowWhenReady bool   `json:"show_when_ready,omitempty" jsonschema:"Set true ONLY when the user asks to put/show the new topic on screen right now; leave false when adding to their rotation mix. When true, targeted displays update automatically as soon as the first compatible wallpaper downloads (do NOT call control_rotation next right now)."`
 	Description   string `json:"description,omitempty" jsonschema:"Optional label shown in Spice Preferences."`
 	Displays      []int  `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers to pin (e.g. [1]); omit or [] for All Displays."`
 	Active        *bool  `json:"active,omitempty" jsonschema:"Activate and start fetching immediately (default true)."`
@@ -92,7 +98,7 @@ type MCPAddQueryRequest struct {
 	TopRange      string `json:"top_range,omitempty" jsonschema:"Wallhaven toplist window: 1d, 3d, 1w, 1M, 3M, 6M (default), or 1y."`
 	IncludeAnime  bool   `json:"include_anime,omitempty" jsonschema:"Wallhaven categories: false (General only) or true (General + Anime)."`
 	AllowAIArt    bool   `json:"allow_ai_art,omitempty" jsonschema:"Wallhaven AI filter: false (hide AI art, default) or true (allow AI art)."`
-	Orientation   string `json:"orientation,omitempty" jsonschema:"Pexels orientation: landscape, portrait, or square."`
+	Orientation   string `json:"orientation,omitempty" jsonschema:"Pexels orientation override: landscape, portrait, or square (auto-matched to pinned display orientation when omitted)."`
 	WikimediaMode string `json:"wikimedia_mode,omitempty" jsonschema:"Wikimedia keyword mode: search (default), category, or page."`
 }
 
@@ -302,13 +308,10 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "add_wallpaper_query",
-		Description: "Add a custom wallpaper search, category, or collection query to Wallhaven, Pexels, or Wikimedia Commons from plain keywords or a browser URL, with optional per-display pinning.",
+		Description: "Add a wallpaper topic, vibe, or browser URL to Spice's rotation with automatic source selection and optional per-display pinning. Leave provider omitted (auto) and set style (photo, digital_art, anime, classic_art) from the user's request — never ask the user to choose between Wallhaven, Pexels, or Wikimedia unless they name one.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in MCPAddQueryRequest) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
-		}
-		if strings.TrimSpace(in.Provider) == "" {
-			return mcpErrorResult("provider is required (wallhaven, pexels, or wikimedia)"), nil, nil
 		}
 		if strings.TrimSpace(in.Query) == "" {
 			return mcpErrorResult("query is required (keywords or URL)"), nil, nil

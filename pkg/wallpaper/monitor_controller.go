@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,6 +125,7 @@ type MonitorController struct {
 	Monitor            Monitor
 	Commands           chan Command
 	TuningChan         chan provider.TuningOptions
+	ShowQueryChan      chan string
 	State              *MonitorState
 	Store              StoreInterface
 	fm                 *FileManager
@@ -143,6 +145,7 @@ type MonitorController struct {
 	// Nil disables cross-monitor de-duplication.
 	ClaimImage           func(monitorID int, imageID string, force bool) bool
 	pendingUpdate        bool   // Flag to indicate Store content has changed
+	pendingShowQueryID   string // Actor-owned query ID awaiting immediate display on next store update
 	lastQueryFilterEpoch uint64 // Last observed Config.GetQueryFilterEpoch()
 
 	// Lossless 1-entry decoded master cache for rapid tuning/crop nudges (<= 24 MP only, guarded by mc.mu)
@@ -203,6 +206,7 @@ func NewMonitorController(id int, m Monitor, store StoreInterface, fm *FileManag
 		Monitor:              m,
 		Commands:             make(chan Command, 50),
 		TuningChan:           make(chan provider.TuningOptions, 50), // Buffer slightly more to prevent blocking during bursts
+		ShowQueryChan:        make(chan string, 16),
 		Store:                store,
 		fm:                   fm,
 		os:                   os,
@@ -217,6 +221,82 @@ func NewMonitorController(id int, m Monitor, store StoreInterface, fm *FileManag
 			Paused:     paused,
 		},
 	}
+}
+
+// RequestShowQueryWhenReady arms the monitor actor to display the first eligible
+// wallpaper from queryID (immediately if cached, or upon the next store update).
+func (mc *MonitorController) RequestShowQueryWhenReady(queryID string) {
+	if mc == nil || mc.ShowQueryChan == nil {
+		return
+	}
+	select {
+	case mc.ShowQueryChan <- queryID:
+		return
+	default:
+		select {
+		case <-mc.ShowQueryChan:
+		default:
+		}
+		select {
+		case mc.ShowQueryChan <- queryID:
+		default:
+		}
+	}
+}
+
+func (mc *MonitorController) handleShowQuerySignal(queryID string) {
+	for {
+		select {
+		case newer := <-mc.ShowQueryChan:
+			queryID = newer
+		default:
+			mc.mu.Lock()
+			mc.pendingShowQueryID = strings.TrimSpace(queryID)
+			if mc.pendingShowQueryID != "" && !mc.State.FocusMode {
+				mc.tryShowPendingQueryLocked()
+			}
+			mc.mu.Unlock()
+			return
+		}
+	}
+}
+
+// tryShowPendingQueryLocked attempts to apply an eligible unclaimed wallpaper from
+// pendingShowQueryID. Must only be called inside mc.Run() while holding mc.mu.Lock().
+func (mc *MonitorController) tryShowPendingQueryLocked() bool {
+	if mc.pendingShowQueryID == "" || mc.State.FocusMode || mc.Store == nil {
+		return false
+	}
+	if mc.cfg != nil {
+		q, ok := mc.cfg.GetQuery(mc.pendingShowQueryID)
+		if !ok || !q.Active {
+			mc.pendingShowQueryID = ""
+			return false
+		}
+	}
+	resKey := fmt.Sprintf("%dx%d", mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
+	eligible := mc.getEligibleBucketIDs(resKey)
+	for _, id := range eligible {
+		img, ok := mc.Store.GetByID(id)
+		if !ok || img.SourceQueryID != mc.pendingShowQueryID {
+			continue
+		}
+		if id == mc.State.CurrentID {
+			mc.pendingShowQueryID = ""
+			return true
+		}
+		if mc.ClaimImage != nil && !mc.ClaimImage(mc.ID, id, false) {
+			continue
+		}
+		if mc.showImage(id, img) {
+			mc.pendingShowQueryID = ""
+			mc.State.WaitingForImages = false
+			mc.State.ManualRecovery = false
+			mc.State.DuplicateFallback = false
+			return true
+		}
+	}
+	return false
 }
 
 // Start launches the actor loop.
@@ -386,7 +466,8 @@ func (mc *MonitorController) Run(ctx context.Context) {
 			updateCh = mc.Store.GetUpdateChannel()
 			mc.mu.Lock()
 			mc.pendingUpdate = true
-			if !mc.State.FocusMode {
+			appliedPending := mc.pendingShowQueryID != "" && !mc.State.FocusMode && mc.tryShowPendingQueryLocked()
+			if !appliedPending && !mc.State.FocusMode {
 				if mc.State.WaitingForImages {
 					log.Debugf("[Monitor %d] Store updated while starving. Retrying next(manual=%v)...", mc.ID, mc.State.ManualRecovery)
 					mc.next(mc.State.ManualRecovery)
@@ -397,6 +478,11 @@ func (mc *MonitorController) Run(ctx context.Context) {
 				}
 			}
 			mc.mu.Unlock()
+		case queryID, ok := <-mc.ShowQueryChan:
+			if !ok {
+				return
+			}
+			mc.handleShowQuerySignal(queryID)
 		case cmd, ok := <-commandsCh:
 			if !ok {
 				log.Debugf("[Monitor %d] Commands channel closed; stopping controller", mc.ID)
@@ -440,6 +526,7 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 
 	switch cmd {
 	case CmdFocusModeOn:
+		mc.pendingShowQueryID = ""
 		mc.enterFocusMode()
 		return
 	case CmdFocusModeOff:
@@ -465,6 +552,7 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 
 	switch cmd {
 	case CmdNext:
+		mc.pendingShowQueryID = ""
 		if !mc.State.FocusMode {
 			mc.next(true)
 		}
@@ -473,13 +561,17 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 			mc.next(false)
 		}
 	case CmdPrev:
+		mc.pendingShowQueryID = ""
 		if !mc.State.FocusMode {
 			mc.prev()
 		}
 	case CmdDelete:
+		mc.pendingShowQueryID = ""
 		if !mc.State.FocusMode {
 			mc.deleteCurrent()
 		}
+	case CmdBlock:
+		mc.pendingShowQueryID = ""
 	case CmdFavorite:
 		if !mc.State.FocusMode {
 			mc.toggleFavorite()

@@ -616,8 +616,121 @@ func normalizeMCPAddProvider(raw string) (string, error) {
 	case "wikimedia", "wikimedia_commons", "wikimedia commons", "commons":
 		return "Wikimedia", nil
 	default:
-		return "", fmt.Errorf("add_wallpaper_query supports wallhaven, pexels, or wikimedia (got %q); use manage_wallpaper_query to enable/disable or pin existing museum, Google Photos, or Local Folder collections", raw)
+		return "", fmt.Errorf("add_wallpaper_query supports auto, wallhaven, pexels, or wikimedia (got %q); use manage_wallpaper_query to enable/disable or pin existing museum, Google Photos, or Local Folder collections", raw)
 	}
+}
+
+func normalizeMCPQueryStyle(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return "", nil
+	case "photo", "photography":
+		return "photo", nil
+	case "digital_art", "digital", "wallpaper", "abstract", "scifi", "sci-fi", "gaming":
+		return "digital_art", nil
+	case "anime":
+		return "anime", nil
+	case "classic_art", "art", "fine_art", "museum", "encyclopedic", "wikimedia":
+		return "classic_art", nil
+	default:
+		return "", fmt.Errorf("unsupported style %q (valid: photo, digital_art, anime, classic_art)", raw)
+	}
+}
+
+func detectMCPProviderFromURL(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || strings.TrimSpace(u.Host) == "" {
+		return "", fmt.Errorf("invalid URL %q (supported URLs: wallhaven.cc, pexels.com, commons.wikimedia.org)", rawURL)
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case host == "wallhaven.cc" || strings.HasSuffix(host, ".wallhaven.cc") || host == "whvn.cc":
+		return "Wallhaven", nil
+	case host == "pexels.com" || strings.HasSuffix(host, ".pexels.com"):
+		return "Pexels", nil
+	case host == "wikimedia.org" || strings.HasSuffix(host, ".wikimedia.org"):
+		return "Wikimedia", nil
+	default:
+		return "", fmt.Errorf("unsupported URL host %q (supported URLs: wallhaven.cc, pexels.com, commons.wikimedia.org)", u.Host)
+	}
+}
+
+// ResolveMCPQueryProvider resolves the target provider ID and normalizes style-derived
+// query flags when provider is omitted or "auto".
+func ResolveMCPQueryProvider(in api.MCPAddQueryRequest, pexelsConfigured bool) (string, api.MCPAddQueryRequest, error) {
+	norm := in
+	style, err := normalizeMCPQueryStyle(in.Style)
+	if err != nil {
+		return "", norm, err
+	}
+
+	rawProv := strings.TrimSpace(in.Provider)
+	if rawProv != "" && !strings.EqualFold(rawProv, "auto") {
+		providerID, provErr := normalizeMCPAddProvider(rawProv)
+		if provErr != nil {
+			return "", norm, provErr
+		}
+		if providerID == "Wallhaven" && style == "anime" {
+			norm.IncludeAnime = true
+		}
+		return providerID, norm, nil
+	}
+
+	q := strings.TrimSpace(in.Query)
+	lowerQ := strings.ToLower(q)
+	if strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://") {
+		providerID, urlErr := detectMCPProviderFromURL(q)
+		return providerID, norm, urlErr
+	}
+
+	if strings.TrimSpace(in.WikimediaMode) != "" ||
+		strings.HasPrefix(lowerQ, "category:") ||
+		strings.HasPrefix(lowerQ, "page:") ||
+		strings.HasPrefix(lowerQ, "file:") ||
+		strings.HasPrefix(lowerQ, "search:") {
+		return "Wikimedia", norm, nil
+	}
+
+	if style == "anime" {
+		norm.IncludeAnime = true
+		return "Wallhaven", norm, nil
+	}
+	if style == "digital_art" || in.IncludeAnime || in.AllowAIArt ||
+		strings.TrimSpace(in.Sorting) != "" || strings.TrimSpace(in.TopRange) != "" {
+		return "Wallhaven", norm, nil
+	}
+	if style == "classic_art" {
+		return "Wikimedia", norm, nil
+	}
+
+	if pexelsConfigured {
+		return "Pexels", norm, nil
+	}
+	return "Wallhaven", norm, nil
+}
+
+// InferMCPTargetOrientation returns "landscape", "portrait", or "square" when every
+// valid monitor in monitors shares that orientation, or "" when empty or mixed.
+func InferMCPTargetOrientation(monitors []Monitor) string {
+	orient := ""
+	for _, m := range monitors {
+		w, h := m.Rect.Dx(), m.Rect.Dy()
+		if w <= 0 || h <= 0 {
+			continue
+		}
+		cur := "square"
+		if w > h {
+			cur = "landscape"
+		} else if h > w {
+			cur = "portrait"
+		}
+		if orient == "" {
+			orient = cur
+		} else if orient != cur {
+			return ""
+		}
+	}
+	return orient
 }
 
 func normalizeMCPWallhavenSorting(raw string) (string, error) {
@@ -834,6 +947,71 @@ func (wp *Plugin) buildMCPQueryInfo(q ImageQuery, keyToDisplay map[string]int) a
 	}
 }
 
+func (wp *Plugin) availableMCPSearchProviders() []string {
+	if wp != nil && wp.cfg != nil && strings.TrimSpace(wp.cfg.GetPexelsAPIKey()) != "" {
+		return []string{"wallhaven", "pexels", "wikimedia"}
+	}
+	return []string{"wallhaven", "wikimedia"}
+}
+
+func (wp *Plugin) targetedMonitorsForKeys(targetKeys []string) []Monitor {
+	connected := wp.getConnectedMonitorsSnapshot()
+	if len(targetKeys) == 0 {
+		return connected
+	}
+	want := make(map[string]bool, len(targetKeys))
+	for _, k := range targetKeys {
+		want[k] = true
+	}
+	out := make([]Monitor, 0, len(targetKeys))
+	for _, m := range connected {
+		if want[m.DeviceKey()] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (wp *Plugin) requestShowQueryWhenReady(queryID string, targetKeys []string) {
+	var want map[string]bool
+	if len(targetKeys) > 0 {
+		want = make(map[string]bool, len(targetKeys))
+		for _, k := range targetKeys {
+			want[k] = true
+		}
+	}
+
+	wp.monMu.RLock()
+	targets := make([]*MonitorController, 0, len(wp.Monitors))
+	for _, mc := range wp.Monitors {
+		if mc == nil {
+			continue
+		}
+		if want != nil && !want[mc.Monitor.DeviceKey()] {
+			continue
+		}
+		targets = append(targets, mc)
+	}
+	wp.monMu.RUnlock()
+
+	for _, mc := range targets {
+		mc.RequestShowQueryWhenReady(queryID)
+	}
+}
+
+func mcpQueryStatusNote(wantActive, armedShowWhenReady, alreadyExisted bool) string {
+	if !wantActive {
+		return "Saved as inactive in Spice Preferences."
+	}
+	if armedShowWhenReady {
+		return "Fetching wallpapers in the background; targeted display(s) will update automatically as soon as the first compatible image is ready (do not call control_rotation next right now)."
+	}
+	if alreadyExisted {
+		return "Query already existed; updated and active in rotation."
+	}
+	return "Added to active rotation and fetching wallpapers in the background."
+}
+
 // ListWallpaperQueries returns all configured wallpaper queries matching optional provider and active filters.
 func (wp *Plugin) ListWallpaperQueries(providerFilter string, activeOnly bool) (api.MCPQueryListSnapshot, error) {
 	if !wp.IsMCPAllowed() {
@@ -857,9 +1035,41 @@ func (wp *Plugin) ListWallpaperQueries(providerFilter string, activeOnly bool) (
 		out = append(out, wp.buildMCPQueryInfo(q, keyToDisplay))
 	}
 	return api.MCPQueryListSnapshot{
-		Count:   len(out),
-		Queries: out,
+		Count:                    len(out),
+		AvailableSearchProviders: wp.availableMCPSearchProviders(),
+		Queries:                  out,
 	}, nil
+}
+
+func (wp *Plugin) upsertExistingMCPQuery(existing ImageQuery, normalized api.MCPAddQueryRequest, targetKeys []string, wantActive bool) (api.MCPQueryInfo, error) {
+	if normalized.Displays != nil {
+		if err := wp.cfg.SetQueryTargetMonitors(existing.ID, targetKeys); err != nil {
+			return api.MCPQueryInfo{}, err
+		}
+	}
+	if wantActive {
+		if !existing.Active {
+			if err := wp.cfg.EnableImageQuery(existing.ID); err != nil {
+				return api.MCPQueryInfo{}, err
+			}
+		} else {
+			wp.starvationReset.Store(true)
+			go wp.RequestFetch(existing.Provider)
+		}
+	}
+	effTargets := wp.cfg.GetQueryTargetMonitors(existing.ID)
+	armedShow := false
+	if normalized.ShowWhenReady && wantActive && !wp.IsFocusModeActive() {
+		wp.requestShowQueryWhenReady(existing.ID, effTargets)
+		armedShow = true
+	}
+	wp.refreshActivePrefsUI()
+	q, _ := wp.cfg.GetQuery(existing.ID)
+	info := wp.buildMCPQueryInfo(q, wp.connectedDisplayKeyMap())
+	info.AlreadyExisted = true
+	info.ShowWhenReady = armedShow
+	info.StatusNote = mcpQueryStatusNote(wantActive, armedShow, true)
+	return info, nil
 }
 
 // AddWallpaperQuery compiles and persists a user query for Wallhaven, Pexels, or Wikimedia Commons.
@@ -867,7 +1077,8 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 	if !wp.IsMCPAllowed() {
 		return api.MCPQueryInfo{}, ErrEditionLimit
 	}
-	providerID, err := normalizeMCPAddProvider(in.Provider)
+	pexelsConfigured := strings.TrimSpace(wp.cfg.GetPexelsAPIKey()) != ""
+	providerID, normalized, err := ResolveMCPQueryProvider(in, pexelsConfigured)
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}
@@ -875,16 +1086,22 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 	if !ok || prov == nil {
 		return api.MCPQueryInfo{}, fmt.Errorf("provider %s is not initialized", providerID)
 	}
-	if providerID == "Pexels" && strings.TrimSpace(wp.cfg.GetPexelsAPIKey()) == "" {
+	if providerID == "Pexels" && !pexelsConfigured {
 		return api.MCPQueryInfo{}, fmt.Errorf("Pexels requires a free API key before adding searches: open Spice Preferences -> Wallpaper -> Community -> Pexels to verify an API key, or use wallhaven or wikimedia right now with no API key required")
 	}
 
-	targetKeys, err := wp.resolveMCPDisplayTargets(in.Displays)
+	targetKeys, err := wp.resolveMCPDisplayTargets(normalized.Displays)
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}
 
-	rawForParse, desc, err := CompileMCPQueryInput(in, providerID)
+	lowerQ := strings.ToLower(strings.TrimSpace(normalized.Query))
+	isHTTP := strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://")
+	if providerID == "Pexels" && strings.TrimSpace(normalized.Orientation) == "" && !isHTTP {
+		normalized.Orientation = InferMCPTargetOrientation(wp.targetedMonitorsForKeys(targetKeys))
+	}
+
+	rawForParse, desc, err := CompileMCPQueryInput(normalized, providerID)
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}
@@ -893,7 +1110,12 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 		return api.MCPQueryInfo{}, err
 	}
 
-	wantActive := in.Active == nil || *in.Active
+	wantActive := normalized.Active == nil || *normalized.Active
+	candidateID := GenerateQueryID(providerID + ":" + parsedURL)
+	if existing, exists := wp.cfg.GetQuery(candidateID); exists {
+		return wp.upsertExistingMCPQuery(existing, normalized, targetKeys, wantActive)
+	}
+
 	// When pinning an active query to specific displays, add inactive first so TargetMonitors
 	// is persisted before EnableImageQuery triggers onQueryEnabled fetch.
 	id, err := wp.cfg.AddProviderQuery(desc, parsedURL, providerID, wantActive && len(targetKeys) == 0, false)
@@ -911,9 +1133,18 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 		}
 	}
 
+	armedShow := false
+	if normalized.ShowWhenReady && wantActive && !wp.IsFocusModeActive() {
+		wp.requestShowQueryWhenReady(id, targetKeys)
+		armedShow = true
+	}
+
 	wp.refreshActivePrefsUI()
 	q, _ := wp.cfg.GetQuery(id)
-	return wp.buildMCPQueryInfo(q, wp.connectedDisplayKeyMap()), nil
+	info := wp.buildMCPQueryInfo(q, wp.connectedDisplayKeyMap())
+	info.ShowWhenReady = armedShow
+	info.StatusNote = mcpQueryStatusNote(wantActive, armedShow, false)
+	return info, nil
 }
 
 // ManageWallpaperQuery enables, disables, pins to displays, or removes an existing query by ID.

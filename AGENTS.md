@@ -4,7 +4,7 @@ Before modifying code in Spice, follow these non-negotiable architectural bounda
 
 ---
 
-## 1. Hexagonal UI & Settings Architecture (Strict Separation)
+## 1. Hexagonal, Port & Capability-Interface Architecture (Strict Separation & Open/Closed)
 
 Spice strictly separates its Pure-Go Domain Core (Inner Ring) from its Fyne UI Adapter (Outer Ring):
 
@@ -31,6 +31,11 @@ Spice strictly separates its Pure-Go Domain Core (Inner Ring) from its Fyne UI A
    - **No Double-Persistence (Staged vs. Immediate)**: Any widget that participates in the **"Apply Changes"** workflow (`BoolItem`, `SelectItem`, `TextItem`, `SliderItem`, `AppPickerItem`) **must stage changes in UI memory** and **only** write to `Config` when `ApplyFunc` is invoked by clicking **"Apply Changes"**. Never mutate `Config` on intermediate add/delete button clicks while also lighting up **"Apply Changes"**.
    - **One-Way Port Data Flow (`PluginManager`)**: When the inner ring (`pkg/wallpaper/`) calls a `PluginManager` port method (e.g., `ShowTuneImagePopup`), it must snapshot all needed monitor/image state (`displayLabel`, `monitorBounds`, `currentOpts`, `effectiveOpts`) under `mc.mu.RLock()` and pass it as arguments across the port. The outer UI adapter (`ui/ui.go`) must **never** reach back into `wallpaper.GetInstance()` to re-query state the caller already had.
    - **Gotcha**: `sm.SetValue(name, val)` is strictly for programmatic UI synchronization and **does not** trigger `OnChanged` or mark a setting dirty for the "Apply Changes" button.
+
+5. **Open/Closed Provider & Plugin Capability Interfaces — Zero `switch providerID` in Engine, API, or UI (`pkg/provider/provider.go` & Ports)**:
+   - **Never** hardcode `switch providerID` (`case "Wallhaven":`, `case "Pexels":`, `case "Wikimedia":`), provider-specific query/URL syntax builders, or provider-specific credential checks (`if providerID == "Pexels" { cfg.GetPexelsAPIKey() }`) inside `pkg/wallpaper/`, `pkg/api/`, or `ui/`.
+   - Whenever a feature varies in syntax/behavior per provider or is supported by only a subset of providers (e.g., natural-language search compilation, negative-tag exclusion filtering, resolution push-down, rate pacing, custom headers, sync, gallery generation), define narrow, interface-segregated **capability interfaces** in `pkg/provider/provider.go` (for example, base `SearchQueryProvider` vs. extended `ExclusionQueryProvider`, `ResolutionAwareProvider`, `PacedProvider`), implement each provider's native grammar and readiness check inside `pkg/wallpaper/providers/<name>/`, and dispatch polymorphically via `p.(provider.<Capability>)` so adding a new provider requires **zero** edits to core engine or API packages.
+   - Apply the same rule across plugin/OS/transport boundaries (`PluginManager`, `MCPWallpaperController`, hotkey `HostAdapter`): communicate exclusively through narrow hexagonal port interfaces rather than concrete cross-package type switches.
 
 ---
 
@@ -110,11 +115,17 @@ wp.monMu -> mc.mu -> store.mu -> saveMu
 
 Never declare a coding task complete based only on targeted `go test` or `go build` commands. Before reporting completion on **any** code change (see `.agents/skills/spice-verification-and-coverage/SKILL.md`):
 
-1. **Adversarial `git diff` Self-Review & Format First — Zero Post-Verify Edits**:
-   - Before running the verification suite, audit your full `git diff` like a hostile reviewer for:
-     1. **Hexagonal purity**: zero Fyne/`ui` imports in domain/core/schema packages; all config validation, clamping, defaults, and `c.save()` deep-copying in `pkg/wallpaper/config.go` (never in `ui/ui.go` or `ui_builder.go`); staged `ApplyFunc` persistence only.
-     2. **Cross-platform safety**: no OS-breaking assumptions across Windows, macOS, Linux, `lite`, and `msstore`/`appstore` build tags (cross-check with `--build-tags=lite`, `--build-tags=msstore`, and `CGO_ENABLED=0 GOOS=linux go vet` on touched cross-OS packages; explicitly note any uncompiled non-host native files).
-     3. **Concurrency & lifecycle symmetry**: no post-unlock map/slice reads on shallow-copied structs (`provider.Image`), no mutex shared between Fyne/Cocoa UI callbacks and background workers calling `dispatch_sync(main_queue)`, both monitor population paths (`Plugin.Activate()` cold boot and `SyncMonitors()` runtime hot-plug) covered by any monitor-topology hook, and every `SetOn*` callback cleared (`SetOn*(nil)`) on `Stop*`/disable.
+1. **Adversarial `git diff` Review with 3-Pass Falsification Gate (`>= 2 of 3` Confirmation) & Format First — Zero Post-Verify Edits**:
+   - Whether self-reviewing your own `git diff` or reviewing another agent's / PR's changes, run this **3-Pass Review Protocol** (never report raw Pass-1 hypotheses as bugs, and never invent "critique theater" fixes on solid code — a clean `0 bugs found` verdict is preferred over speculative churn):
+     - **Pass 1 — Adversarial Discovery Scan**: Scan the full `git diff` like a hostile reviewer for candidate defects across:
+       1. **Hexagonal & Open/Closed purity**: zero Fyne/`ui` imports in domain/core/schema packages; zero `switch providerID` or provider-specific query/URL/API-key branching in `pkg/wallpaper/`, `pkg/api/`, or `ui/` (must be capability interfaces in `pkg/provider/provider.go`); all config validation, clamping, defaults, and `c.save()` deep-copying in `pkg/wallpaper/config.go` (never in `ui/ui.go` or `ui_builder.go`); staged `ApplyFunc` persistence only.
+       2. **Cross-platform safety**: no OS-breaking assumptions across Windows, macOS, Linux, `lite`, and `msstore`/`appstore` build tags (cross-check with `--build-tags=lite`, `--build-tags=msstore`, and `CGO_ENABLED=0 GOOS=linux go vet` on touched cross-OS packages; explicitly note any uncompiled non-host native files).
+       3. **Concurrency & lifecycle symmetry**: no post-unlock map/slice reads on shallow-copied structs (`provider.Image`), no mutex shared between Fyne/Cocoa UI callbacks and background workers calling `dispatch_sync(main_queue)`, both monitor population paths (`Plugin.Activate()` cold boot and `SyncMonitors()` runtime hot-plug) covered by any monitor-topology hook, and every `SetOn*` callback cleared (`SetOn*(nil)`) on `Stop*`/disable.
+     - **Pass 2 — Falsification & Blast-Radius Audit (Try to Disprove Every Pass-1 Candidate)**: If Pass 1 flags any candidate issue, actively try to **disprove** both the bug and your proposed fix before accepting it:
+       - **Grep every reader, writer, and test** of any touched or implicated shared primitive (`starvationReset`, `fetchingInProgress`, `CancelFetchContext`, `MonitorController` channels/state, `ImageStore`, `ActivityGate`) across the entire package so a proposed fix does not break another caller (e.g., **Apply Changes** / teardown).
+       - **Check the approved plan & tool/command boundary** to confirm the behavior isn't already intentional by spec or owned by a sibling command.
+       - **Verify real runtime semantics** (e.g., Go `runtime/select.go` wakeup rules, sequential vs. parallel callers, channel buffer capacities) rather than assuming theoretical races.
+     - **Pass 3 — Independent Reproducer Verdict (`>= 2 of 3` Gate)**: Re-verify each surviving candidate from a third angle by constructing a concrete, reachable step-by-step reproducer (`exact input/timing -> corrupted state or wrong output`) and confirming the proposed fix introduces zero regressions across all grepped call sites (for high-stakes claims against battle-tested core engine files outside the diff, optionally cross-check via an independent `research` subagent pass). **Only report or patch an issue if it passes at least 2 of the 3 passes (including the blast-radius grep check and a concrete reachable failure path).**
    - Format **only** modified `.go` files (`gofmt -w <exact_modified_files>`, never whole directories) **before** running verification. **Never** edit or run `gofmt -w` on any file after the final verification suite completes; if any file changes, re-run the suite.
 2. **Run the Actual `make` Verification Suite Sequentially** (never run parallel `golangci-lint` processes):
    - `make check-i18n`

@@ -435,9 +435,9 @@ Point any Streamable-HTTP MCP client at your copied URL (`http://127.0.0.1:49453
 | `favorite_wallpaper` | Add, remove, or toggle the current wallpaper on a display in Local Favorites |
 | `block_wallpaper` | Delete the current wallpaper on a display, add it to the permanent block list, and advance |
 | `tune_wallpaper` | Toggle the Virtual Museum Frame (`virtual_frame: true/false`) and/or adjust the crop anchor (`auto`, `center`, `top`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right`) |
-| `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, removable flags, and pinned displays |
-| `add_wallpaper_query` | Add a custom search, category, or collection query to **Wallhaven**, **Pexels**, or **Wikimedia Commons** from plain keywords + filters or a browser URL, with optional per-display pinning (`displays: [1, 2]`) |
+| `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, `available_search_providers`, removable flags, and pinned displays |
+| `add_wallpaper_query` | Add a wallpaper topic, vibe, or browser URL with automatic source selection (`provider` defaults to `auto` based on `style`: `photo`, `digital_art`, `anime`, `classic_art`, or pasted URL), automatic Pexels orientation matching, optional per-display pinning (`displays: [1, 2]`), idempotent re-activation, and optional `show_when_ready: true` immediate display promotion |
 | `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query by `query_id` (built-in museum presets and managed collections are protected from deletion) |
 
-> **Example Prompts:** Try asking your MCP client *"Add dark cyberpunk rainy Tokyo wallpapers from Wallhaven to Display 1 without anime or AI art"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
+> **Example Prompts:** Try asking your MCP client *"I want to see more waterfall landscapes on my displays"*, *"Put moody rainy neon streets on Display 1 right now"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
 

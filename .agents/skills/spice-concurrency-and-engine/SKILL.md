@@ -118,7 +118,7 @@ Manual and automatic wallpaper transitions (`Next Wallpaper`, `Previous Wallpape
 
 ## 6. Provider Capability Interfaces & Three-Layer Throttling / Cooldown / Backoff Architecture
 
-Never duplicate bespoke `CircuitBreaker` structs inside individual providers. Spice enforces rate limiting, upstream outage isolation, and starvation backoff centrally in the Engine using optional provider capability interfaces (`pkg/provider/provider.go`):
+Never duplicate bespoke `CircuitBreaker` structs inside individual providers, and **never** write `switch providerID` (`case "Wallhaven":`, `case "Pexels":`, `case "Wikimedia":`), provider-specific query/URL DSL compilers, or provider-specific API-key readiness checks inside `pkg/wallpaper/` or `pkg/api/`. Spice keeps the Engine Open/Closed by defining narrow, interface-segregated **optional capability interfaces** in `pkg/provider/provider.go` (e.g., separating base `SearchQueryProvider` from `ExclusionQueryProvider` when only tag-taxonomy providers like Wallhaven support negative exclusions) and discovering them via `p.(provider.<Capability>)` at runtime:
 
 ### Provider Interfaces (`pkg/provider/provider.go`)
 - **`ImageProvider` (Core)**: Catalog adapter contract (`ID`, `Name`, `Title`, `GetProviderIcon`, `Type`, `GetAttributionType`, `HomeURL`, `SupportsUserQueries`, `ParseURL`, `FetchImages`, `EnrichImage`, `CreateSettingsPanel`, `CreateQueryPanel`). Providers must remain policy-free (no display-specific resolution filtering).
@@ -139,6 +139,7 @@ Never duplicate bespoke `CircuitBreaker` structs inside individual providers. Sp
    - **Multi-Item `FetchImages` Error Propagation**: Providers that loop over curated object IDs per page (`smk`, `npm`, etc.) must abort early after `3` consecutive upstream errors and return `(nil, firstErr)` when `len(images) == 0 && firstErr != nil` (never swallow 100% failure as `(nil, nil)`, which hides the outage from `ProviderCooldownTracker` and falsely triggers Safe Page Wrapping).
 3. **Layer 3 — Global Progressive Dry-Source Starvation Backoff (`RequestFetch` in `pkg/wallpaper/wallpaper.go`)**:
    - Untargeted background fetch triggers track `store.UsableCount()`; if a fetch cycle yields zero net new usable wallpapers, `dryFetchStreak` escalates the global retry cooldown progressively (`1m -> 5m -> 15m -> 60m`), resetting automatically whenever `UsableCount` grows or user query/settings mutations set `wp.starvationReset`.
+   - **`wp.starvationReset` Invariant**: `starvationReset` is strictly a cooldown-bypass flag consumed by the next untargeted `RequestFetch()`. Because `CancelFetchContext()` *also* sets `starvationReset` when aborting fetches during **Apply Changes** (`RefreshImagesAndPulse`) and query disable, `FetchNewImages` must **never** auto-spawn `RequestFetch()` from its `defer` based on `starvationReset`.
 
 ---
 

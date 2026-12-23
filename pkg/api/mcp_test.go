@@ -277,7 +277,8 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 			JPEGBytes:     []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9},
 		},
 		listResult: MCPQueryListSnapshot{
-			Count: 1,
+			Count:                    1,
+			AvailableSearchProviders: []string{"wallhaven", "pexels", "wikimedia"},
 			Queries: []MCPQueryInfo{
 				{
 					ID:             "q-wh-1",
@@ -300,6 +301,8 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 			Active:         true,
 			Removable:      true,
 			TargetDisplays: []int{1},
+			ShowWhenReady:  true,
+			StatusNote:     "Fetching wallpapers in the background; targeted display(s) will update automatically as soon as the first compatible image is ready (do not call control_rotation next right now).",
 		},
 		manageSummary: "Updated Wallhaven query \"Wallhaven: cyberpunk\".",
 		manageUpdatedInfo: &MCPQueryInfo{
@@ -581,11 +584,12 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	var listSnap MCPQueryListSnapshot
 	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, res)), &listSnap))
 	assert.Equal(t, 1, listSnap.Count)
+	assert.Equal(t, []string{"wallhaven", "pexels", "wikimedia"}, listSnap.AvailableSearchProviders)
 	require.Len(t, ctrl.listCalls, 1)
 	assert.Equal(t, "wallhaven", ctrl.listCalls[0].provider)
 	assert.True(t, ctrl.listCalls[0].activeOnly)
 
-	// 13. add_wallpaper_query (happy path + missing provider/query validation)
+	// 13. add_wallpaper_query (explicit provider, zero-jargon omitted provider + style + show_when_ready, empty query validation)
 	res, err = session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "add_wallpaper_query",
 		Arguments: map[string]any{
@@ -605,12 +609,26 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.Equal(t, "cyberpunk rain", ctrl.addCalls[0].Query)
 	assert.Equal(t, []int{1}, ctrl.addCalls[0].Displays)
 
-	badAdd1, err := session.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "add_wallpaper_query",
-		Arguments: map[string]any{"provider": "   ", "query": "forest"},
+	// Zero-jargon add_wallpaper_query with omitted provider, style, and show_when_ready
+	autoAddRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "add_wallpaper_query",
+		Arguments: map[string]any{
+			"query":           "waterfall landscapes",
+			"style":           "photo",
+			"show_when_ready": true,
+		},
 	})
 	require.NoError(t, err)
-	assert.True(t, badAdd1.IsError)
+	assert.False(t, autoAddRes.IsError)
+	var autoAddedInfo MCPQueryInfo
+	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, autoAddRes)), &autoAddedInfo))
+	assert.True(t, autoAddedInfo.ShowWhenReady)
+	assert.NotEmpty(t, autoAddedInfo.StatusNote)
+	require.Len(t, ctrl.addCalls, 2)
+	assert.Equal(t, "", ctrl.addCalls[1].Provider)
+	assert.Equal(t, "waterfall landscapes", ctrl.addCalls[1].Query)
+	assert.Equal(t, "photo", ctrl.addCalls[1].Style)
+	assert.True(t, ctrl.addCalls[1].ShowWhenReady)
 
 	badAdd2, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "add_wallpaper_query",
