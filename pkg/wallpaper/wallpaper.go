@@ -93,6 +93,7 @@ type Plugin struct {
 	dryFetchStreak           int         // Consecutive untargeted triggers where UsableCount failed to grow
 	lastTriggerTime          time.Time   // Anti-loop cooldown state
 	starvationReset          atomic.Bool // Lock-free backoff reset from CancelFetchContext / onQueryEnabled
+	inFlightQueries          sync.Map    // Deduplicates concurrent per-query fetches (queryID -> struct{})
 
 	// Monitors (Actor Model)
 	Monitors              map[int]*MonitorController
@@ -1937,9 +1938,9 @@ func (wp *Plugin) onQueryDisabled(queryID string) {
 }
 
 func (wp *Plugin) onQueryEnabled(queryID string) {
-	log.Debugf("[Plugin] Query %s enabled. Triggering immediate fetch...", queryID)
+	log.Debugf("[Plugin] Query %s enabled. Triggering targeted single-query fetch...", queryID)
 	wp.starvationReset.Store(true)
-	go wp.RequestFetch()
+	go wp.FetchQueryByID(queryID)
 }
 
 func (wp *Plugin) ResetFavorites() {

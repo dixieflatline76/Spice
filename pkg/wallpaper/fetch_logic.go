@@ -260,7 +260,67 @@ func (wp *Plugin) healMissingStoreDerivatives(fetchCtx context.Context, imgStore
 	}
 }
 
+// FetchQueryByID fetches a single active query immediately without re-fetching all other
+// active queries or dropping the request when an unrelated global fetch is in flight.
+func (wp *Plugin) FetchQueryByID(queryID string) {
+	if wp == nil || strings.TrimSpace(queryID) == "" {
+		return
+	}
+	if (wp.gateSuppressed != nil && wp.gateSuppressed.Value()) || wp.IsFocusModeActive() {
+		log.Debugf("[Fetch] Single-query fetch skipped for %s: ActivityGate or Focus Mode active.", queryID)
+		return
+	}
+
+	wp.downloadMutex.RLock()
+	if wp.cfg == nil || wp.jobSubmitter == nil {
+		wp.downloadMutex.RUnlock()
+		return
+	}
+	provTypes := wp.providerTypeMap()
+	wp.downloadMutex.RUnlock()
+
+	var target *ImageQuery
+	for _, candidate := range wp.cfg.GetEffectiveQueries(provTypes) {
+		if candidate.ID == queryID && candidate.Active {
+			c := candidate
+			target = &c
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	if len(target.TargetMonitors) > 0 && !wp.hasConnectedTargetMonitor(target.TargetMonitors) {
+		return
+	}
+	p, ok := wp.providers[target.Provider]
+	if !ok || p == nil || wp.isProviderThrottled(p) {
+		return
+	}
+
+	fetchCtx := wp.GetFetchContext()
+	isFav := target.Provider == "Favorites"
+	if !isFav {
+		if limiter := wp.getAPILimiter(p); limiter != nil {
+			if err := limiter.Wait(fetchCtx); err != nil {
+				return
+			}
+		}
+	}
+
+	var sourcesMu sync.Mutex
+	activeSources := make(map[string]bool, 1)
+	totalQueued := util.NewSafeInt()
+	wp.fetchFromProvider(fetchCtx, *target, p, isFav, &sourcesMu, activeSources, totalQueued, nil)
+}
+
 func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p provider.ImageProvider, isFavRequest bool, sourcesMutex *sync.Mutex, activeSources map[string]bool, totalQueued *util.SafeCounter, claimJobID func(string) bool) {
+	if _, loaded := wp.inFlightQueries.LoadOrStore(q.ID, struct{}{}); loaded {
+		log.Debugf("[Fetch] Query %s already has a fetch in flight; skipping duplicate concurrent fetch.", q.ID)
+		return
+	}
+	defer wp.inFlightQueries.Delete(q.ID)
+
 	// Get or create per-query page counter
 	wp.downloadMutex.Lock()
 	pg, ok := wp.queryPages[q.ID]

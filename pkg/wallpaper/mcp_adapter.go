@@ -1008,7 +1008,7 @@ func (wp *Plugin) upsertExistingMCPQuery(existing ImageQuery, normalized api.MCP
 			}
 		} else {
 			wp.starvationReset.Store(true)
-			go wp.RequestFetch(existing.Provider)
+			go wp.FetchQueryByID(existing.ID)
 		}
 	}
 	effTargets := wp.cfg.GetQueryTargetMonitors(existing.ID)
@@ -1242,7 +1242,7 @@ func (wp *Plugin) ManageWallpaperQuery(in api.MCPManageQueryRequest) (string, *a
 		}
 		if q.Active {
 			wp.starvationReset.Store(true)
-			go wp.RequestFetch()
+			go wp.FetchQueryByID(q.ID)
 		}
 		if len(keys) == 0 {
 			summary = fmt.Sprintf("Updated %s query %q to target All Displays.", q.Provider, q.Description)

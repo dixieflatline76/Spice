@@ -251,8 +251,13 @@ func (mc *MonitorController) handleShowQuerySignal(queryID string) {
 			queryID = newer
 		default:
 			mc.mu.Lock()
+			if mc.State.FocusMode {
+				mc.pendingShowQueryID = ""
+				mc.mu.Unlock()
+				return
+			}
 			mc.pendingShowQueryID = strings.TrimSpace(queryID)
-			if mc.pendingShowQueryID != "" && !mc.State.FocusMode {
+			if mc.pendingShowQueryID != "" {
 				mc.tryShowPendingQueryLocked()
 			}
 			mc.mu.Unlock()
@@ -948,15 +953,98 @@ func (mc *MonitorController) reconcileShuffle(bucketIDs []string) {
 
 // rebuildShuffle performs a full shuffle of all IDs and resets position to 0.
 // Used on: initial build, deck exhaustion, pool shrinkage.
+func (mc *MonitorController) resolveProvidersForShuffle(ids []string) map[string]string {
+	if len(ids) == 0 {
+		return nil
+	}
+	if mc.Store != nil {
+		if ps, ok := mc.Store.(interface {
+			ProvidersForIDs([]string) map[string]string
+		}); ok {
+			return ps.ProvidersForIDs(ids)
+		}
+	}
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		out[id] = inferProviderFromID(id)
+	}
+	return out
+}
+
+func buildProviderBalancedDeck(ids []string, provByID map[string]string) []string {
+	n := len(ids)
+	if n <= 1 {
+		out := make([]string, n)
+		copy(out, ids)
+		return out
+	}
+
+	groups := make(map[string][]string)
+	provs := make([]string, 0, 8)
+	maxLen := 0
+	for _, id := range ids {
+		p := provByID[id]
+		if _, exists := groups[p]; !exists {
+			provs = append(provs, p)
+		}
+		groups[p] = append(groups[p], id)
+		if len(groups[p]) > maxLen {
+			maxLen = len(groups[p])
+		}
+	}
+
+	if len(provs) <= 1 {
+		shuffled := make([]string, n)
+		copy(shuffled, ids)
+		rand.Shuffle(n, func(i, j int) {
+			shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+		})
+		return shuffled
+	}
+
+	for _, p := range provs {
+		g := groups[p]
+		rand.Shuffle(len(g), func(i, j int) {
+			g[i], g[j] = g[j], g[i]
+		})
+	}
+
+	type roundItem struct {
+		prov string
+		id   string
+	}
+	deck := make([]string, 0, n)
+	lastProv := ""
+	round := make([]roundItem, 0, len(provs))
+
+	for r := 0; r < maxLen; r++ {
+		round = round[:0]
+		for _, p := range provs {
+			if r < len(groups[p]) {
+				round = append(round, roundItem{prov: p, id: groups[p][r]})
+			}
+		}
+		rand.Shuffle(len(round), func(i, j int) {
+			round[i], round[j] = round[j], round[i]
+		})
+		if len(round) > 1 && len(deck) > 0 && round[0].prov == lastProv {
+			for k := 1; k < len(round); k++ {
+				if round[k].prov != lastProv {
+					round[0], round[k] = round[k], round[0]
+					break
+				}
+			}
+		}
+		for _, item := range round {
+			deck = append(deck, item.id)
+		}
+		lastProv = round[len(round)-1].prov
+	}
+	return deck
+}
+
 func (mc *MonitorController) rebuildShuffle(ids []string) {
-	shuffled := make([]string, len(ids))
-	copy(shuffled, ids)
-
-	rand.Shuffle(len(shuffled), func(i, j int) {
-		shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
-	})
-
-	mc.State.ShuffleIDs = shuffled
+	mc.State.ShuffleIDs = buildProviderBalancedDeck(ids, mc.resolveProvidersForShuffle(ids))
 	mc.State.RandomPos = 0
 	mc.State.CyclePrefetchTriggered = false
 }

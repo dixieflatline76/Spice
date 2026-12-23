@@ -955,6 +955,76 @@ func (s *ImageStore) FilterIDsByQuery(ids []string, allow func(queryID string) b
 }
 
 // GetBucketSize returns the number of images available for a specific resolution.
+func inferProviderFromID(id string) string {
+	if idx := strings.IndexByte(id, '_'); idx > 0 {
+		return id[:idx]
+	}
+	return ""
+}
+
+func effectiveImageProviderKey(img provider.Image) string {
+	if p := strings.TrimSpace(img.Provider); p != "" {
+		return p
+	}
+	return inferProviderFromID(img.ID)
+}
+
+// ProvidersForIDs resolves the provider key for each requested image ID under a single read lock.
+func (s *ImageStore) ProvidersForIDs(ids []string) map[string]string {
+	if len(ids) == 0 {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		if idx, ok := s.idIndex[id]; ok && idx >= 0 && idx < len(s.images) && s.images[idx].ID == id {
+			out[id] = effectiveImageProviderKey(s.images[idx])
+		} else {
+			out[id] = inferProviderFromID(id)
+		}
+	}
+	return out
+}
+
+func selectFairEvictionVictims(finalImages []provider.Image, isTombstone func(provider.Image) bool, excessUsable int) map[int]bool {
+	if excessUsable <= 0 {
+		return nil
+	}
+	groups := make(map[string][]int)
+	for i, img := range finalImages {
+		if isTombstone(img) || isProtectedImage(img) {
+			continue
+		}
+		key := effectiveImageProviderKey(img)
+		groups[key] = append(groups[key], i)
+	}
+
+	victims := make(map[int]bool, excessUsable)
+	for excessUsable > 0 && len(groups) > 0 {
+		victimProv := ""
+		maxCount := -1
+		oldestFront := len(finalImages)
+		for prov, idxs := range groups {
+			if len(idxs) > maxCount || (len(idxs) == maxCount && idxs[0] < oldestFront) {
+				victimProv = prov
+				maxCount = len(idxs)
+				oldestFront = idxs[0]
+			}
+		}
+		idxs := groups[victimProv]
+		victims[idxs[0]] = true
+		if len(idxs) == 1 {
+			delete(groups, victimProv)
+		} else {
+			groups[victimProv] = idxs[1:]
+		}
+		excessUsable--
+	}
+	return victims
+}
+
 func (s *ImageStore) GetBucketSize(resolution string) int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -1066,8 +1136,9 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 	}
 
 	if excessUsable > 0 || excessTombstones > 0 {
+		evictIndices := selectFairEvictionVictims(finalImages, s.isIncompatibleTombstone, excessUsable)
 		groomed := make([]provider.Image, 0, len(finalImages))
-		for _, img := range finalImages {
+		for i, img := range finalImages {
 			if s.isIncompatibleTombstone(img) {
 				if excessTombstones > 0 {
 					excessTombstones--
@@ -1077,8 +1148,7 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 				groomed = append(groomed, img)
 				continue
 			}
-			if excessUsable > 0 && !isProtectedImage(img) {
-				excessUsable--
+			if evictIndices[i] {
 				idsToDelete = append(idsToDelete, img.ID)
 				delete(s.idSet, img.ID)
 				continue

@@ -14,6 +14,10 @@ const (
 	// WikimediaCategoryRegexp matches "Category:" pattern (case insensitive)
 	WikimediaCategoryRegexp = `(?i)(Category:|Category%3A)`
 
+	// WikimediaSearchPageLimit caps category/search batch sizes to match standard provider pages
+	// while continuation tokens (gcmcontinue/gsroffset) seamlessly resume on subsequent pages.
+	WikimediaSearchPageLimit = "25"
+
 	// WikimediaURLRegexp validates full Wikimedia Commons Category, Search, or Gallery URLs.
 	// Matches: https://commons.wikimedia.org/wiki/... or /w/index.php?search=...
 	WikimediaURLRegexp = `^(https://commons\.wikimedia\.org/(?:wiki/|w/index\.php\?)|category:|search:|file:|page:).*$`
