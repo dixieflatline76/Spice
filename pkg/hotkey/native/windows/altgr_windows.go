@@ -4,6 +4,7 @@ package windows
 
 import (
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
@@ -114,4 +115,28 @@ func resolveGridLabels(hkl uintptr) [9]string {
 		}
 	}
 	return keymap.SanitizeGridLabels(raw)
+}
+
+// advanceMsgClock converts Win32 MSG.time (32-bit kernel interrupt milliseconds since boot)
+// into a monotonic time.Time immune to Go userspace GC/scheduler delays under heavy CPU load.
+func advanceMsgClock(hasPrev bool, prevMs uint32, prevAt time.Time, msgMs uint32, fallbackNow func() time.Time) (time.Time, uint32, bool) {
+	if msgMs == 0 {
+		if fallbackNow != nil {
+			return fallbackNow(), prevMs, hasPrev
+		}
+		return prevAt, prevMs, hasPrev
+	}
+	if !hasPrev {
+		start := time.Unix(1_700_000_000, 0)
+		if fallbackNow != nil {
+			start = fallbackNow()
+		}
+		return start, msgMs, true
+	}
+	deltaMs := int32(msgMs - prevMs) //nolint:gosec // G115: 32-bit modular tick difference across 49.7-day wrap
+	if deltaMs < 0 {
+		deltaMs = 0
+	}
+	next := prevAt.Add(time.Duration(deltaMs) * time.Millisecond)
+	return next, msgMs, true
 }

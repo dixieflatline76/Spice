@@ -4,8 +4,10 @@ package windows
 
 import (
 	"image"
+	"time"
 	"unsafe"
 
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/gate"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
 )
@@ -13,15 +15,19 @@ import (
 const (
 	riKeyBreak = 0x0001
 	riKeyE0    = 0x0002
+	riKeyE1    = 0x0004
 
 	modAlt      = 0x0001
 	modCtrl     = 0x0002
 	modShift    = 0x0004
 	modNoRepeat = 0x4000
 
-	vkSpace  = 0x20
-	vkOem5   = 0xDC // '\' on US ANSI
-	vkNoName = 0xE8
+	vkSpace    = 0x20
+	vkLControl = 0xA2
+	vkLMenu    = 0xA4
+	vkOem5     = 0xDC // '\' on US ANSI
+	vkNoName   = 0xE8
+	vkNone     = 0xFF // Win32 RAWKEYBOARD synthetic fake-shift / unmapped prefix packet
 
 	hotkeyIDStage2Trigger = 900
 	hotkeyIDStage1Base    = 1000
@@ -98,28 +104,33 @@ const (
 
 // classifyRawKeyboard inspects RAWKEYBOARD strictly in memory without retaining or logging scan codes.
 // AltGr sends 0x38 with RI_KEY_E0 set and is classified as rawRightModDown so it never arms the gate.
+// Synthetic non-key packets (VK_NONAME 0xE8 suppressor, 0xFF enhanced-arrow fake-shift, 0x00 unmapped,
+// and RI_KEY_E1 Pause/Break 0x1D sequences) are ignored so arrow releases never poison modifier taps.
 func classifyRawKeyboard(makeCode, flags, vKey uint16) rawKeyKind {
-	if vKey == vkNoName {
+	if vKey == 0 || vKey == vkNoName || vKey == vkNone {
 		return rawIgnored
 	}
 	isBreak := (flags & riKeyBreak) != 0
 	isE0 := (flags & riKeyE0) != 0
+	isE1 := (flags & riKeyE1) != 0
 
 	switch {
-	case makeCode == 0x1D && !isE0:
+	case makeCode == 0x1D && !isE0 && !isE1:
 		if isBreak {
 			return rawLeftCtrlUp
 		}
 		return rawLeftCtrlDown
-	case makeCode == 0x38 && !isE0:
+	case makeCode == 0x38 && !isE0 && !isE1:
 		if isBreak {
 			return rawLeftAltUp
 		}
 		return rawLeftAltDown
-	case (makeCode == 0x1D || makeCode == 0x38) && isE0:
+	case (makeCode == 0x1D || makeCode == 0x38) && isE0 && !isE1:
 		if !isBreak {
 			return rawRightModDown
 		}
+		return rawIgnored
+	case isE1:
 		return rawIgnored
 	default:
 		if !isBreak {
@@ -127,6 +138,37 @@ func classifyRawKeyboard(makeCode, flags, vKey uint16) rawKeyKind {
 		}
 		return rawIgnored
 	}
+}
+
+// reconcileGateHardwareState verifies tracked held modifiers against Win32 physical key state
+// strictly on key-down events when the gate currently tracks held modifier state (zero syscalls
+// during normal typing, and never races simultaneous two-finger key-up delivery).
+func reconcileGateHardwareState(g *gate.LeftModGate, kind rawKeyKind, now time.Time, isVKDown func(vk uint16) bool) bool {
+	if g == nil || isVKDown == nil || !g.NeedsHardwareSync() {
+		return false
+	}
+	switch kind {
+	case rawIgnored, rawLeftCtrlUp, rawLeftAltUp:
+		return false
+	}
+	lCtrl := isVKDown(vkLControl)
+	lAlt := isVKDown(vkLMenu)
+	return g.SyncPhysicalState(lCtrl, lAlt, now)
+}
+
+// hasRegisteredKeyboardSink reports whether devs contains an active RIDEV_INPUTSINK
+// keyboard registration (UsagePage 0x01, Usage 0x06) targeting expectedTarget.
+func hasRegisteredKeyboardSink(devs []rawInputDevice, expectedTarget uintptr) bool {
+	if expectedTarget == 0 {
+		return false
+	}
+	for _, d := range devs {
+		if d.UsUsagePage == 0x01 && d.UsUsage == 0x06 &&
+			(d.DwFlags&ridevInputsink) != 0 && d.HwndTarget == expectedTarget {
+			return true
+		}
+	}
+	return false
 }
 
 // partitionStage1ByAltGr separates Stage 1 bindings into:

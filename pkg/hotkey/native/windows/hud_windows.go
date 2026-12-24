@@ -59,7 +59,9 @@ type blendFunction struct {
 	AlphaFormat         byte
 }
 
-func blitLayeredHUD(hwnd uintptr, vm native.HUDViewModel) winRect {
+// prepareLayeredHUD resolves the target monitor DPI + work area and rasterizes the HUD pill
+// on the caller goroutine so the Win32 hotkey message thread only performs the fast GDI blit.
+func prepareLayeredHUD(vm native.HUDViewModel) (*image.RGBA, winRect) {
 	// Resolve target monitor DPI & work area from SpawnBounds center (matches Monitor.Bounds 1:1)
 	cx := vm.SpawnBounds.Min.X + vm.SpawnBounds.Dx()/2
 	cy := vm.SpawnBounds.Min.Y + vm.SpawnBounds.Dy()/2
@@ -106,8 +108,7 @@ func blitLayeredHUD(hwnd uintptr, vm native.HUDViewModel) winRect {
 		Bottom: int32(y + h), //nolint:gosec // G115: bounded screen coord
 	}
 
-	updateLayeredDIB(hwnd, img, hudRect.Left, hudRect.Top)
-	return hudRect
+	return img, hudRect
 }
 
 func updateLayeredDIB(hwnd uintptr, img *image.RGBA, x, y int32) {

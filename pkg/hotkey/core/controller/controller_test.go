@@ -3,6 +3,7 @@ package controller
 import (
 	"image"
 	"math/rand"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,4 +293,176 @@ func TestController_SeededRandom20kInvariants(t *testing.T) {
 	// Advancing past the 3.5s idle window MUST always leave Stage 2 completely disarmed!
 	clk.Advance(4 * time.Second)
 	assert.False(t, host.Stage2Armed, "after 4s idle, Stage 2 must never leak an armed binding")
+}
+
+type hookOrderHost struct {
+	*fakehost.FakeHost
+	onUpdate func(vm native.HUDViewModel)
+}
+
+func (h *hookOrderHost) UpdateHUD(vm native.HUDViewModel) error {
+	if h.onUpdate != nil {
+		h.onUpdate(vm)
+	}
+	return h.FakeHost.UpdateHUD(vm)
+}
+
+func TestController_Stage2NextDispatchesBeforeHUDUpdateAndConcurrentTicksAreRaceFree(t *testing.T) {
+	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 23, 15, 30, 0, 0, time.UTC))
+
+	var callsAtUpdate atomic.Int32
+	host := &hookOrderHost{
+		FakeHost: fakehost.NewFakeHost(),
+		onUpdate: func(vm native.HUDViewModel) {
+			callsAtUpdate.Store(int32(len(wp.GetCalls()))) //nolint:gosec // G115: small test call count
+			// Read Monitors slice outside Controller.mu to verify snapshotVMLocked isolation under -race
+			for _, m := range vm.Monitors {
+				_ = m.FrameActive
+			}
+		},
+	}
+
+	ctrl := New(host, wp, clk)
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+
+	// Pressing KeyNext must dispatch Next to WallpaperPort BEFORE blocking on host.UpdateHUD!
+	ctrl.OnStage2Key(keymap.KeyNext)
+	assert.Equal(t, int32(1), callsAtUpdate.Load(), "SetNextWallpaper must fire before UpdateHUD round-trip")
+
+	// Unknown key in Stage 2 is a safe no-op
+	ctrl.OnStage2Key(keymap.KeyNone)
+
+	// Concurrent Stage 2 key presses + countdown ticks under -race must never share vm.Monitors backing slice
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 100; i++ {
+			clk.Advance(50 * time.Millisecond)
+		}
+	}()
+	for i := 0; i < 100; i++ {
+		ctrl.OnStage2Key(keymap.KeyFrame)
+		ctrl.OnStage2Key(keymap.KeyTab)
+	}
+	<-done
+	ctrl.Close()
+	// Stale countdown tick after Close() must no-op cleanly
+	ctrl.onCountdownTick(999999)
+}
+
+type hookSnapshotPort struct {
+	*fakehost.SpyWallpaperPort
+	onSnapshot func()
+}
+
+func (p *hookSnapshotPort) SnapshotHUDMonitors() []native.MonitorSnapshot {
+	if p.onSnapshot != nil {
+		p.onSnapshot()
+	}
+	return p.SpyWallpaperPort.SnapshotHUDMonitors()
+}
+
+func TestController_OnStage2TriggerSnapshotsOutsideLockAndHandlesConcurrentToggle(t *testing.T) {
+	basePort := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
+	host := fakehost.NewFakeHost()
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 23, 19, 0, 0, 0, time.UTC))
+
+	var ctrl *Controller
+	var reentered atomic.Bool
+	port := &hookSnapshotPort{
+		SpyWallpaperPort: basePort,
+		onSnapshot: func() {
+			// Because SnapshotHUDMonitors runs OUTSIDE Controller.mu, a concurrent trigger
+			// can acquire Controller.mu without deadlocking and arm Stage 2 first; the
+			// outer OnStage2Trigger then observes c.active == true and toggles cleanly closed.
+			if reentered.CompareAndSwap(false, true) {
+				ctrl.OnStage2Trigger()
+			}
+		},
+	}
+	ctrl = New(host, port, clk)
+	ctrl.OnStage2Trigger()
+	assert.True(t, reentered.Load())
+	assert.False(t, host.Stage2Armed, "concurrent second trigger during snapshot must toggle closed without deadlock")
+}
+
+type hookCursorHost struct {
+	*fakehost.FakeHost
+	onCursor func()
+}
+
+func (h *hookCursorHost) CursorAndGridLabels() (image.Point, bool, [9]string) {
+	if h.onCursor != nil {
+		h.onCursor()
+	}
+	return h.FakeHost.CursorAndGridLabels()
+}
+
+func TestController_Stage1WhileHUDActiveAndCrossMonitorRelocation(t *testing.T) {
+	host := fakehost.NewFakeHost()
+	host.Cursor = image.Pt(500, 500) // Monitor 0
+	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 24, 10, 45, 0, 0, time.UTC))
+	ctrl := New(host, wp, clk)
+
+	// 1. Open Stage 2 on Monitor 0, advance 2.5s, then press Stage 1 Global Pause / Next:
+	// HUD must stay open, update optimistic state across monitors, and reset the 3.5s idle timer!
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 1, wp.SnapshotCalls)
+
+	clk.Advance(2500 * time.Millisecond)
+	ctrl.OnStage1Action(keymap.ActionPause) // Monitor 0 & 1 were unpaused, Monitor 2 paused -> converges all to paused!
+	assert.True(t, host.Stage2Armed)
+	assert.True(t, host.LastVM.Paused, "Stage 1 Global Pause must update open HUD optimistic state")
+
+	// Because Stage 1 reset the 3.5s timer, advancing another 2.0s (4.5s since initial open) keeps HUD open!
+	clk.Advance(2000 * time.Millisecond)
+	assert.True(t, host.Stage2Armed)
+
+	// 2. Moving cursor to Monitor 1 (Ultrawide) and tapping OnStage2Trigger relocates HUD to Monitor 1
+	// in a single tap (instead of requiring 2 taps) without re-snapshotting WallpaperPort!
+	host.Cursor = image.Pt(2500, 500)
+	ctrl.OnStage2Trigger()
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 1, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 1, host.LastVM.TargetID)
+	assert.Equal(t, 1, wp.SnapshotCalls, "relocation must reuse session snapshots")
+
+	// Tapping OnStage2Trigger again on the SAME monitor (Monitor 1) toggles closed!
+	ctrl.OnStage2Trigger()
+	assert.False(t, host.Stage2Armed)
+
+	// 3. Stage 1 one-shot exit actions (Preferences / FocusMode / Info) close an open Stage 2 HUD
+	host.Cursor = image.Pt(500, 500)
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	ctrl.OnStage1Action(keymap.ActionPreferences)
+	assert.False(t, host.Stage2Armed)
+
+	// 4. Relocation error rollback & concurrent close mid-cursor-query guard
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	host.Cursor = image.Pt(2500, 500)
+	host.ArmErr = assert.AnError
+	ctrl.OnStage2Trigger()
+	assert.False(t, host.Stage2Armed, "relocation ArmStage2AndShowHUD failure must roll back cleanly")
+	host.ArmErr = nil
+
+	var raceCtrl *Controller
+	cursorHost := &hookCursorHost{FakeHost: fakehost.NewFakeHost()}
+	cursorHost.Cursor = image.Pt(500, 500)
+	raceCtrl = New(cursorHost, wp, clk)
+	raceCtrl.OnStage2Trigger()
+	require.True(t, cursorHost.Stage2Armed)
+	cursorHost.Cursor = image.Pt(2500, 500)
+	cursorHost.onCursor = func() {
+		// Session closes concurrently while CursorAndGridLabels is running outside c.mu
+		raceCtrl.Close()
+	}
+	raceCtrl.OnStage2Trigger()
+	assert.False(t, cursorHost.Stage2Armed)
 }

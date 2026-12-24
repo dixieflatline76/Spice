@@ -7,6 +7,7 @@ import (
 	"image"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -14,6 +15,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/gate"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
+	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
 var (
@@ -22,35 +24,38 @@ var (
 	gdi32    = syscall.NewLazyDLL("gdi32.dll")
 	shcore   = syscall.NewLazyDLL("shcore.dll")
 
-	procGetModuleHandleW         = kernel32.NewProc("GetModuleHandleW")
-	procRegisterClassExW         = user32.NewProc("RegisterClassExW")
-	procCreateWindowExW          = user32.NewProc("CreateWindowExW")
-	procDestroyWindow            = user32.NewProc("DestroyWindow")
-	procDefWindowProcW           = user32.NewProc("DefWindowProcW")
-	procGetMessageW              = user32.NewProc("GetMessageW")
-	procTranslateMessage         = user32.NewProc("TranslateMessage")
-	procDispatchMessageW         = user32.NewProc("DispatchMessageW")
-	procPostMessageW             = user32.NewProc("PostMessageW")
-	procPostQuitMessage          = user32.NewProc("PostQuitMessage")
-	procRegisterRawInputDevices  = user32.NewProc("RegisterRawInputDevices")
-	procGetRawInputData          = user32.NewProc("GetRawInputData")
-	procRegisterHotKey           = user32.NewProc("RegisterHotKey")
-	procUnregisterHotKey         = user32.NewProc("UnregisterHotKey")
-	procSendInput                = user32.NewProc("SendInput")
-	procGetForegroundWindow      = user32.NewProc("GetForegroundWindow")
-	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
-	procGetKeyboardLayout        = user32.NewProc("GetKeyboardLayout")
-	procMapVirtualKeyExW         = user32.NewProc("MapVirtualKeyExW")
-	procToUnicodeEx              = user32.NewProc("ToUnicodeEx")
-	procGetCursorPos             = user32.NewProc("GetCursorPos")
-	procMonitorFromPoint         = user32.NewProc("MonitorFromPoint")
-	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
-	procShowWindow               = user32.NewProc("ShowWindow")
-	procUpdateLayeredWindow      = user32.NewProc("UpdateLayeredWindow")
-	procGetDC                    = user32.NewProc("GetDC")
-	procReleaseDC                = user32.NewProc("ReleaseDC")
-	procSetWinEventHook          = user32.NewProc("SetWinEventHook")
-	procUnhookWinEvent           = user32.NewProc("UnhookWinEvent")
+	procGetModuleHandleW          = kernel32.NewProc("GetModuleHandleW")
+	procRegisterClassExW          = user32.NewProc("RegisterClassExW")
+	procCreateWindowExW           = user32.NewProc("CreateWindowExW")
+	procDestroyWindow             = user32.NewProc("DestroyWindow")
+	procDefWindowProcW            = user32.NewProc("DefWindowProcW")
+	procGetMessageW               = user32.NewProc("GetMessageW")
+	procTranslateMessage          = user32.NewProc("TranslateMessage")
+	procDispatchMessageW          = user32.NewProc("DispatchMessageW")
+	procPostMessageW              = user32.NewProc("PostMessageW")
+	procPostQuitMessage           = user32.NewProc("PostQuitMessage")
+	procRegisterRawInputDevices   = user32.NewProc("RegisterRawInputDevices")
+	procGetRegisteredRawInputDevs = user32.NewProc("GetRegisteredRawInputDevices")
+	procGetRawInputData           = user32.NewProc("GetRawInputData")
+	procRegisterHotKey            = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey          = user32.NewProc("UnregisterHotKey")
+	procSendInput                 = user32.NewProc("SendInput")
+	procGetAsyncKeyState          = user32.NewProc("GetAsyncKeyState")
+	procGetForegroundWindow       = user32.NewProc("GetForegroundWindow")
+	procGetWindowThreadProcessId  = user32.NewProc("GetWindowThreadProcessId")
+	procGetKeyboardLayout         = user32.NewProc("GetKeyboardLayout")
+	procMapVirtualKeyExW          = user32.NewProc("MapVirtualKeyExW")
+	procToUnicodeEx               = user32.NewProc("ToUnicodeEx")
+	procGetCursorPos              = user32.NewProc("GetCursorPos")
+	procMonitorFromPoint          = user32.NewProc("MonitorFromPoint")
+	procGetMonitorInfoW           = user32.NewProc("GetMonitorInfoW")
+	procShowWindow                = user32.NewProc("ShowWindow")
+	procSetWindowPos              = user32.NewProc("SetWindowPos")
+	procUpdateLayeredWindow       = user32.NewProc("UpdateLayeredWindow")
+	procGetDC                     = user32.NewProc("GetDC")
+	procReleaseDC                 = user32.NewProc("ReleaseDC")
+	procSetWinEventHook           = user32.NewProc("SetWinEventHook")
+	procUnhookWinEvent            = user32.NewProc("UnhookWinEvent")
 
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC           = gdi32.NewProc("DeleteDC")
@@ -62,8 +67,6 @@ var (
 )
 
 const (
-	hwndMessage = ^uintptr(2) // (HWND)-3
-
 	wsPopup        = 0x80000000
 	wsExTopmost    = 0x00000008
 	wsExToolWindow = 0x00000080
@@ -72,6 +75,10 @@ const (
 
 	swHide           = 0
 	swShowNoActivate = 4
+
+	hwndTopmost   = ^uintptr(0) // (HWND)-1
+	swpNoActivate = 0x0010
+	swpShowWindow = 0x0040
 
 	wmDestroy         = 0x0002
 	wmInputLangChange = 0x0051
@@ -153,26 +160,36 @@ type Host struct {
 	stage2Specs []stage2Spec
 	stage2Armed map[int]keymap.PhysicalKey
 	hudVisible  bool
+	hudShown    atomic.Bool   // lock-free fast check so UpdateHUD skips rasterization when hidden
+	hudGen      atomic.Uint64 // monotonic generation guard preventing stale off-thread HUD renders from re-arming after Disarm
 	hudRect     winRect
 	fgHook      uintptr
-	fgHookCb    uintptr
+	pulseMenuFn func()
+
+	curMsgTimeMs  uint32
+	hasMsgClock   bool
+	lastMsgTickMs uint32
+	lastMsgTime   time.Time
 }
 
 var (
-	activeHostsMu sync.RWMutex
-	activeHosts   = map[uintptr]*Host{}
-	winClassOnce  sync.Once
-	msgWndProcCb  uintptr
+	activeHostsMu    sync.RWMutex
+	activeHosts      = map[uintptr]*Host{}
+	activeHooks      = map[uintptr]*Host{}
+	winClassOnce     sync.Once
+	msgWndProcCb     uintptr
+	fgWinEventProcCb uintptr
 )
 
 // NewHost creates a Windows native HostAdapter.
 func NewHost() *Host {
 	return &Host{
-		modGate:       gate.New(250 * time.Millisecond),
+		modGate:       gate.New(gate.DefaultMaxTapDuration),
 		staticStage1:  make(map[int]keymap.ActionID),
 		dynamicStage1: make(map[int]keymap.ActionID),
 		stage2Specs:   defaultStage2Specs(),
 		stage2Armed:   make(map[int]keymap.PhysicalKey),
+		pulseMenuFn:   pulseMenuSuppressorWin,
 	}
 }
 
@@ -249,27 +266,57 @@ func (h *Host) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) err
 }
 
 func (h *Host) ArmStage2AndShowHUD(vm native.HUDViewModel) error {
+	gen := h.hudGen.Add(1)
+	// Pre-render RGBA pill image off the locked Win32 hotkey message thread so GetMessageW stays responsive.
+	img, hudRect := prepareLayeredHUD(vm)
 	return h.runOnThread(func() {
+		if h.hudGen.Load() != gen {
+			return
+		}
 		h.armStage2OnThread()
-		h.hudRect = blitLayeredHUD(h.hudHwnd, vm)
+		h.hudRect = hudRect
+		updateLayeredDIB(h.hudHwnd, img, hudRect.Left, hudRect.Top)
+		w := hudRect.Right - hudRect.Left
+		ht := hudRect.Bottom - hudRect.Top
+		_, _, _ = procSetWindowPos.Call(
+			h.hudHwnd,
+			hwndTopmost,
+			uintptr(hudRect.Left), //nolint:gosec // G115: Win32 signed screen coord ABI
+			uintptr(hudRect.Top),  //nolint:gosec // G115: Win32 signed screen coord ABI
+			uintptr(w),            //nolint:gosec // G115: bounded HUD width
+			uintptr(ht),           //nolint:gosec // G115: bounded HUD height
+			swpNoActivate|swpShowWindow,
+		)
 		_, _, _ = procShowWindow.Call(h.hudHwnd, swShowNoActivate)
 		h.hudVisible = true
+		h.hudShown.Store(true)
 		h.setMouseSinkOnThread(true)
 		h.syncForegroundHookOnThread()
+		log.Debugf("[Hotkey] Quick bar shown on display %d (target=%d)", vm.SpawnMonitorID, vm.TargetID)
 	})
 }
 
 func (h *Host) UpdateHUD(vm native.HUDViewModel) error {
+	if !h.hudShown.Load() {
+		return nil
+	}
+	gen := h.hudGen.Load()
+	img, hudRect := prepareLayeredHUD(vm)
 	return h.runOnThread(func() {
-		if !h.hudVisible {
+		if !h.hudVisible || h.hudGen.Load() != gen {
 			return
 		}
-		h.hudRect = blitLayeredHUD(h.hudHwnd, vm)
+		h.hudRect = hudRect
+		updateLayeredDIB(h.hudHwnd, img, hudRect.Left, hudRect.Top)
 	})
 }
 
 func (h *Host) DisarmStage2AndHideHUD() error {
+	h.hudGen.Add(1)
+	h.hudShown.Store(false)
 	return h.runOnThread(func() {
+		wasVisible := h.hudVisible
+		h.hudShown.Store(false)
 		h.disarmStage2OnThread()
 		h.setMouseSinkOnThread(false)
 		if h.hudHwnd != 0 {
@@ -277,6 +324,9 @@ func (h *Host) DisarmStage2AndHideHUD() error {
 		}
 		h.hudVisible = false
 		h.syncForegroundHookOnThread()
+		if wasVisible {
+			log.Debugf("[Hotkey] Quick bar dismissed")
+		}
 	})
 }
 
@@ -323,6 +373,7 @@ func (h *Host) runMessageThread(ready chan<- error) {
 
 	winClassOnce.Do(func() {
 		msgWndProcCb = syscall.NewCallback(hostWndProc)
+		fgWinEventProcCb = syscall.NewCallback(hostWinEventProc)
 		wcMsg := wndClassExW{
 			CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
 			LpfnWndProc:   msgWndProcCb,
@@ -341,13 +392,14 @@ func (h *Host) runMessageThread(ready chan<- error) {
 	})
 
 	msgHwnd, _, err := procCreateWindowExW.Call(
-		0,
+		wsExNoActivate|wsExToolWindow,
 		uintptr(unsafe.Pointer(msgClass)), //nolint:gosec // G103: Win32 syscall ABI
-		0, 0, 0, 0, 0, 0,
-		hwndMessage, 0, hInst, 0,
+		0, wsPopup,
+		0, 0, 0, 0,
+		0, 0, hInst, 0,
 	)
 	if msgHwnd == 0 {
-		ready <- fmt.Errorf("CreateWindowExW(HWND_MESSAGE) failed: %w", err)
+		ready <- fmt.Errorf("CreateWindowExW(msgSink) failed: %w", err)
 		return
 	}
 
@@ -376,6 +428,9 @@ func (h *Host) runMessageThread(ready chan<- error) {
 	defer func() {
 		activeHostsMu.Lock()
 		delete(activeHosts, msgHwnd)
+		if h.fgHook != 0 {
+			delete(activeHooks, h.fgHook)
+		}
 		activeHostsMu.Unlock()
 		if hudHwnd != 0 {
 			_, _, _ = procDestroyWindow.Call(hudHwnd)
@@ -390,6 +445,7 @@ func (h *Host) runMessageThread(ready chan<- error) {
 		if int32(ret) <= 0 {                                                    //nolint:gosec // G115: GetMessageW returns -1/0/1
 			break
 		}
+		h.curMsgTimeMs = m.Time
 		_, _, _ = procTranslateMessage.Call(uintptr(unsafe.Pointer(&m))) //nolint:gosec // G103: Win32 syscall ABI
 		_, _, _ = procDispatchMessageW.Call(uintptr(unsafe.Pointer(&m))) //nolint:gosec // G103: Win32 syscall ABI
 	}
@@ -485,11 +541,15 @@ func (h *Host) rebindTriggerOnThread() {
 	}
 	h.modGate.Reset()
 	h.syncKeyboardSinkOnThread()
+	h.syncForegroundHookOnThread()
 }
 
 func (h *Host) syncKeyboardSinkOnThread() {
 	needKbd := (h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap) || len(h.dynamicStage1Def) > 0
 	if needKbd == h.kbdSinkOn {
+		if needKbd {
+			h.ensureKeyboardSinkOnThread()
+		}
 		return
 	}
 	flags := uint32(ridevInputsink)
@@ -507,6 +567,52 @@ func (h *Host) syncKeyboardSinkOnThread() {
 	if ok != 0 {
 		h.kbdSinkOn = needKbd
 	}
+}
+
+func queryRegisteredRawInputDevices() []rawInputDevice {
+	var num uint32
+	_, _, _ = procGetRegisteredRawInputDevs.Call(
+		0,
+		uintptr(unsafe.Pointer(&num)), //nolint:gosec // G103: Win32 syscall ABI
+		unsafe.Sizeof(rawInputDevice{}),
+	)
+	if num == 0 || num > 64 {
+		return nil
+	}
+	devs := make([]rawInputDevice, num)
+	r, _, _ := procGetRegisteredRawInputDevs.Call(
+		uintptr(unsafe.Pointer(&devs[0])), //nolint:gosec // G103: Win32 syscall ABI
+		uintptr(unsafe.Pointer(&num)),     //nolint:gosec // G103: Win32 syscall ABI
+		unsafe.Sizeof(rawInputDevice{}),
+	)
+	count := int(int32(r)) //nolint:gosec // G115: GetRegisteredRawInputDevices returns UINT(-1) on error
+	if count <= 0 {
+		return nil
+	}
+	return devs[:min(count, len(devs))]
+}
+
+// ensureKeyboardSinkOnThread verifies via GetRegisteredRawInputDevices that our process-wide
+// keyboard RIDEV_INPUTSINK registration still points to h.msgHwnd, re-asserting it immediately
+// if an in-process DLL or window transition ever cleared or overwrote it.
+func (h *Host) ensureKeyboardSinkOnThread() bool {
+	if !h.kbdSinkOn || h.msgHwnd == 0 {
+		return false
+	}
+	if hasRegisteredKeyboardSink(queryRegisteredRawInputDevices(), h.msgHwnd) {
+		return false
+	}
+	dev := rawInputDevice{UsUsagePage: 0x01, UsUsage: 0x06, DwFlags: ridevInputsink, HwndTarget: h.msgHwnd}
+	ok, _, _ := procRegisterRawInputDevices.Call(
+		uintptr(unsafe.Pointer(&dev)), //nolint:gosec // G103: Win32 syscall ABI
+		1,
+		unsafe.Sizeof(dev),
+	)
+	if ok != 0 {
+		log.Debugf("[Hotkey] Raw keyboard input sink missing/overwritten; re-registered")
+		return true
+	}
+	return false
 }
 
 func (h *Host) setMouseSinkOnThread(enable bool) {
@@ -528,38 +634,61 @@ func (h *Host) refreshStage1IfLayoutChangedOnThread() {
 	if len(h.allStage1) == 0 {
 		return
 	}
+	fg, _, _ := procGetForegroundWindow.Call()
+	if fg == 0 && h.lastHKL != 0 {
+		return
+	}
 	if hkl := activeKeyboardLayout(); hkl != 0 && hkl != h.lastHKL {
 		_ = h.rebindStage1OnThread()
 	}
 }
 
+func (h *Host) onForegroundEventOnThread(hwnd uintptr) {
+	h.ensureKeyboardSinkOnThread()
+	h.refreshStage1IfLayoutChangedOnThread()
+	if h.hudVisible && hwnd != h.hudHwnd && hwnd != h.msgHwnd {
+		if sink := h.getSink(); sink != nil {
+			go sink.OnAppFocusChanged()
+		}
+	}
+}
+
+func hostWinEventProc(hook, _, hwnd uintptr, _, _ int32, _, _ uint32) uintptr {
+	activeHostsMu.RLock()
+	h := activeHooks[hook]
+	activeHostsMu.RUnlock()
+	if h != nil {
+		h.onForegroundEventOnThread(hwnd)
+	}
+	return 0
+}
+
 func (h *Host) syncForegroundHookOnThread() {
-	enable := h.hudVisible || len(h.allStage1) > 0
+	enable := h.hudVisible || h.kbdSinkOn || len(h.allStage1) > 0
 	if !enable {
 		if h.fgHook != 0 {
-			_, _, _ = procUnhookWinEvent.Call(h.fgHook)
+			oldHook := h.fgHook
 			h.fgHook = 0
+			activeHostsMu.Lock()
+			delete(activeHooks, oldHook)
+			activeHostsMu.Unlock()
+			_, _, _ = procUnhookWinEvent.Call(oldHook)
 		}
 		return
 	}
 	if h.fgHook != 0 {
 		return
 	}
-	if h.fgHookCb == 0 {
-		h.fgHookCb = syscall.NewCallback(func(hook, event, hwnd uintptr, idObj, idChild int32, thread, timeMs uint32) uintptr {
-			h.refreshStage1IfLayoutChangedOnThread()
-			if h.hudVisible && hwnd != h.hudHwnd && hwnd != h.msgHwnd {
-				if sink := h.getSink(); sink != nil {
-					go sink.OnAppFocusChanged()
-				}
-			}
-			return 0
-		})
-	}
-	h.fgHook, _, _ = procSetWinEventHook.Call(
+	hook, _, _ := procSetWinEventHook.Call(
 		eventSystemForeground, eventSystemForeground,
-		0, h.fgHookCb, 0, 0, wineventOutOfContext,
+		0, fgWinEventProcCb, 0, 0, wineventOutOfContext,
 	)
+	if hook != 0 {
+		h.fgHook = hook
+		activeHostsMu.Lock()
+		activeHooks[hook] = h
+		activeHostsMu.Unlock()
+	}
 }
 
 func (h *Host) armStage2OnThread() {
@@ -606,11 +735,12 @@ func (h *Host) cleanupOnThread() {
 	}
 	h.setMouseSinkOnThread(false)
 	h.allStage1 = nil
+	h.hudShown.Store(false)
 	h.hudVisible = false
-	h.syncForegroundHookOnThread()
 	h.triggerEnabled = false
 	h.dynamicStage1Def = nil
 	h.syncKeyboardSinkOnThread()
+	h.syncForegroundHookOnThread()
 	if h.hudHwnd != 0 {
 		_, _, _ = procShowWindow.Call(h.hudHwnd, swHide)
 	}
@@ -635,6 +765,11 @@ func pulseMenuSuppressorWin() {
 		uintptr(unsafe.Pointer(&in)), //nolint:gosec // G103: Win32 syscall ABI
 		unsafe.Sizeof(in),
 	)
+}
+
+func isWinVKPhysicallyDown(vk uint16) bool {
+	r, _, _ := procGetAsyncKeyState.Call(uintptr(vk))
+	return (uint16(r) & 0x8000) != 0 //nolint:gosec // G115: Win32 SHORT high-bit key-down mask
 }
 
 func (h *Host) handleRawInputOnThread(lParam uintptr) {
@@ -678,16 +813,34 @@ func (h *Host) handleRawInputOnThread(lParam uintptr) {
 		return
 	}
 	kbd := (*rawKeyboard)(unsafe.Pointer(&buf[unsafe.Sizeof(rawInputHeader{})])) //nolint:gosec // G103: Win32 RAWKEYBOARD offset
-	now := time.Now()
+	var now time.Time
+	now, h.lastMsgTickMs, h.hasMsgClock = advanceMsgClock(h.hasMsgClock, h.lastMsgTickMs, h.lastMsgTime, h.curMsgTimeMs, time.Now)
+	h.lastMsgTime = now
+	h.processRawKeyboardOnThread(kbd.MakeCode, kbd.Flags, kbd.VKey, now, isWinVKPhysicallyDown)
+}
+
+func (h *Host) processRawKeyboardOnThread(makeCode, flags, vKey uint16, now time.Time, isVKDown func(uint16) bool) {
+	kind := classifyRawKeyboard(makeCode, flags, vKey)
+	if kind == rawIgnored {
+		return
+	}
+	if reconcileGateHardwareState(h.modGate, kind, now, isVKDown) {
+		log.Debugf("[Hotkey] Reconciled desynced modifier state via hardware key check")
+	}
+
 	var eff gate.Effect
-	switch classifyRawKeyboard(kbd.MakeCode, kbd.Flags, kbd.VKey) {
+	switch kind {
 	case rawLeftCtrlDown:
-		h.refreshStage1IfLayoutChangedOnThread()
+		if !h.modGate.IsAnyHeld() {
+			h.refreshStage1IfLayoutChangedOnThread()
+		}
 		eff = h.modGate.OnLeftMod1Down(now)
 	case rawLeftCtrlUp:
 		eff = h.modGate.OnLeftMod1Up(now)
 	case rawLeftAltDown:
-		h.refreshStage1IfLayoutChangedOnThread()
+		if !h.modGate.IsAnyHeld() {
+			h.refreshStage1IfLayoutChangedOnThread()
+		}
 		eff = h.modGate.OnLeftMod2Down(now)
 	case rawLeftAltUp:
 		eff = h.modGate.OnLeftMod2Up(now)
@@ -696,8 +849,6 @@ func (h *Host) handleRawInputOnThread(lParam uintptr) {
 		h.modGate.OnRightModDown()
 	case rawOtherKeyDown:
 		h.modGate.OnOtherKeyDown()
-	default:
-		return
 	}
 
 	// Dynamically arm AltGr-colliding Stage 1 letters ONLY while physical Left Ctrl+Alt are held
@@ -710,14 +861,32 @@ func (h *Host) handleRawInputOnThread(lParam uintptr) {
 	switch eff {
 	case gate.EffectPulseMenuSuppressor:
 		// Pulse VK_NONAME (0xE8) IMMEDIATELY while both left modifiers are held to stop SC_KEYMENU
-		if h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap {
-			pulseMenuSuppressorWin()
+		if h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap && h.pulseMenuFn != nil {
+			h.pulseMenuFn()
 		}
 	case gate.EffectCleanTap:
 		if h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap {
+			log.Debugf("[Hotkey] Clean Left Ctrl + Left Alt tap detected; toggling quick bar")
 			if sink := h.getSink(); sink != nil {
 				go sink.OnStage2Trigger()
 			}
+		}
+	case gate.EffectNone:
+		if h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap {
+			if heldDur, rejected := h.modGate.TakeRejectedHoldDuration(); rejected {
+				log.Debugf("[Hotkey] Left Ctrl + Left Alt held %dms (> %dms tap limit); ignoring as hold",
+					heldDur.Milliseconds(), h.modGate.MaxTapDuration().Milliseconds())
+			}
+		}
+	}
+}
+
+func (h *Host) noteStage1HotKeyOnThread(act keymap.ActionID) {
+	hadRawMod := h.modGate.IsAnyHeld()
+	h.modGate.NotifyStage1Fired()
+	if h.kbdSinkOn && !hadRawMod {
+		if !h.ensureKeyboardSinkOnThread() {
+			log.Debugf("[Hotkey] Stage 1 shortcut (%s) arrived without prior WM_INPUT (active window may be elevated under Windows UIPI or using right-hand modifiers)", act)
 		}
 	}
 }
@@ -728,16 +897,19 @@ func (h *Host) handleHotKeyOnThread(id int) {
 		return
 	}
 	if id == hotkeyIDStage2Trigger {
+		log.Debugf("[Hotkey] Stage 2 chord triggered; toggling quick bar")
 		go sink.OnStage2Trigger()
 		return
 	}
 	if act, ok := h.staticStage1[id]; ok {
-		h.modGate.NotifyStage1Fired()
+		h.noteStage1HotKeyOnThread(act)
+		log.Debugf("[Hotkey] Stage 1 shortcut triggered: %s", act)
 		go sink.OnStage1Action(act)
 		return
 	}
 	if act, ok := h.dynamicStage1[id]; ok {
-		h.modGate.NotifyStage1Fired()
+		h.noteStage1HotKeyOnThread(act)
+		log.Debugf("[Hotkey] Dynamic Stage 1 shortcut triggered: %s", act)
 		go sink.OnStage1Action(act)
 		return
 	}
@@ -758,7 +930,10 @@ func hostWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return 0
 		case wmInput:
 			h.handleRawInputOnThread(lParam)
-			return 0
+			// Mandatory per Win32 WM_INPUT contract: foreground RIM_INPUT packets MUST pass
+			// through DefWindowProcW so the kernel cleans up foreground HRAWINPUT tracking.
+			r, _, _ := procDefWindowProcW.Call(hwnd, uintptr(msg), wParam, lParam)
+			return r
 		case wmHotKey:
 			h.handleHotKeyOnThread(int(wParam)) //nolint:gosec // G115: bounded hotkey ID
 			return 0

@@ -61,46 +61,118 @@ func (c *Controller) SetIdleTimeout(d time.Duration) {
 // OnStage1Action dispatches an all-displays (or single-monitor) Stage 1 chord immediately.
 // Per-image curation/framing chords (Favorite, Block, Frame) are strictly single-display:
 // they target the sole connected display when len(monitors) == 1 and no-op otherwise.
+// When Stage 2 is already open, one-shot exit actions dismiss the HUD while repeatable actions
+// keep the HUD's optimistic badges and idle timer synchronized.
 func (c *Controller) OnStage1Action(action keymap.ActionID) {
 	if c.wp == nil {
 		return
 	}
+	target := -1
 	switch action {
 	case keymap.ActionFavorite, keymap.ActionBlock, keymap.ActionFrame:
 		snaps := c.wp.SnapshotHUDMonitors()
 		if len(snaps) != 1 {
 			return
 		}
-		c.dispatchAction(action, snaps[0].ID)
-		return
+		target = snaps[0].ID
 	}
-	c.dispatchAction(action, -1)
+
+	var hudUpdate *native.HUDViewModel
+	c.mu.Lock()
+	if c.active {
+		switch action {
+		case keymap.ActionFocusMode, keymap.ActionPreferences, keymap.ActionInfo:
+			c.closeLocked()
+		default:
+			c.applyOptimisticActionLocked(action, target)
+			vmCopy := c.resetTimerLocked()
+			hudUpdate = &vmCopy
+		}
+	}
+	host := c.host
+	c.mu.Unlock()
+
+	c.dispatchAction(action, target)
+	if hudUpdate != nil && host != nil {
+		_ = host.UpdateHUD(*hudUpdate)
+	}
 }
 
 // OnStage2Trigger toggles the stationary cursor-monitor Stage 2 HUD pill open or closed.
+// If the HUD is already open on another display and the user moved their pointer to a different
+// monitor before summoning, it seamlessly relocates the HUD onto the pointer's current display.
 func (c *Controller) OnStage2Trigger() {
 	c.mu.Lock()
+	wp := c.wp
+	host := c.host
 	if c.active {
-		c.closeLocked()
+		if len(c.monitors) <= 1 || host == nil {
+			c.closeLocked()
+			c.mu.Unlock()
+			return
+		}
+		prevSpawnID := c.vm.SpawnMonitorID
+		prevSid := c.sessionID
+		monitorsCopy := append([]native.MonitorSnapshot(nil), c.monitors...)
 		c.mu.Unlock()
-		return
-	}
 
-	if c.wp == nil || c.host == nil {
+		cursor, hasCursor, rawLabels := host.CursorAndGridLabels()
+		newSpawnID, newSpawnBounds := resolveCursorMonitor(cursor, hasCursor, monitorsCopy)
+
+		c.mu.Lock()
+		if !c.active || c.sessionID != prevSid {
+			c.mu.Unlock()
+			return
+		}
+		if newSpawnID == prevSpawnID {
+			c.closeLocked()
+			c.mu.Unlock()
+			return
+		}
+		c.vm.SpawnMonitorID = newSpawnID
+		c.vm.SpawnBounds = newSpawnBounds
+		c.vm.TargetID = newSpawnID
+		c.vm.OutOfRangeBump = false
+		c.vm.GridLabels = keymap.SanitizeGridLabels(rawLabels)
+		c.syncViewModelForTargetLocked()
+		vmCopy := c.resetTimerLocked()
+		sid := c.sessionID
 		c.mu.Unlock()
+
+		if err := host.ArmStage2AndShowHUD(vmCopy); err != nil {
+			c.mu.Lock()
+			if c.sessionID == sid && c.active {
+				c.closeLocked()
+			}
+			c.mu.Unlock()
+		}
 		return
 	}
-	snaps := c.wp.SnapshotHUDMonitors()
+	c.mu.Unlock()
+
+	if wp == nil || host == nil {
+		return
+	}
+	// Snapshot engine/OS/UI state outside Controller.mu so c.mu never nests over
+	// wp.monMu, mc.mu, Win32 layout queries, or Fyne theme reads.
+	snaps := wp.SnapshotHUDMonitors()
 	if len(snaps) == 0 {
-		c.mu.Unlock()
 		return
 	}
-	cursor, hasCursor, rawLabels := c.host.CursorAndGridLabels()
+	cursor, hasCursor, rawLabels := host.CursorAndGridLabels()
+	darkTheme := wp.IsDarkTheme()
 	spawnID, spawnBounds := resolveCursorMonitor(cursor, hasCursor, snaps)
 
 	mmInputs := make([]minimap.DisplayBounds, len(snaps))
 	for i, s := range snaps {
 		mmInputs[i] = minimap.DisplayBounds{ID: s.ID, Rect: s.Bounds}
+	}
+
+	c.mu.Lock()
+	if c.active {
+		c.closeLocked()
+		c.mu.Unlock()
+		return
 	}
 
 	now := c.clock.Now()
@@ -111,7 +183,7 @@ func (c *Controller) OnStage2Trigger() {
 	c.deadline = now.Add(c.idleTimeout)
 	c.vm = native.HUDViewModel{
 		Visible:        true,
-		DarkTheme:      c.wp.IsDarkTheme(),
+		DarkTheme:      darkTheme,
 		SpawnMonitorID: spawnID,
 		SpawnBounds:    spawnBounds,
 		TargetID:       spawnID,
@@ -122,12 +194,12 @@ func (c *Controller) OnStage2Trigger() {
 		IdleRemaining:  c.idleTimeout,
 	}
 	c.syncViewModelForTargetLocked()
-	vmCopy := c.vm
+	vmCopy := c.snapshotVMLocked()
 	sid := c.sessionID
 	c.scheduleTickLocked(sid)
 	c.mu.Unlock()
 
-	if err := c.host.ArmStage2AndShowHUD(vmCopy); err != nil {
+	if err := host.ArmStage2AndShowHUD(vmCopy); err != nil {
 		c.mu.Lock()
 		if c.sessionID == sid && c.active {
 			c.closeLocked()
@@ -151,13 +223,19 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 	switch key {
 	case keymap.KeyTab:
 		c.cycleTargetLocked(+1)
-		c.resetTimerAndUpdateLocked()
+		vmCopy := c.resetTimerLocked()
 		c.mu.Unlock()
+		if c.host != nil {
+			_ = c.host.UpdateHUD(vmCopy)
+		}
 		return
 	case keymap.KeyShiftTab:
 		c.cycleTargetLocked(-1)
-		c.resetTimerAndUpdateLocked()
+		vmCopy := c.resetTimerLocked()
 		c.mu.Unlock()
+		if c.host != nil {
+			_ = c.host.UpdateHUD(vmCopy)
+		}
 		return
 	}
 
@@ -170,8 +248,11 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 			c.vm.OutOfRangeBump = true
 		}
 		c.syncViewModelForTargetLocked()
-		c.resetTimerAndUpdateLocked()
+		vmCopy := c.resetTimerLocked()
 		c.mu.Unlock()
+		if c.host != nil {
+			_ = c.host.UpdateHUD(vmCopy)
+		}
 		return
 	}
 
@@ -181,10 +262,13 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		if !focusActive {
 			c.applyOptimisticAnchorLocked(target, anchor)
 		}
-		c.resetTimerAndUpdateLocked()
+		vmCopy := c.resetTimerLocked()
 		c.mu.Unlock()
 		if !focusActive && c.wp != nil {
 			c.wp.SetCropAnchor(target, anchor)
+		}
+		if c.host != nil {
+			_ = c.host.UpdateHUD(vmCopy)
 		}
 		return
 	}
@@ -209,12 +293,16 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		return
 	}
 
-	// Repeatable in-pill action: apply optimistic visual badge update + dispatch
+	// Repeatable in-pill action: unlock immediately, dispatch wallpaper transition FIRST
+	// with zero GDI/HUD wait, and refresh the optimistic HUD pill outside c.mu.
 	c.applyOptimisticActionLocked(action, target)
-	c.resetTimerAndUpdateLocked()
+	vmCopy := c.resetTimerLocked()
 	c.mu.Unlock()
 
 	c.dispatchAction(action, target)
+	if c.host != nil {
+		_ = c.host.UpdateHUD(vmCopy)
+	}
 }
 
 // OnOutsideClick dismisses the HUD immediately when the user clicks outside the pill.
@@ -415,16 +503,24 @@ func (c *Controller) syncViewModelForTargetLocked() {
 	}
 }
 
-func (c *Controller) resetTimerAndUpdateLocked() {
+func (c *Controller) snapshotVMLocked() native.HUDViewModel {
+	vmCopy := c.vm
+	if len(c.vm.Monitors) > 0 {
+		vmCopy.Monitors = append([]native.MonitorSnapshot(nil), c.vm.Monitors...)
+	}
+	if len(c.vm.MiniMapRects) > 0 {
+		vmCopy.MiniMapRects = append([]minimap.NormRect(nil), c.vm.MiniMapRects...)
+	}
+	return vmCopy
+}
+
+func (c *Controller) resetTimerLocked() native.HUDViewModel {
 	now := c.clock.Now()
 	c.deadline = now.Add(c.idleTimeout)
 	c.vm.IdleFraction = 1.0
 	c.vm.IdleRemaining = c.idleTimeout
 	c.scheduleTickLocked(c.sessionID)
-	vmCopy := c.vm
-	if c.host != nil {
-		_ = c.host.UpdateHUD(vmCopy)
-	}
+	return c.snapshotVMLocked()
 }
 
 func (c *Controller) scheduleTickLocked(sid uint64) {
@@ -450,7 +546,7 @@ func (c *Controller) onCountdownTick(sid uint64) {
 	}
 	c.vm.IdleRemaining = rem
 	c.vm.IdleFraction = float64(rem) / float64(c.idleTimeout)
-	vmCopy := c.vm
+	vmCopy := c.snapshotVMLocked()
 	c.scheduleTickLocked(sid)
 	c.mu.Unlock()
 
