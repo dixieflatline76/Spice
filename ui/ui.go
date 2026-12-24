@@ -1489,7 +1489,7 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 						Help:         i18n.T("Use keyboard shortcuts to control wallpapers. Disable if they conflict with other apps."),
 						ApplyFunc: func(val bool) {
 							wallpaper.GetInstance().SetShortcutsDisabled(!val)
-							hotkey.StartListeners(GetPluginManager())
+							hotkey.StartListeners(sa)
 						},
 					},
 					schema.BoolItem{
@@ -1499,7 +1499,7 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 						Help:         i18n.T("Open a floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid."),
 						ApplyFunc: func(val bool) {
 							wallpaper.GetInstance().SetPowerHUDEnabled(val)
-							hotkey.StartListeners(GetPluginManager())
+							hotkey.StartListeners(sa)
 						},
 						EnabledIf: func() bool {
 							val := sm.GetValue("enableShortcuts")
@@ -1521,7 +1521,7 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 								return
 							}
 							wallpaper.GetInstance().SetStage2TriggerPreset(string(stage2Presets[idx].ID))
-							hotkey.StartListeners(GetPluginManager())
+							hotkey.StartListeners(sa)
 						},
 						EnabledIf: func() bool {
 							v1 := sm.GetValue("enableShortcuts")
@@ -1540,7 +1540,7 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 						InitialValue: wallpaper.GetInstance().GetPowerHUDTimeoutSeconds(),
 						ApplyFunc: func(val float64) {
 							wallpaper.GetInstance().SetPowerHUDTimeoutSeconds(val)
-							hotkey.StartListeners(GetPluginManager())
+							hotkey.StartListeners(sa)
 						},
 						EnabledIf: func() bool {
 							v1 := sm.GetValue("enableShortcuts")
@@ -1557,7 +1557,7 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 							wp := wallpaper.GetInstance()
 							wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), val)
 							wp.SetTier1ActionEnabled(string(keymap.ActionBlock), val)
-							hotkey.StartListeners(GetPluginManager())
+							hotkey.StartListeners(sa)
 						},
 						EnabledIf: func() bool {
 							val := sm.GetValue("enableShortcuts")

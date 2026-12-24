@@ -111,14 +111,15 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 			go func() {
 				start := time.Now()
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				if !wp.ApplyTuningOptionsAndWait(ctx, monitorID, opts) && ctx.Err() != nil {
+				applied := wp.ApplyTuningOptionsAndWait(ctx, monitorID, opts)
+				if !applied && ctx.Err() != nil {
 					log.Printf("[WARN] Tuning reprocessing timed out for monitor %d", monitorID)
 				}
 				cancel()
 
 				// Enforce a minimum delay to prevent macOS wallpaper daemon choke and UI spam
 				// macOS NSWorkspace can drop or queue transitions if called too rapidly.
-				if runtime.GOOS == "darwin" {
+				if runtime.GOOS == "darwin" && applied {
 					elapsed := time.Since(start)
 					if elapsed < tuningUIThrottle {
 						time.Sleep(tuningUIThrottle - elapsed)
