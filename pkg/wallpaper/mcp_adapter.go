@@ -530,23 +530,21 @@ func fileExistsRegular(p string) bool {
 	return err == nil && !info.IsDir()
 }
 
+func isPathUnderFittedRoot(p string) bool {
+	if p == "" {
+		return false
+	}
+	return strings.Contains(filepath.ToSlash(p), "/"+FittedRootDir+"/")
+}
+
 func (wp *Plugin) findExistingMasterPath(imgID, filePath, derivPath string) string {
-	if fileExistsRegular(filePath) {
-		return filePath
-	}
-	if wp.fm == nil {
-		return ""
-	}
-	seen := make(map[string]bool, 6)
-	for _, ext := range []string{filepath.Ext(filePath), filepath.Ext(derivPath), ".jpg", ".jpeg", ".png", ".webp"} {
-		ext = strings.ToLower(ext)
-		if ext == "" || seen[ext] {
-			continue
-		}
-		seen[ext] = true
-		if candidate, err := wp.fm.GetMasterPath(imgID, ext); err == nil && fileExistsRegular(candidate) {
+	if wp.fm != nil {
+		if candidate, err := wp.fm.ResolveMasterPath(imgID); err == nil {
 			return candidate
 		}
+	}
+	if filePath != "" && filePath != derivPath && !isPathUnderFittedRoot(filePath) && fileExistsRegular(filePath) {
+		return filePath
 	}
 	return ""
 }
@@ -706,13 +704,13 @@ func (wp *Plugin) resolveProviderFilterAlias(raw string) string {
 	return norm
 }
 
-func (wp *Plugin) selectMCPSearchProvider(in api.MCPAddQueryRequest, buildReq provider.QueryBuildRequest, exclude []string) (provider.SearchQueryProvider, error) {
+func (wp *Plugin) selectMCPSearchProvider(rawProvider string, buildReq provider.QueryBuildRequest, exclude []string) (provider.SearchQueryProvider, error) {
 	allSearch := wp.registeredSearchProviders()
 	if len(allSearch) == 0 {
 		return nil, fmt.Errorf("no search providers are initialized")
 	}
 
-	rawProv := strings.TrimSpace(in.Provider)
+	rawProv := strings.TrimSpace(rawProvider)
 	if rawProv != "" && !strings.EqualFold(rawProv, "auto") {
 		var matched provider.SearchQueryProvider
 		for _, sp := range allSearch {
@@ -1112,6 +1110,290 @@ func (wp *Plugin) preflightMCPSearchQuery(sp provider.SearchQueryProvider, parse
 	return nil
 }
 
+const (
+	maxOneShotProcessAttempts = 4
+	mcpOneShotTimeout         = 30 * time.Second
+)
+
+func mergeMCPDisplays(single int, list []int) ([]int, error) {
+	if single < 0 {
+		return nil, fmt.Errorf("display must be >= 0 (got %d)", single)
+	}
+	if single == 0 {
+		return list, nil
+	}
+	out := make([]int, 0, len(list)+1)
+	out = append(out, single)
+	out = append(out, list...)
+	return out, nil
+}
+
+func groupMonitorsByOrientation(monitors []Monitor, explicitOrientation string) [][]Monitor {
+	if len(monitors) <= 1 || strings.TrimSpace(explicitOrientation) != "" || InferMCPTargetOrientation(monitors) != "" {
+		return [][]Monitor{monitors}
+	}
+	var wide, tall []Monitor
+	for _, m := range monitors {
+		if m.Rect.Dy() > m.Rect.Dx() {
+			tall = append(tall, m)
+		} else {
+			wide = append(wide, m)
+		}
+	}
+	var groups [][]Monitor
+	if len(wide) > 0 {
+		groups = append(groups, wide)
+	}
+	if len(tall) > 0 {
+		groups = append(groups, tall)
+	}
+	return groups
+}
+
+func compileMCPSearchQuery(sp provider.SearchQueryProvider, buildReq provider.QueryBuildRequest, exclude []string) (string, string, error) {
+	if len(exclude) > 0 {
+		ep := sp.(provider.ExclusionQueryProvider)
+		return ep.BuildSearchQueryWithExclusions(buildReq, exclude)
+	}
+	return sp.BuildSearchQuery(buildReq)
+}
+
+func hasDerivativeForMonitor(processed provider.Image, m Monitor, smartFitOff bool) bool {
+	if smartFitOff {
+		return processed.DerivativePaths["primary"] != "" || processed.FilePath != ""
+	}
+	resKey := fmt.Sprintf("%dx%d", m.Rect.Dx(), m.Rect.Dy())
+	return processed.DerivativePaths[resKey] != ""
+}
+
+func (wp *Plugin) fetchOneShotCandidates(ctx context.Context, sp provider.SearchQueryProvider, parsedURL string, targetMonitors []Monitor) ([]provider.Image, error) {
+	if wp.isProviderThrottled(sp) {
+		return nil, fmt.Errorf("%s is currently rate-limited or cooling down — try again shortly", wp.GetProviderTitle(sp.ID()))
+	}
+	probeURL := parsedURL
+	minW, minH := resolutionFloorForMonitors(targetMonitors)
+	if minW > 0 && minH > 0 {
+		if rap, ok := sp.(provider.ResolutionAwareProvider); ok {
+			probeURL = rap.WithResolution(probeURL, minW, minH)
+		}
+	}
+	if limiter := wp.getAPILimiter(sp); limiter != nil {
+		if err := limiter.Wait(ctx); err != nil {
+			return nil, fmt.Errorf("failed to search %s: %w", wp.GetProviderTitle(sp.ID()), err)
+		}
+	}
+	images, err := sp.FetchImages(ctx, probeURL, 1)
+	if err != nil {
+		wp.recordProviderError(sp, ctx, err)
+		return nil, fmt.Errorf("%s search failed (%v)", wp.GetProviderTitle(sp.ID()), err)
+	}
+	wp.recordProviderSuccess(sp)
+	if len(images) == 0 {
+		if minW > 0 && minH > 0 {
+			return nil, fmt.Errorf("%s returned 0 matching wallpapers at >= %dx%d — try 1-2 broader keywords or fewer exclusions", wp.GetProviderTitle(sp.ID()), minW, minH)
+		}
+		return nil, fmt.Errorf("%s returned 0 matching wallpapers — try 1-2 broader keywords or fewer exclusions", wp.GetProviderTitle(sp.ID()))
+	}
+	return images, nil
+}
+
+func (wp *Plugin) persistOneShotImage(candID string, processed provider.Image) {
+	if wp.store == nil {
+		return
+	}
+	if existing, exists := wp.store.GetByID(candID); exists {
+		if existing.SourceQueryID != "" && existing.SourceQueryID != EphemeralMCPQueryID {
+			processed.SourceQueryID = existing.SourceQueryID
+		}
+		if existing.IsFavorited {
+			processed.IsFavorited = true
+		}
+		if existing.Seen {
+			processed.Seen = true
+		}
+		if rep, ok := wp.store.(interface{ replace(provider.Image) bool }); ok {
+			rep.replace(processed)
+			return
+		}
+	}
+	wp.store.Add(processed)
+}
+
+func (wp *Plugin) applyOneShotCandidateToMonitor(ctx context.Context, sp provider.SearchQueryProvider, m Monitor, images []provider.Image, usedIDs map[string]bool, smartFitOff bool) (bool, error) {
+	var preferred, fallback []provider.Image
+	for _, cand := range images {
+		if cand.ID == "" {
+			continue
+		}
+		if wp.cfg != nil && wp.cfg.InAvoidSet(cand.ID) {
+			continue
+		}
+		if usedIDs[cand.ID] {
+			continue
+		}
+		if wp.imgProcessor != nil && cand.Width > 0 && cand.Height > 0 {
+			if err := wp.isCompatibleWithMonitor(sp.ID(), cand.Width, cand.Height, m.Rect.Dx(), m.Rect.Dy()); err != nil {
+				continue
+			}
+		}
+		if wp.isImageShownOnAnyMonitor(cand.ID) {
+			fallback = append(fallback, cand)
+		} else {
+			preferred = append(preferred, cand)
+		}
+	}
+	ordered := append(preferred, fallback...)
+	if len(ordered) == 0 {
+		return false, fmt.Errorf("%s returned %d results, but none fit Display %d (%dx%d)", wp.GetProviderTitle(sp.ID()), len(images), m.ID+1, m.Rect.Dx(), m.Rect.Dy())
+	}
+
+	wp.monMu.RLock()
+	mc := wp.Monitors[m.ID]
+	wp.monMu.RUnlock()
+	if mc == nil {
+		return false, fmt.Errorf("display %d controller unavailable", m.ID+1)
+	}
+
+	attempts := 0
+	var lastErr error
+	for _, cand := range ordered {
+		if attempts >= maxOneShotProcessAttempts {
+			break
+		}
+		attempts++
+		if limiter := wp.getProcessLimiter(sp); limiter != nil {
+			if err := limiter.Wait(ctx); err != nil {
+				return false, err
+			}
+		}
+		cand.Provider = sp.ID()
+		cand.SourceQueryID = EphemeralMCPQueryID
+		processed, err := wp.ProcessImageJob(ctx, DownloadJob{
+			Ctx:      ctx,
+			Image:    cand,
+			Provider: sp,
+		})
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if !hasDerivativeForMonitor(processed, m, smartFitOff) {
+			lastErr = fmt.Errorf("candidate %s is incompatible with Display %d (%dx%d)", cand.ID, m.ID+1, m.Rect.Dx(), m.Rect.Dy())
+			continue
+		}
+		processed.Provider = sp.ID()
+		if processed.SourceQueryID == "" {
+			processed.SourceQueryID = EphemeralMCPQueryID
+		}
+		wp.persistOneShotImage(processed.ID, processed)
+		if mc.RequestShowImageNow(ctx, processed.ID) {
+			usedIDs[processed.ID] = true
+			return true, nil
+		}
+		lastErr = fmt.Errorf("display %d failed to apply %s", m.ID+1, processed.ID)
+	}
+	if lastErr != nil {
+		return false, fmt.Errorf("failed to display a matching wallpaper on Display %d: %w", m.ID+1, lastErr)
+	}
+	return false, fmt.Errorf("no matching wallpaper could be applied on Display %d", m.ID+1)
+}
+
+// ShowWallpaperNow fetches and immediately displays one matching wallpaper on the targeted
+// display(s) via MonitorController.ShowImageChan without modifying Config.Queries.
+func (wp *Plugin) ShowWallpaperNow(ctx context.Context, in api.MCPShowWallpaperRequest) (api.MCPShowWallpaperResult, error) {
+	if !wp.IsMCPAllowed() {
+		return api.MCPShowWallpaperResult{}, ErrEditionLimit
+	}
+	if wp.IsFocusModeActive() {
+		return api.MCPShowWallpaperResult{}, fmt.Errorf("Focus Mode is active; exit Focus Mode before changing wallpapers")
+	}
+
+	exclude := normalizeMCPExclusions(in.Exclude)
+	style, err := provider.NormalizeQueryStyle(in.Style)
+	if err != nil {
+		return api.MCPShowWallpaperResult{}, err
+	}
+	buildReq := provider.QueryBuildRequest{
+		Query:         in.Query,
+		Style:         style,
+		Orientation:   in.Orientation,
+		Sorting:       in.Sorting,
+		TopRange:      in.TopRange,
+		IncludeAnime:  in.IncludeAnime,
+		AllowAIArt:    in.AllowAIArt,
+		WikimediaMode: in.WikimediaMode,
+	}
+
+	sp, err := wp.selectMCPSearchProvider(in.Provider, buildReq, exclude)
+	if err != nil {
+		return api.MCPShowWallpaperResult{}, err
+	}
+
+	mergedDisplays, err := mergeMCPDisplays(in.Display, in.Displays)
+	if err != nil {
+		return api.MCPShowWallpaperResult{}, err
+	}
+	targetKeys, err := wp.resolveMCPDisplayTargets(mergedDisplays)
+	if err != nil {
+		return api.MCPShowWallpaperResult{}, err
+	}
+	targetedMonitors := wp.targetedMonitorsForKeys(targetKeys)
+	if len(targetedMonitors) == 0 {
+		return api.MCPShowWallpaperResult{}, fmt.Errorf("no displays connected")
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, mcpOneShotTimeout)
+	defer cancel()
+
+	lowerQ := strings.ToLower(strings.TrimSpace(buildReq.Query))
+	isHTTP := strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://")
+	smartFitOff := wp.cfg != nil && wp.cfg.GetSmartFitMode() == SmartFitOff
+
+	groups := groupMonitorsByOrientation(targetedMonitors, buildReq.Orientation)
+	usedIDs := make(map[string]bool, len(targetedMonitors))
+	targetNums := make(map[int]bool, len(targetedMonitors))
+
+	for _, group := range groups {
+		groupReq := buildReq
+		if strings.TrimSpace(groupReq.Orientation) == "" && !isHTTP {
+			groupReq.Orientation = InferMCPTargetOrientation(group)
+		}
+		parsedURL, _, err := compileMCPSearchQuery(sp, groupReq, exclude)
+		if err != nil {
+			return api.MCPShowWallpaperResult{}, err
+		}
+		images, err := wp.fetchOneShotCandidates(runCtx, sp, parsedURL, group)
+		if err != nil {
+			return api.MCPShowWallpaperResult{}, err
+		}
+		for _, m := range group {
+			if _, err := wp.applyOneShotCandidateToMonitor(runCtx, sp, m, images, usedIDs, smartFitOff); err != nil {
+				return api.MCPShowWallpaperResult{}, err
+			}
+			targetNums[m.ID+1] = true
+		}
+	}
+
+	snap := wp.GetMCPState()
+	updated := make([]api.MCPMonitorStatus, 0, len(targetNums))
+	for _, d := range snap.Displays {
+		if targetNums[d.DisplayNumber] {
+			updated = append(updated, d)
+		}
+	}
+
+	return api.MCPShowWallpaperResult{
+		Provider:      sp.ID(),
+		ProviderTitle: wp.GetProviderTitle(sp.ID()),
+		QuerySaved:    false,
+		Displays:      updated,
+		StatusNote:    "Displayed one-shot wallpaper immediately without adding a permanent query to your rotation.",
+	}, nil
+}
+
 // AddWallpaperQuery routes, compiles, and persists a user query through provider.SearchQueryProvider
 // and provider.ExclusionQueryProvider capability interfaces.
 func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo, error) {
@@ -1136,7 +1418,7 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 		WikimediaMode: in.WikimediaMode,
 	}
 
-	sp, err := wp.selectMCPSearchProvider(in, buildReq, exclude)
+	sp, err := wp.selectMCPSearchProvider(in.Provider, buildReq, exclude)
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}
@@ -1154,13 +1436,7 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 		buildReq.Orientation = InferMCPTargetOrientation(targetedMonitors)
 	}
 
-	var parsedURL, desc string
-	if len(exclude) > 0 {
-		ep := sp.(provider.ExclusionQueryProvider)
-		parsedURL, desc, err = ep.BuildSearchQueryWithExclusions(buildReq, exclude)
-	} else {
-		parsedURL, desc, err = sp.BuildSearchQuery(buildReq)
-	}
+	parsedURL, desc, err := compileMCPSearchQuery(sp, buildReq, exclude)
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}

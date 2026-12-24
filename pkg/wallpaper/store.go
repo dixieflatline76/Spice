@@ -2,7 +2,9 @@ package wallpaper
 
 import (
 	"encoding/json"
+	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,8 +30,9 @@ type ImageStore struct {
 	fm        *FileManager
 	asyncSave bool
 
-	saveTimer *time.Timer
-	saveMu    sync.Mutex
+	saveTimer  *time.Timer
+	saveMu     sync.Mutex
+	diskSaveMu sync.Mutex // Serializes atomic cache file writes across debounce & sync callers
 
 	// Testing hook
 	saveFunc func()
@@ -50,6 +53,9 @@ type ImageStore struct {
 	// DerivativeCompatibleFunc optionally validates whether a cached "WxH" derivative remains
 	// geometrically compatible with the active engine configuration during Store.Sync.
 	DerivativeCompatibleFunc func(img provider.Image, resW, resH int) bool
+
+	balanceModeFunc func() RotationBalanceMode
+	onScreenIDFunc  func(id string) bool
 
 	wipeEpoch atomic.Uint64
 }
@@ -88,6 +94,21 @@ func (s *ImageStore) SetDerivativeCompatibleFunc(fn func(img provider.Image, res
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.DerivativeCompatibleFunc = fn
+}
+
+// SetRotationBalanceModeFunc registers an optional getter for the active RotationBalanceMode used during Sync eviction.
+func (s *ImageStore) SetRotationBalanceModeFunc(fn func() RotationBalanceMode) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.balanceModeFunc = fn
+}
+
+// SetOnScreenIDFunc registers an optional callback reporting whether an image ID is currently
+// displayed on any monitor, protecting ephemeral one-shot MCP wallpapers from Sync eviction while shown.
+func (s *ImageStore) SetOnScreenIDFunc(fn func(id string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onScreenIDFunc = fn
 }
 
 // SetOS sets the OS interface for filesystem operations.
@@ -210,11 +231,19 @@ func (s *ImageStore) replace(img provider.Image) bool {
 		if resKey == "primary" || resKey == "thumbnail" || newPath == "" {
 			continue
 		}
-		if existing.DerivativePaths[resKey] == newPath && existing.ProcessingFlags["VirtualFramed:"+resKey] {
-			if img.ProcessingFlags == nil {
-				img.ProcessingFlags = make(map[string]bool)
+		if existing.DerivativePaths[resKey] == newPath {
+			if existing.ProcessingFlags["VirtualFramed:"+resKey] {
+				if img.ProcessingFlags == nil {
+					img.ProcessingFlags = make(map[string]bool)
+				}
+				img.ProcessingFlags["VirtualFramed:"+resKey] = true
 			}
-			img.ProcessingFlags["VirtualFramed:"+resKey] = true
+			if existing.ProcessingFlags["VirtualMatted:"+resKey] {
+				if img.ProcessingFlags == nil {
+					img.ProcessingFlags = make(map[string]bool)
+				}
+				img.ProcessingFlags["VirtualMatted:"+resKey] = true
+			}
 		}
 	}
 	// Incremental path & bucket update: remove old entries, add new ones
@@ -222,7 +251,9 @@ func (s *ImageStore) replace(img provider.Image) bool {
 	s.removeFromBucketsLocked(existing.ID, existing.DerivativePaths)
 	s.images[i] = img
 	s.indexImagePathsLocked(i, img)
-	s.addToBucketsLocked(img.ID, img.DerivativePaths)
+	if img.SourceQueryID != EphemeralMCPQueryID {
+		s.addToBucketsLocked(img.ID, img.DerivativePaths)
+	}
 	s.scheduleSaveLocked()
 	if len(img.DerivativePaths) > 0 || len(existing.DerivativePaths) > 0 {
 		s.notifyUpdateLocked()
@@ -244,54 +275,127 @@ func (s *ImageStore) SetFavorited(id string, favorited bool) bool {
 	return false
 }
 
-// SetTuningOptions updates the tuning options for a specific resolution on an image.
-// Pass an empty TuningOptions struct to clear the overrides.
+// SetTuningOptions updates the tuning options for a specific resolution on an image
+// and any canonical Favorites/source sibling sharing canonicalWallpaperID(id).
+// Pass an empty/default TuningOptions struct to clear the overrides.
 func (s *ImageStore) SetTuningOptions(id string, resKey string, opts provider.TuningOptions) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := range s.images {
-		if s.images[i].ID == id {
-			if s.images[i].Tuning == nil {
-				s.images[i].Tuning = make(map[string]provider.TuningOptions)
-			}
-			// If it's the default/empty state, remove it from the map to clean up JSON
-			defaultOpts := provider.TuningOptions{Anchor: provider.AnchorAuto}
-			if opts == defaultOpts {
-				delete(s.images[i].Tuning, resKey)
-			} else {
-				s.images[i].Tuning[resKey] = opts
-			}
-			s.scheduleSaveLocked()
-			return true
-		}
-	}
-	return false
-}
-
-// SetVirtualFramingFlags persists the per-resolution VirtualFramed and VirtualMatted metadata flags.
-func (s *ImageStore) SetVirtualFramingFlags(id string, resKey string, framed, matted bool) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	idx, ok := s.idIndex[id]
-	if !ok || idx < 0 || idx >= len(s.images) || s.images[idx].ID != id {
+	canonTarget := canonicalWallpaperID(id)
+	if canonTarget == "" {
 		return false
 	}
-	if s.images[idx].ProcessingFlags == nil {
-		s.images[idx].ProcessingFlags = make(map[string]bool)
+	normOpts := normalizeTuningOptions(opts)
+	isDefault := isDefaultTuningOptions(normOpts)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	updated := false
+	for i := range s.images {
+		if s.images[i].ID == id || canonicalWallpaperID(s.images[i].ID) == canonTarget {
+			if isDefault {
+				if s.images[i].Tuning != nil {
+					delete(s.images[i].Tuning, resKey)
+					if len(s.images[i].Tuning) == 0 {
+						s.images[i].Tuning = nil
+					}
+				}
+			} else {
+				if s.images[i].Tuning == nil {
+					s.images[i].Tuning = make(map[string]provider.TuningOptions)
+				}
+				s.images[i].Tuning[resKey] = normOpts
+			}
+			updated = true
+		}
 	}
-	if framed {
-		s.images[idx].ProcessingFlags["VirtualFramed:"+resKey] = true
-		if matted {
-			s.images[idx].ProcessingFlags["VirtualMatted:"+resKey] = true
+	if updated {
+		s.scheduleSaveLocked()
+	}
+	return updated
+}
+
+// SetVirtualFramingFlags persists the per-resolution VirtualFramed and VirtualMatted metadata flags
+// across id and any canonical Favorites/source sibling in the store.
+func (s *ImageStore) SetVirtualFramingFlags(id string, resKey string, framed, matted bool) bool {
+	canonTarget := canonicalWallpaperID(id)
+	if canonTarget == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	updated := false
+	for idx := range s.images {
+		if s.images[idx].ID != id && canonicalWallpaperID(s.images[idx].ID) != canonTarget {
+			continue
+		}
+		if s.images[idx].ProcessingFlags == nil {
+			s.images[idx].ProcessingFlags = make(map[string]bool)
+		}
+		if framed {
+			s.images[idx].ProcessingFlags["VirtualFramed:"+resKey] = true
+			if matted {
+				s.images[idx].ProcessingFlags["VirtualMatted:"+resKey] = true
+			} else {
+				delete(s.images[idx].ProcessingFlags, "VirtualMatted:"+resKey)
+			}
 		} else {
+			delete(s.images[idx].ProcessingFlags, "VirtualFramed:"+resKey)
 			delete(s.images[idx].ProcessingFlags, "VirtualMatted:"+resKey)
 		}
-	} else {
-		delete(s.images[idx].ProcessingFlags, "VirtualFramed:"+resKey)
-		delete(s.images[idx].ProcessingFlags, "VirtualMatted:"+resKey)
+		updated = true
 	}
-	s.scheduleSaveLocked()
-	return true
+	if updated {
+		s.scheduleSaveLocked()
+	}
+	return updated
+}
+
+// GetCanonicalTuning returns merged non-default per-resolution TuningOptions across all
+// store entries sharing canonicalWallpaperID(id) (e.g. a Wallhaven image and its Favorites copy).
+func (s *ImageStore) GetCanonicalTuning(id string) map[string]provider.TuningOptions {
+	canonTarget := canonicalWallpaperID(id)
+	if canonTarget == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out map[string]provider.TuningOptions
+	for i := range s.images {
+		if s.images[i].ID != id && canonicalWallpaperID(s.images[i].ID) != canonTarget {
+			continue
+		}
+		for resKey, opts := range s.images[i].Tuning {
+			if isDefaultTuningOptions(opts) {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]provider.TuningOptions)
+			}
+			out[resKey] = normalizeTuningOptions(opts)
+		}
+	}
+	return out
+}
+
+// GetCanonicalSiblingDerivativePaths returns existing on-disk derivative paths for resKey
+// belonging to canonical siblings of id (excluding id itself and primaryPath) so reprocessWithTuning
+// can keep Favorites and source derivatives pixel-identical from a single FitImage render.
+func (s *ImageStore) GetCanonicalSiblingDerivativePaths(id, resKey, excludePath string) []string {
+	canonTarget := canonicalWallpaperID(id)
+	if canonTarget == "" || resKey == "" {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var paths []string
+	for i := range s.images {
+		if s.images[i].ID == id || canonicalWallpaperID(s.images[i].ID) != canonTarget {
+			continue
+		}
+		if p := s.images[i].DerivativePaths[resKey]; p != "" && p != excludePath {
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 // SetDerivativePath updates the derivative path for a specific resolution.
@@ -308,7 +412,9 @@ func (s *ImageStore) SetDerivativePath(id string, resKey string, path string) bo
 			}
 			s.images[i].DerivativePaths[resKey] = path
 			s.indexImagePathsLocked(i, s.images[i])
-			s.addToBucketsLocked(id, map[string]string{resKey: path})
+			if s.images[i].SourceQueryID != EphemeralMCPQueryID {
+				s.addToBucketsLocked(id, map[string]string{resKey: path})
+			}
 			s.scheduleSaveLocked()
 			return true
 		}
@@ -343,6 +449,9 @@ func (s *ImageStore) ClearDerivatives(id string) bool {
 func (s *ImageStore) rebuildBucketsLocked() {
 	s.resolutionBuckets = make(map[string][]string)
 	for _, img := range s.images {
+		if img.SourceQueryID == EphemeralMCPQueryID {
+			continue
+		}
 		for res := range img.DerivativePaths {
 			s.resolutionBuckets[res] = append(s.resolutionBuckets[res], img.ID)
 		}
@@ -476,7 +585,8 @@ func (s *ImageStore) Add(img provider.Image) bool {
 	img = cloneImage(img)
 
 	// Active Query Check: Reject images from queries disabled mid-download
-	if s.QueryActiveFunc != nil && img.SourceQueryID != "" {
+	// (ephemeral one-shot MCP images are exempt while being shown directly).
+	if s.QueryActiveFunc != nil && img.SourceQueryID != "" && img.SourceQueryID != EphemeralMCPQueryID {
 		if !s.QueryActiveFunc(img.SourceQueryID) {
 			log.Debugf("Store: Rejecting new image %s from inactive query %s", img.ID, img.SourceQueryID)
 			return false
@@ -494,9 +604,11 @@ func (s *ImageStore) Add(img provider.Image) bool {
 		s.seenCount++
 	}
 
-	// Add to buckets
-	for res := range img.DerivativePaths {
-		s.resolutionBuckets[res] = append(s.resolutionBuckets[res], img.ID)
+	// Add to buckets (ephemeral one-shot MCP images never enter random shuffle rotation)
+	if img.SourceQueryID != EphemeralMCPQueryID {
+		for res := range img.DerivativePaths {
+			s.resolutionBuckets[res] = append(s.resolutionBuckets[res], img.ID)
+		}
 	}
 
 	s.scheduleSaveLocked()
@@ -742,7 +854,7 @@ func (s *ImageStore) Wipe() {
 	s.avoidSet = make(map[string]bool)
 	s.mu.Unlock()
 	if s.fm != nil {
-		s.fm.AsyncCleanupOrphans(map[string]bool{})
+		s.fm.AsyncCleanupOrphansLive(time.Time{}, s.Exists)
 	}
 }
 
@@ -835,11 +947,13 @@ func (s *ImageStore) LoadCache() error {
 		}
 		return err
 	}
-	decodeErr := json.NewDecoder(file).Decode(&s.images)
+	var decoded []provider.Image
+	decodeErr := json.NewDecoder(file).Decode(&decoded)
 	file.Close()
 	if decodeErr != nil {
 		return decodeErr
 	}
+	s.images = decoded
 
 	// Namespacing Migration: Upgrade legacy IDs to namespaced format & collapse any colliding records
 	migrationOccurred := s.migrateLegacyIDsLocked()
@@ -865,6 +979,15 @@ func (s *ImageStore) SaveCache() {
 	s.saveCacheInternal(snapshot)
 }
 
+type namedWriteCloser interface {
+	io.WriteCloser
+	Name() string
+}
+
+func createCacheTempFile(dir, pattern string) (namedWriteCloser, error) {
+	return os.CreateTemp(dir, pattern)
+}
+
 func (s *ImageStore) saveCacheInternal(images []provider.Image) {
 	if s.saveFunc != nil {
 		s.saveFunc()
@@ -874,25 +997,60 @@ func (s *ImageStore) saveCacheInternal(images []provider.Image) {
 		return
 	}
 
-	tmp := s.cachePath + ".tmp"
-	file, err := os.Create(tmp)
+	s.diskSaveMu.Lock()
+	defer s.diskSaveMu.Unlock()
+
+	writeCacheAtomically(s.cachePath, images, createCacheTempFile, os.Rename)
+}
+
+func writeCacheAtomically(
+	cachePath string,
+	images []provider.Image,
+	createTemp func(dir, pattern string) (namedWriteCloser, error),
+	renameFn func(string, string) error,
+) {
+	file, err := createTemp(filepath.Dir(cachePath), filepath.Base(cachePath)+".*.tmp")
 	if err != nil {
 		log.Printf("Store: Failed to save cache: %v", err)
 		return
 	}
+	tmp := file.Name()
 
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(images); err != nil {
-		file.Close()
+	if err := encodeAndCloseJSON(file, images); err != nil {
+		_ = os.Remove(tmp)
 		log.Printf("Store: Failed to encode cache: %v", err)
 		return
 	}
-	file.Close()
 
-	if err := os.Rename(tmp, s.cachePath); err != nil {
+	if err := renameCacheWithRetry(tmp, cachePath, renameFn); err != nil {
+		_ = os.Remove(tmp)
 		log.Printf("Store: Failed to rename cache: %v", err)
 	}
+}
+
+func encodeAndCloseJSON(w io.WriteCloser, v any) error {
+	encoder := json.NewEncoder(w)
+	encoder.SetIndent("", "  ")
+	err := encoder.Encode(v)
+	if closeErr := w.Close(); err == nil {
+		err = closeErr
+	}
+	return err
+}
+
+func renameCacheWithRetry(src, dst string, renameFn func(string, string) error) error {
+	var lastErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt*15) * time.Millisecond)
+		}
+		if err := renameFn(src, dst); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return lastErr
 }
 
 // GetIDsForResolution returns a list of IDs compatible with the given resolution.
@@ -969,9 +1127,24 @@ func effectiveImageProviderKey(img provider.Image) string {
 	return inferProviderFromID(img.ID)
 }
 
-// ProvidersForIDs resolves the provider key for each requested image ID under a single read lock.
-func (s *ImageStore) ProvidersForIDs(ids []string) map[string]string {
-	if len(ids) == 0 {
+func effectiveImageRotationGroupKey(img provider.Image, mode RotationBalanceMode) string {
+	switch mode {
+	case RotationBalanceUnweighted:
+		return ""
+	case RotationBalanceQuery:
+		if q := strings.TrimSpace(img.SourceQueryID); q != "" {
+			return q
+		}
+		return effectiveImageProviderKey(img)
+	default:
+		return effectiveImageProviderKey(img)
+	}
+}
+
+// RotationGroupsForIDs resolves the rotation balance group key for each requested image ID
+// under a single read lock according to mode.
+func (s *ImageStore) RotationGroupsForIDs(ids []string, mode RotationBalanceMode) map[string]string {
+	if len(ids) == 0 || mode == RotationBalanceUnweighted {
 		return nil
 	}
 	s.mu.RLock()
@@ -980,7 +1153,7 @@ func (s *ImageStore) ProvidersForIDs(ids []string) map[string]string {
 	out := make(map[string]string, len(ids))
 	for _, id := range ids {
 		if idx, ok := s.idIndex[id]; ok && idx >= 0 && idx < len(s.images) && s.images[idx].ID == id {
-			out[id] = effectiveImageProviderKey(s.images[idx])
+			out[id] = effectiveImageRotationGroupKey(s.images[idx], mode)
 		} else {
 			out[id] = inferProviderFromID(id)
 		}
@@ -988,7 +1161,12 @@ func (s *ImageStore) ProvidersForIDs(ids []string) map[string]string {
 	return out
 }
 
-func selectFairEvictionVictims(finalImages []provider.Image, isTombstone func(provider.Image) bool, excessUsable int) map[int]bool {
+// ProvidersForIDs resolves the provider key for each requested image ID under a single read lock.
+func (s *ImageStore) ProvidersForIDs(ids []string) map[string]string {
+	return s.RotationGroupsForIDs(ids, RotationBalanceSource)
+}
+
+func selectFairEvictionVictims(finalImages []provider.Image, isTombstone func(provider.Image) bool, excessUsable int, mode RotationBalanceMode) map[int]bool {
 	if excessUsable <= 0 {
 		return nil
 	}
@@ -997,7 +1175,7 @@ func selectFairEvictionVictims(finalImages []provider.Image, isTombstone func(pr
 		if isTombstone(img) || isProtectedImage(img) {
 			continue
 		}
-		key := effectiveImageProviderKey(img)
+		key := effectiveImageRotationGroupKey(img, mode)
 		groups[key] = append(groups[key], i)
 	}
 
@@ -1052,13 +1230,20 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 
 	s.mu.RLock()
 	candidates := cloneImages(s.images)
+	balanceFn := s.balanceModeFunc
+	onScreenFn := s.onScreenIDFunc
 	s.mu.RUnlock()
+
+	balanceMode := RotationBalanceSource
+	if balanceFn != nil {
+		balanceMode = balanceFn()
+	}
 
 	badIDs := make(map[string]ImageSyncAction)
 
 	// 1. Determine actions for all candidates
 	for _, img := range candidates {
-		action := s.determineSyncAction(img, activeQueryIDs, targetFlags)
+		action := s.determineSyncActionWithOnScreen(img, activeQueryIDs, targetFlags, onScreenFn)
 		if action != ImageActionKeep {
 			badIDs[img.ID] = action
 		}
@@ -1136,7 +1321,7 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 	}
 
 	if excessUsable > 0 || excessTombstones > 0 {
-		evictIndices := selectFairEvictionVictims(finalImages, s.isIncompatibleTombstone, excessUsable)
+		evictIndices := selectFairEvictionVictims(finalImages, s.isIncompatibleTombstone, excessUsable, balanceMode)
 		groomed := make([]provider.Image, 0, len(finalImages))
 		for i, img := range finalImages {
 			if s.isIncompatibleTombstone(img) {
@@ -1182,10 +1367,18 @@ func (s *ImageStore) isIncompatibleTombstone(img provider.Image) bool {
 
 // determineSyncAction decides what to do with an image during sync.
 func (s *ImageStore) determineSyncAction(img provider.Image, activeQueryIDs map[string]bool, targetFlags map[string]bool) ImageSyncAction {
+	s.mu.RLock()
+	onScreenFn := s.onScreenIDFunc
+	s.mu.RUnlock()
+	return s.determineSyncActionWithOnScreen(img, activeQueryIDs, targetFlags, onScreenFn)
+}
+
+func (s *ImageStore) determineSyncActionWithOnScreen(img provider.Image, activeQueryIDs map[string]bool, targetFlags map[string]bool, onScreenFn func(string) bool) ImageSyncAction {
 	isProtected := isProtectedImage(img)
+	isEphemeralOnScreen := img.SourceQueryID == EphemeralMCPQueryID && onScreenFn != nil && onScreenFn(img.ID)
 
 	// Strict Mode Check
-	if activeQueryIDs != nil && !isProtected {
+	if activeQueryIDs != nil && !isProtected && !isEphemeralOnScreen {
 		isActive := img.SourceQueryID != "" && activeQueryIDs[img.SourceQueryID]
 		isOrphan := img.SourceQueryID == ""
 		if isOrphan || !isActive {
@@ -1288,18 +1481,25 @@ func (s *ImageStore) hasIncompatibleDerivative(img provider.Image) bool {
 	return false
 }
 
+func parsePositiveResolutionKey(resKey string) (int, int, bool) {
+	wStr, hStr, ok := strings.Cut(resKey, "x")
+	if !ok {
+		return 0, 0, false
+	}
+	resW, errW := strconv.Atoi(wStr)
+	resH, errH := strconv.Atoi(hStr)
+	if errW != nil || errH != nil || resW <= 0 || resH <= 0 {
+		return 0, 0, false
+	}
+	return resW, resH, true
+}
+
 func hasUpscaledDerivative(img provider.Image) bool {
 	if img.Width <= 0 || img.Height <= 0 || len(img.DerivativePaths) == 0 {
 		return false
 	}
 	for resKey := range img.DerivativePaths {
-		wStr, hStr, ok := strings.Cut(resKey, "x")
-		if !ok {
-			continue
-		}
-		resW, errW := strconv.Atoi(wStr)
-		resH, errH := strconv.Atoi(hStr)
-		if errW == nil && errH == nil && resW > 0 && resH > 0 {
+		if resW, resH, ok := parsePositiveResolutionKey(resKey); ok {
 			if img.Width < resW || img.Height < resH {
 				return true
 			}
@@ -1318,33 +1518,11 @@ func (s *ImageStore) hasIncompatibleFlags(img provider.Image) bool {
 }
 
 func (s *ImageStore) masterFileExists(id string) bool {
-	statFunc := s.getStatFunc()
-
-	// Check JPG
-	masterPath, err := s.fm.GetMasterPath(id, ".jpg")
-	if err == nil {
-		if _, err := statFunc(masterPath); err == nil {
-			return true
-		}
+	if s.fm == nil {
+		return false
 	}
-
-	// Check JPEG (Critical for Pexels which uses .jpeg)
-	masterPath, err = s.fm.GetMasterPath(id, ".jpeg")
-	if err == nil {
-		if _, err := statFunc(masterPath); err == nil {
-			return true
-		}
-	}
-
-	// Check PNG
-	masterPath, err = s.fm.GetMasterPath(id, ".png")
-	if err == nil {
-		if _, err := statFunc(masterPath); err == nil {
-			return true
-		}
-	}
-
-	return false
+	_, err := s.fm.ResolveMasterPath(id, s.getStatFunc())
+	return err == nil
 }
 
 func isProcessingMetadataFlag(key string) bool {
@@ -1477,6 +1655,9 @@ func (s *ImageStore) rebuildInternalStateLocked() {
 		s.indexImagePathsLocked(i, img)
 		if img.Seen {
 			s.seenCount++
+		}
+		if img.SourceQueryID == EphemeralMCPQueryID {
+			continue
 		}
 		for res := range img.DerivativePaths {
 			s.resolutionBuckets[res] = append(s.resolutionBuckets[res], img.ID)

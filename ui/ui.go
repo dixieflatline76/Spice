@@ -57,6 +57,7 @@ type SpiceApp struct {
 	prefsWindow       fyne.Window        // Singleton preferences window
 	prefsTabs         *container.AppTabs // Reference to the main tabs in preferences
 	tabItems          map[string]*container.TabItem
+	appSubTabIdx      int // Persists selected leading sub-tab inside Preferences -> App across rebuilds
 	trayMu            sync.Mutex
 	trayDebounce      *time.Timer
 	trayIconSet       bool
@@ -864,216 +865,7 @@ func (sa *SpiceApp) rebuildPreferencesContent(initialTab string, queueDialogs bo
 		}
 	}
 
-	generalSchema := schema.PanelSchema{
-		Sections: []schema.SectionSchema{
-			{
-				Title: i18n.T("General Application Settings"),
-				Items: []schema.ItemSchema{
-					schema.ButtonItem{
-						Name:       "manageWindowsStartup",
-						Label:      i18n.T("Start with Windows:"),
-						Help:       i18n.T("Spice registers itself to start with Windows. Click to open Windows Settings to enable or disable this feature."),
-						ButtonText: i18n.T("Manage in Windows Settings"),
-						OnPressed: func() {
-							u, _ := url.Parse("ms-settings:startupapps")
-							if u != nil {
-								_ = sa.OpenURL(u)
-							}
-						},
-						VisibleIf: func() bool {
-							return runtime.GOOS == "windows"
-						},
-					},
-					schema.ButtonItem{
-						Name:       "manageMacStartup",
-						Label:      i18n.T("Start at Login:"),
-						Help:       i18n.T("Click to open macOS System Settings to add or remove Spice from your Login Items."),
-						ButtonText: i18n.T("Manage in macOS Settings"),
-						OnPressed: func() {
-							_ = exec.Command("open", "x-apple.systempreferences:com.apple.LoginItems-Settings.extension").Start()
-						},
-						VisibleIf: func() bool {
-							return runtime.GOOS == "darwin"
-						},
-					},
-					schema.BoolItem{
-						Name:         "enableNotifications",
-						InitialValue: sa.appConfig.GetAppNotificationsEnabled(),
-						Label:        i18n.T("Enable System Notifications:"),
-						Help:         i18n.T("Enable or disable system notifications from Spice."),
-						ApplyFunc: func(b bool) {
-							sa.appConfig.SetAppNotificationsEnabled(b)
-						},
-					},
-					schema.BoolItem{
-						Name:         "enableUpdateCheck",
-						InitialValue: sa.appConfig.GetUpdateCheckEnabled(),
-						Label:        i18n.T("Enable New Version Check:"),
-						Help:         i18n.T("Automatically check for new versions of Spice on startup."),
-						ApplyFunc: func(b bool) {
-							sa.appConfig.SetUpdateCheckEnabled(b)
-						},
-						VisibleIf: func() bool { return !config.IsStoreDistribution() },
-					},
-					schema.BoolItem{
-						Name:         "enableShortcuts",
-						InitialValue: !wallpaper.GetInstance().GetShortcutsDisabled(),
-						Label:        i18n.T("Enable global shortcuts:"),
-						Help:         i18n.T("Use keyboard shortcuts to control wallpapers. Disable if they conflict with other apps."),
-						ApplyFunc: func(val bool) {
-							wallpaper.GetInstance().SetShortcutsDisabled(!val)
-							hotkey.StartListeners(GetPluginManager())
-						},
-					},
-					schema.BoolItem{
-						Name:         "enablePowerHUD",
-						InitialValue: wallpaper.GetInstance().IsPowerHUDEnabled(),
-						Label:        i18n.T("Enable per-display quick bar:"),
-						Help:         i18n.T("Open a floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid."),
-						ApplyFunc: func(val bool) {
-							wallpaper.GetInstance().SetPowerHUDEnabled(val)
-							hotkey.StartListeners(GetPluginManager())
-						},
-						EnabledIf: func() bool {
-							val := sm.GetValue("enableShortcuts")
-							if val == nil {
-								return true
-							}
-							return val.(bool)
-						},
-					},
-					schema.SelectItem{
-						Name:         "stage2TriggerPreset",
-						Options:      stage2Options,
-						InitialValue: initialTriggerIdx,
-						Label:        i18n.T("Quick bar trigger:"),
-						Help:         i18n.T("Choose how to summon the floating per-display quick bar."),
-						ApplyFunc: func(val interface{}) {
-							idx := val.(int)
-							if idx < 0 || idx >= len(stage2Presets) {
-								return
-							}
-							wallpaper.GetInstance().SetStage2TriggerPreset(string(stage2Presets[idx].ID))
-							hotkey.StartListeners(GetPluginManager())
-						},
-						EnabledIf: func() bool {
-							v1 := sm.GetValue("enableShortcuts")
-							v2 := sm.GetValue("enablePowerHUD")
-							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
-						},
-					},
-					schema.SliderItem{
-						Name:         "powerHUDTimeout",
-						Label:        i18n.T("Quick bar auto-close delay (sec):"),
-						Help:         i18n.T("Seconds before the floating quick bar closes automatically when idle."),
-						Min:          wallpaper.MinPowerHUDTimeoutSeconds,
-						Max:          wallpaper.MaxPowerHUDTimeoutSeconds,
-						Step:         wallpaper.PowerHUDTimeoutStepSeconds,
-						Format:       "%.1fs",
-						InitialValue: wallpaper.GetInstance().GetPowerHUDTimeoutSeconds(),
-						ApplyFunc: func(val float64) {
-							wallpaper.GetInstance().SetPowerHUDTimeoutSeconds(val)
-							hotkey.StartListeners(GetPluginManager())
-						},
-						EnabledIf: func() bool {
-							v1 := sm.GetValue("enableShortcuts")
-							v2 := sm.GetValue("enablePowerHUD")
-							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
-						},
-					},
-					schema.BoolItem{
-						Name:         "enableStage1Curate",
-						InitialValue: wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionFavorite)) && wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionBlock)),
-						Label:        i18n.T("Enable single-display Favorite and Block chords:"),
-						Help:         i18n.T("When only one display is connected, use direct Up/Down global chords for Favorite and Block. Disable if they conflict with your code editor."),
-						ApplyFunc: func(val bool) {
-							wp := wallpaper.GetInstance()
-							wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), val)
-							wp.SetTier1ActionEnabled(string(keymap.ActionBlock), val)
-							hotkey.StartListeners(GetPluginManager())
-						},
-						EnabledIf: func() bool {
-							val := sm.GetValue("enableShortcuts")
-							return val == nil || val.(bool)
-						},
-					},
-					schema.HyperlinkItem{
-						ID:   "shortcutsLink",
-						Text: i18n.T("View all shortcuts →"),
-						URL:  "https://github.com/dixieflatline76/Spice/blob/main/docs/user_guide.md#keyboard-shortcuts",
-					},
-					schema.SelectItem{
-						Name:         "theme",
-						Options:      themeOptions,
-						InitialValue: initialThemeIndex,
-						Label:        i18n.T("Theme:"),
-						Help:         i18n.T("Select the application theme."),
-						ApplyFunc: func(val interface{}) {
-							selectedIndex := val.(int)
-							if selectedIndex < 0 || selectedIndex >= len(themeOptions) {
-								return
-							}
-							selectedTheme := themeOptions[selectedIndex]
-							sa.appConfig.SetTheme(selectedTheme)
-
-							switch selectedTheme {
-							case "Dark":
-								sa.Settings().SetTheme(&forcedVariantTheme{Theme: theme.DefaultTheme(), variant: theme.VariantDark})
-							case "Light":
-								sa.Settings().SetTheme(&forcedVariantTheme{Theme: theme.DefaultTheme(), variant: theme.VariantLight})
-							default:
-								sa.Settings().SetTheme(&spiceTheme{Theme: theme.DefaultTheme()})
-							}
-						},
-					},
-					schema.SelectItem{
-						Name:         "language",
-						Options:      langDisplayOptions,
-						InitialValue: initialLangIndex,
-						Label:        i18n.T("Language:"),
-						Help:         i18n.T("Select the application language. Restart may be required for full effect."),
-						NeedsRefresh: true,
-						ApplyFunc: func(val interface{}) {
-							selectedIndex := val.(int)
-							if selectedIndex < 0 || selectedIndex >= len(langOptions) {
-								return
-							}
-							selectedLang := langOptions[selectedIndex]
-							sa.appConfig.SetLanguage(selectedLang)
-							i18n.SetLanguage(selectedLang)
-
-							if srv := api.GetServer(); srv != nil {
-								if err := srv.BroadcastLanguage(i18n.GetLanguage()); err != nil {
-									utilLog.Printf("Failed to broadcast language change to extensions: %v", err)
-								}
-							}
-
-							sa.RebuildPreferencesContent(sa.activePreferencesTabID())
-							sa.RebuildTrayMenu()
-						},
-					},
-					schema.BoolItem{
-						Name:         "enableDebugLogging",
-						InitialValue: sa.appConfig.GetDebugLoggingEnabled(),
-						Label:        i18n.T("Enable Debug Logging:"),
-						Help:         i18n.T("Write verbose debug entries to the log file. Useful for troubleshooting."),
-						ApplyFunc: func(b bool) {
-							sa.appConfig.SetDebugLoggingEnabled(b)
-							utilLog.SetDebugEnabled(b)
-						},
-					},
-				},
-			},
-		},
-	}
-
-	if wp := wallpaper.GetInstance(); wp != nil {
-		if mcpSection := sa.buildMCPPreferencesSection(sm, wp, wp.IsMCPAllowed(), api.DetectPrimaryLANIPv4()); mcpSection != nil {
-			generalSchema.Sections = append(generalSchema.Sections, *mcpSection)
-		}
-	}
-
-	generalContainer := sm.RenderSchema(generalSchema)
+	generalContainer := sm.RenderTabs(sa.buildAppPrefsTabsSchema(sm, themeOptions, initialThemeIndex, stage2Presets, stage2Options, initialTriggerIdx, langOptions, langDisplayOptions, initialLangIndex))
 
 	// Initialize/Reset tab mapping
 	sa.tabItems = make(map[string]*container.TabItem)
@@ -1548,6 +1340,279 @@ func (sa *SpiceApp) reportMCPBindError(err error) {
 			dialog.ShowError(err, sa.prefsWindow)
 		}
 	})
+}
+
+func (sa *SpiceApp) buildAppPrefsTabsSchema(
+	sm setting.SettingsManager,
+	themeOptions []string,
+	initialThemeIndex int,
+	stage2Presets []keymap.Stage2TriggerPreset,
+	stage2Options []string,
+	initialTriggerIdx int,
+	langOptions []string,
+	langDisplayOptions []string,
+	initialLangIndex int,
+) schema.TabsSchema {
+	generalPanel := &schema.PanelSchema{
+		Sections: []schema.SectionSchema{
+			{
+				Title:       i18n.T("Appearance & Language"),
+				Description: i18n.T("Choose your theme and display language."),
+				Items: []schema.ItemSchema{
+					schema.SelectItem{
+						Name:         "theme",
+						Options:      themeOptions,
+						InitialValue: initialThemeIndex,
+						Label:        i18n.T("Theme:"),
+						Help:         i18n.T("Select the application theme."),
+						ApplyFunc: func(val interface{}) {
+							selectedIndex := val.(int)
+							if selectedIndex < 0 || selectedIndex >= len(themeOptions) {
+								return
+							}
+							selectedTheme := themeOptions[selectedIndex]
+							sa.appConfig.SetTheme(selectedTheme)
+
+							switch selectedTheme {
+							case "Dark":
+								sa.Settings().SetTheme(&forcedVariantTheme{Theme: theme.DefaultTheme(), variant: theme.VariantDark})
+							case "Light":
+								sa.Settings().SetTheme(&forcedVariantTheme{Theme: theme.DefaultTheme(), variant: theme.VariantLight})
+							default:
+								sa.Settings().SetTheme(&spiceTheme{Theme: theme.DefaultTheme()})
+							}
+						},
+					},
+					schema.SelectItem{
+						Name:         "language",
+						Options:      langDisplayOptions,
+						InitialValue: initialLangIndex,
+						Label:        i18n.T("Language:"),
+						Help:         i18n.T("Select the application language. Restart may be required for full effect."),
+						NeedsRefresh: true,
+						ApplyFunc: func(val interface{}) {
+							selectedIndex := val.(int)
+							if selectedIndex < 0 || selectedIndex >= len(langOptions) {
+								return
+							}
+							selectedLang := langOptions[selectedIndex]
+							sa.appConfig.SetLanguage(selectedLang)
+							i18n.SetLanguage(selectedLang)
+
+							if srv := api.GetServer(); srv != nil {
+								if err := srv.BroadcastLanguage(i18n.GetLanguage()); err != nil {
+									utilLog.Printf("Failed to broadcast language change to extensions: %v", err)
+								}
+							}
+
+							sa.RebuildPreferencesContent(sa.activePreferencesTabID())
+							sa.RebuildTrayMenu()
+						},
+					},
+				},
+			},
+			{
+				Title:       i18n.T("Startup & System"),
+				Description: i18n.T("Configure login startup, notifications, updates, and diagnostics."),
+				Items: []schema.ItemSchema{
+					schema.ButtonItem{
+						Name:       "manageWindowsStartup",
+						Label:      i18n.T("Start with Windows:"),
+						Help:       i18n.T("Spice registers itself to start with Windows. Click to open Windows Settings to enable or disable this feature."),
+						ButtonText: i18n.T("Manage in Windows Settings"),
+						OnPressed: func() {
+							u, _ := url.Parse("ms-settings:startupapps")
+							if u != nil {
+								_ = sa.OpenURL(u)
+							}
+						},
+						VisibleIf: func() bool {
+							return runtime.GOOS == "windows"
+						},
+					},
+					schema.ButtonItem{
+						Name:       "manageMacStartup",
+						Label:      i18n.T("Start at Login:"),
+						Help:       i18n.T("Click to open macOS System Settings to add or remove Spice from your Login Items."),
+						ButtonText: i18n.T("Manage in macOS Settings"),
+						OnPressed: func() {
+							_ = exec.Command("open", "x-apple.systempreferences:com.apple.LoginItems-Settings.extension").Start()
+						},
+						VisibleIf: func() bool {
+							return runtime.GOOS == "darwin"
+						},
+					},
+					schema.BoolItem{
+						Name:         "enableNotifications",
+						InitialValue: sa.appConfig.GetAppNotificationsEnabled(),
+						Label:        i18n.T("Enable System Notifications:"),
+						Help:         i18n.T("Enable or disable system notifications from Spice."),
+						ApplyFunc: func(b bool) {
+							sa.appConfig.SetAppNotificationsEnabled(b)
+						},
+					},
+					schema.BoolItem{
+						Name:         "enableUpdateCheck",
+						InitialValue: sa.appConfig.GetUpdateCheckEnabled(),
+						Label:        i18n.T("Enable New Version Check:"),
+						Help:         i18n.T("Automatically check for new versions of Spice on startup."),
+						ApplyFunc: func(b bool) {
+							sa.appConfig.SetUpdateCheckEnabled(b)
+						},
+						VisibleIf: func() bool { return !config.IsStoreDistribution() },
+					},
+					schema.BoolItem{
+						Name:         "enableDebugLogging",
+						InitialValue: sa.appConfig.GetDebugLoggingEnabled(),
+						Label:        i18n.T("Enable Debug Logging:"),
+						Help:         i18n.T("Write verbose debug entries to the log file. Useful for troubleshooting."),
+						ApplyFunc: func(b bool) {
+							sa.appConfig.SetDebugLoggingEnabled(b)
+							utilLog.SetDebugEnabled(b)
+						},
+					},
+				},
+			},
+		},
+	}
+
+	shortcutsPanel := &schema.PanelSchema{
+		Sections: []schema.SectionSchema{
+			{
+				Title:       i18n.T("Keyboard Shortcuts & Quick Bar"),
+				Description: i18n.T("Configure global hotkeys and the floating per-display quick bar."),
+				Items: []schema.ItemSchema{
+					schema.BoolItem{
+						Name:         "enableShortcuts",
+						InitialValue: !wallpaper.GetInstance().GetShortcutsDisabled(),
+						Label:        i18n.T("Enable global shortcuts:"),
+						Help:         i18n.T("Use keyboard shortcuts to control wallpapers. Disable if they conflict with other apps."),
+						ApplyFunc: func(val bool) {
+							wallpaper.GetInstance().SetShortcutsDisabled(!val)
+							hotkey.StartListeners(GetPluginManager())
+						},
+					},
+					schema.BoolItem{
+						Name:         "enablePowerHUD",
+						InitialValue: wallpaper.GetInstance().IsPowerHUDEnabled(),
+						Label:        i18n.T("Enable per-display quick bar:"),
+						Help:         i18n.T("Open a floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid."),
+						ApplyFunc: func(val bool) {
+							wallpaper.GetInstance().SetPowerHUDEnabled(val)
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							val := sm.GetValue("enableShortcuts")
+							if val == nil {
+								return true
+							}
+							return val.(bool)
+						},
+					},
+					schema.SelectItem{
+						Name:         "stage2TriggerPreset",
+						Options:      stage2Options,
+						InitialValue: initialTriggerIdx,
+						Label:        i18n.T("Quick bar trigger:"),
+						Help:         i18n.T("Choose how to summon the floating per-display quick bar."),
+						ApplyFunc: func(val interface{}) {
+							idx := val.(int)
+							if idx < 0 || idx >= len(stage2Presets) {
+								return
+							}
+							wallpaper.GetInstance().SetStage2TriggerPreset(string(stage2Presets[idx].ID))
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							v1 := sm.GetValue("enableShortcuts")
+							v2 := sm.GetValue("enablePowerHUD")
+							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
+						},
+					},
+					schema.SliderItem{
+						Name:         "powerHUDTimeout",
+						Label:        i18n.T("Quick bar auto-close delay (sec):"),
+						Help:         i18n.T("Seconds before the floating quick bar closes automatically when idle."),
+						Min:          wallpaper.MinPowerHUDTimeoutSeconds,
+						Max:          wallpaper.MaxPowerHUDTimeoutSeconds,
+						Step:         wallpaper.PowerHUDTimeoutStepSeconds,
+						Format:       "%.1fs",
+						InitialValue: wallpaper.GetInstance().GetPowerHUDTimeoutSeconds(),
+						ApplyFunc: func(val float64) {
+							wallpaper.GetInstance().SetPowerHUDTimeoutSeconds(val)
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							v1 := sm.GetValue("enableShortcuts")
+							v2 := sm.GetValue("enablePowerHUD")
+							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
+						},
+					},
+					schema.BoolItem{
+						Name:         "enableStage1Curate",
+						InitialValue: wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionFavorite)) && wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionBlock)),
+						Label:        i18n.T("Enable single-display Favorite and Block chords:"),
+						Help:         i18n.T("When only one display is connected, use direct Up/Down global chords for Favorite and Block. Disable if they conflict with your code editor."),
+						ApplyFunc: func(val bool) {
+							wp := wallpaper.GetInstance()
+							wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), val)
+							wp.SetTier1ActionEnabled(string(keymap.ActionBlock), val)
+							hotkey.StartListeners(GetPluginManager())
+						},
+						EnabledIf: func() bool {
+							val := sm.GetValue("enableShortcuts")
+							return val == nil || val.(bool)
+						},
+					},
+					schema.HyperlinkItem{
+						ID:   "shortcutsLink",
+						Text: i18n.T("View all shortcuts →"),
+						URL:  "https://github.com/dixieflatline76/Spice/blob/main/docs/user_guide.md#keyboard-shortcuts",
+					},
+				},
+			},
+		},
+	}
+
+	subTabs := []schema.TabItemSchema{
+		{
+			Title:    i18n.T("General"),
+			IconName: "settings",
+			Panel:    generalPanel,
+		},
+		{
+			Title:    i18n.T("Shortcuts"),
+			IconName: "grid",
+			Panel:    shortcutsPanel,
+		},
+	}
+
+	if wp := wallpaper.GetInstance(); wp != nil {
+		if mcpSection := sa.buildMCPPreferencesSection(sm, wp, wp.IsMCPAllowed(), api.DetectPrimaryLANIPv4()); mcpSection != nil {
+			subTabs = append(subTabs, schema.TabItemSchema{
+				Title:    i18n.T("AI & MCP"),
+				IconName: "computer",
+				Panel: &schema.PanelSchema{
+					Sections: []schema.SectionSchema{*mcpSection},
+				},
+			})
+		}
+	}
+
+	selectedIdx := sa.appSubTabIdx
+	if selectedIdx < 0 || selectedIdx >= len(subTabs) {
+		selectedIdx = 0
+		sa.appSubTabIdx = 0
+	}
+
+	return schema.TabsSchema{
+		Location: schema.TabLocationLeading,
+		Selected: selectedIdx,
+		OnSelected: func(idx int) {
+			sa.appSubTabIdx = idx
+		},
+		Items: subTabs,
+	}
 }
 
 func (sa *SpiceApp) buildMCPPreferencesSection(sm setting.SettingsManager, wp *wallpaper.Plugin, mcpAllowed bool, detectedLANIP string) *schema.SectionSchema {

@@ -334,3 +334,93 @@ func TestFileManager_SpiceTmpCleanup(t *testing.T) {
 	assert.NoFileExists(t, orphanDeriv)
 	assert.NoFileExists(t, orphanTmpDeriv)
 }
+
+func TestCleanupOrphansLive_PreservesLiveStoreAndPostCutoffDownloads(t *testing.T) {
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	assert.NoError(t, fm.EnsureDirs())
+
+	derivDir := filepath.Join(tmpDir, FittedRootDir, QualityDir, StandardDir, "3440x1440")
+	assert.NoError(t, os.MkdirAll(derivDir, 0755))
+
+	past := time.Now().Add(-10 * time.Second)
+	writeTimed := func(p string, ts time.Time) {
+		assert.NoError(t, os.WriteFile(p, []byte("img"), 0644))
+		assert.NoError(t, os.Chtimes(p, ts, ts))
+	}
+
+	// 1. 35 old master orphans + 33 old derivative orphans (exercises >32 batch Gosched yield in both root and fitted/)
+	var oldOrphans []string
+	for i := 0; i < 35; i++ {
+		ext := ".jpg"
+		if i%3 == 1 {
+			ext = ".webp"
+		} else if i%3 == 2 {
+			ext = ".png"
+		}
+		mp := filepath.Join(tmpDir, filepath.Base(tmpDir)+"_old_"+string(rune('a'+(i%26)))+"_"+time.Duration(i).String()+ext)
+		writeTimed(mp, past)
+		oldOrphans = append(oldOrphans, mp)
+	}
+	var oldDerivOrphans []string
+	for i := 0; i < 33; i++ {
+		dp := filepath.Join(derivDir, "old_deriv_orphan_"+time.Duration(i).String()+".jpg")
+		writeTimed(dp, past)
+		oldDerivOrphans = append(oldDerivOrphans, dp)
+	}
+	ignoredTxt := filepath.Join(tmpDir, "notes.txt")
+	writeTimed(ignoredTxt, past)
+	ignoredDerivTxt := filepath.Join(derivDir, "readme.txt")
+	writeTimed(ignoredDerivTxt, past)
+
+	// 2. Old file added dynamically to live store AFTER startup snapshot
+	liveAddedMaster := filepath.Join(tmpDir, "Wallhaven_live123.jpg")
+	liveAddedDeriv := filepath.Join(derivDir, "Wallhaven_live123.jpg")
+	writeTimed(liveAddedMaster, past)
+	writeTimed(liveAddedDeriv, past)
+
+	cutoff := time.Now()
+
+	// 3. Brand-new in-flight download created ON/AFTER cutoff (not even in store yet!)
+	inflightMaster := filepath.Join(tmpDir, "Wallhaven_inflight999.png")
+	inflightDeriv := filepath.Join(derivDir, "Wallhaven_inflight999.png")
+	future := cutoff.Add(2 * time.Second)
+	writeTimed(inflightMaster, future)
+	writeTimed(inflightDeriv, future)
+
+	liveKnown := map[string]bool{"Wallhaven_live123": true}
+	fm.AsyncCleanupOrphansLive(cutoff, func(id string) bool {
+		return liveKnown[id]
+	})
+	assert.True(t, fm.WaitTimeout(3*time.Second))
+
+	for _, p := range oldOrphans {
+		assert.NoFileExists(t, p)
+	}
+	for _, p := range oldDerivOrphans {
+		assert.NoFileExists(t, p)
+	}
+	assert.FileExists(t, ignoredTxt)
+	assert.FileExists(t, ignoredDerivTxt)
+	assert.FileExists(t, liveAddedMaster, "live store membership must protect dynamically added Master")
+	assert.FileExists(t, liveAddedDeriv, "live store membership must protect dynamically added Derivative")
+	assert.FileExists(t, inflightMaster, "post-cutoff timestamp must protect in-flight Master before store.Add")
+	assert.FileExists(t, inflightDeriv, "post-cutoff timestamp must protect in-flight Derivative before store.Add")
+
+	// Also exercise AsyncCleanupOrphans wrapper on live FileManager
+	extraOrphan := filepath.Join(tmpDir, "extra_orphan.jpg")
+	writeTimed(extraOrphan, past)
+	liveKnown["Wallhaven_inflight999"] = true
+	fm.AsyncCleanupOrphans(liveKnown)
+	assert.True(t, fm.WaitTimeout(3*time.Second))
+	assert.NoFileExists(t, extraOrphan)
+	assert.FileExists(t, inflightMaster)
+
+	// Closed FileManager abort guards for both synchronous and async CleanupOrphansLive
+	writeTimed(filepath.Join(tmpDir, "post_close_master.jpg"), past)
+	writeTimed(filepath.Join(derivDir, "post_close_deriv.jpg"), past)
+	fm.Close()
+	fm.CleanupOrphansLive(cutoff, func(string) bool { return false })
+	fm.AsyncCleanupOrphansLive(cutoff, func(string) bool { return false })
+	assert.FileExists(t, filepath.Join(tmpDir, "post_close_master.jpg"))
+}

@@ -451,7 +451,7 @@ func TestDedicatedMCPListener_LiveEphemeralLifecycleAndRace(t *testing.T) {
 	require.NoError(t, err)
 	toolsRes, err := session.ListTools(ctx, nil)
 	require.NoError(t, err)
-	assert.Len(t, toolsRes.Tools, 10)
+	assert.Len(t, toolsRes.Tools, 11)
 	require.NoError(t, session.Close())
 
 	// Re-calling ConfigureMCP with exact active host+port is a 0ms no-op (same address)

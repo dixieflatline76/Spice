@@ -751,7 +751,7 @@ func TestDownloaderFetchAndFavoriteEdgeBranches(t *testing.T) {
 				case 800:
 					return nil, errors.New("rejected: aspect mismatch")
 				case 1024:
-					return image.NewRGBA(image.Rect(0, 0, 65536, 1)), nil // triggers non-cancel saveImageAtomic error
+					return image.NewRGBA(image.Rect(0, 0, 0, 0)), nil // 0x0 triggers non-cancel png.Encode error in saveImageAtomic
 				default:
 					return image.NewRGBA(image.Rect(0, 0, targetW, targetH)), nil
 				}
@@ -764,7 +764,7 @@ func TestDownloaderFetchAndFavoriteEdgeBranches(t *testing.T) {
 		provider.Image{ID: "GenBranches"},
 		masterForGen,
 		filepath.Join(FittedRootDir, QualityDir, StandardDir),
-		".jpg",
+		DerivativeExt,
 		[]Resolution{
 			{Width: 640, Height: 480, Monitors: []int{0}},
 			{Width: 800, Height: 600, Monitors: []int{1}},

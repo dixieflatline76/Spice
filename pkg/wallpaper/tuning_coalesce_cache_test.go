@@ -627,3 +627,196 @@ func TestDispatchToggleVirtualFrame_ConcurrentWithLiveReprocess_ZeroMapRace(t *t
 	}
 	wg.Wait()
 }
+
+func TestSnapshotHUDMonitors_NeverBlocksWhileReprocessWithTuningIsRendering(t *testing.T) {
+	// Regression test: while FitImage is mid-render (e.g. 1-3.5s 4K/8K VirtualFramer render),
+	// mc.Run() must release mc.mu so SnapshotHUDMonitors (Alt+Ctrl hover card summon) returns immediately!
+	mc, mockStore, _, mockIP, _, cfg, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mockStore.On("SetTuningOptions", "test_tune_img", "320x180", mock.Anything).Return(true)
+	mockIP.On("CheckCompatibility", 400, 300, 320, 180).Return(nil).Maybe()
+
+	fitEntered := make(chan struct{})
+	releaseFit := make(chan struct{})
+	mockIP.On("FitImage", mock.Anything, mock.Anything, 320, 180, mock.Anything).
+		Run(func(mock.Arguments) {
+			close(fitEntered)
+			<-releaseFit
+		}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil)
+
+	wp := &Plugin{
+		cfg:          cfg,
+		imgProcessor: mockIP,
+		Monitors:     map[int]*MonitorController{0: mc},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go mc.Run(ctx)
+
+	wp.dispatch(0, CmdAnchorTL)
+	<-fitEntered
+
+	// While FitImage is completely blocked on <-releaseFit, SnapshotHUDMonitors MUST return immediately!
+	snapDone := make(chan []HUDMonitorSnapshot, 1)
+	go func() {
+		snapDone <- wp.SnapshotHUDMonitors()
+	}()
+
+	select {
+	case snaps := <-snapDone:
+		require.Len(t, snaps, 1)
+		assert.Equal(t, 0, snaps[0].ID)
+	case <-time.After(250 * time.Millisecond):
+		close(releaseFit)
+		t.Fatal("SnapshotHUDMonitors blocked on mc.mu while FitImage was running!")
+	}
+
+	close(releaseFit)
+	mc.Commands <- CmdPauseOn
+	require.Eventually(t, func() bool {
+		mc.mu.RLock()
+		defer mc.mu.RUnlock()
+		return mc.State.Paused
+	}, time.Second, 5*time.Millisecond)
+	assert.Equal(t, provider.AnchorTopLeft, wp.SnapshotHUDMonitors()[0].ActiveAnchor)
+}
+
+func TestMonitorController_ReprocessWithTuning_ErrorAndFramingBranches(t *testing.T) {
+	// 1. Empty CurrentImage.ID -> early return
+	mc, mockStore, mockOS, mockIP, _, _, masterPath := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	savedImg := mc.State.CurrentImage
+	mc.State.CurrentImage = provider.Image{}
+	mc.reprocessWithTuning(provider.TuningOptions{Anchor: provider.AnchorAuto})
+
+	// 2. Missing master file on disk -> early return
+	mc.State.CurrentImage = savedImg
+	mockStore.On("SetTuningOptions", "test_tune_img", "320x180", mock.Anything).Return(true)
+	rawMasterBytes, err := os.ReadFile(masterPath)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(masterPath))
+	mc.reprocessWithTuning(provider.TuningOptions{Anchor: provider.AnchorTopLeft})
+
+	// 3. Corrupt master file (imaging.Open error) -> early return
+	require.NoError(t, os.WriteFile(masterPath, []byte("not-a-valid-image"), 0600))
+	mc.reprocessWithTuning(provider.TuningOptions{Anchor: provider.AnchorTopLeft})
+
+	// Restore valid master
+	require.NoError(t, os.WriteFile(masterPath, rawMasterBytes, 0600))
+
+	// 4. FitImage error -> early return
+	mockIP.On("FitImage", mock.Anything, mock.Anything, 320, 180, provider.TuningOptions{Anchor: provider.AnchorTopRight}).
+		Return((*image.NRGBA)(nil), errors.New("fit failed")).Once()
+	mc.reprocessWithTuning(provider.TuningOptions{Anchor: provider.AnchorTopRight})
+
+	// 5. Missing derivative path -> early return
+	noDerivImg := cloneImage(savedImg)
+	noDerivImg.DerivativePaths = nil
+	mc.State.CurrentImage = noDerivImg
+	mockIP.On("FitImage", mock.Anything, mock.Anything, 320, 180, provider.TuningOptions{Anchor: provider.AnchorAuto}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil).Once()
+	mc.reprocessWithTuning(provider.TuningOptions{Anchor: provider.AnchorAuto})
+
+	// 6. VirtualFramed + VirtualMatted flags, primary fallback path, SetWallpaper error, and OnWallpaperChanged callback
+	jpgMaster, err := mc.fm.GetMasterPath("test_tune_img", ".jpg")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(jpgMaster, rawMasterBytes, 0600))
+	primaryImg := cloneImage(savedImg)
+	primaryImg.FilePath = "" // exercise default ".jpg" extension fallback
+	primaryImg.DerivativePaths = map[string]string{"primary": savedImg.DerivativePaths["320x180"]}
+	mc.State.CurrentImage = primaryImg
+	mc.clearTuningCache()
+
+	var cbCount atomic.Int32
+	mc.OnWallpaperChanged = func(_ provider.Image, _ int) { cbCount.Add(1) }
+	mockOS.ExpectedCalls = nil
+	mockOS.On("SetWallpaper", mock.Anything, 0).Return(errors.New("os set error")).Once()
+	mockIP.On("FitImage", mock.Anything, mock.Anything, 320, 180, provider.TuningOptions{Anchor: provider.AnchorBottomLeft}).
+		Run(func(args mock.Arguments) {
+			ctx := args.Get(0).(context.Context)
+			*(ctx.Value(provider.VirtualFramedKey).(*bool)) = true
+			*(ctx.Value(provider.VirtualMattedKey).(*bool)) = true
+		}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil).Once()
+
+	mc.reprocessWithTuning(provider.TuningOptions{Anchor: provider.AnchorBottomLeft})
+	assert.Equal(t, int32(1), cbCount.Load())
+	assert.True(t, mc.State.CurrentImage.ProcessingFlags["VirtualFramed:320x180"])
+	assert.True(t, mc.State.CurrentImage.ProcessingFlags["VirtualMatted:320x180"])
+
+	// 7. VirtualFramed=true, VirtualMatted=false clears VirtualMatted:<resKey>
+	mockOS.On("SetWallpaper", mock.Anything, 0).Return(nil).Once()
+	mockIP.On("FitImage", mock.Anything, mock.Anything, 320, 180, provider.TuningOptions{Anchor: provider.AnchorBottomRight}).
+		Run(func(args mock.Arguments) {
+			ctx := args.Get(0).(context.Context)
+			*(ctx.Value(provider.VirtualFramedKey).(*bool)) = true
+			*(ctx.Value(provider.VirtualMattedKey).(*bool)) = false
+		}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil).Once()
+
+	mc.reprocessWithTuning(provider.TuningOptions{Anchor: provider.AnchorBottomRight})
+	assert.True(t, mc.State.CurrentImage.ProcessingFlags["VirtualFramed:320x180"])
+	assert.False(t, mc.State.CurrentImage.ProcessingFlags["VirtualMatted:320x180"])
+}
+
+func TestApplyTuningAndWait_NeverWakesPrematurelyOnPriorAsyncTuning(t *testing.T) {
+	// Proves ApplyTuningAndWait waits strictly for ITS OWN tuningRequest (optsB) rather than
+	// returning prematurely when an already-in-flight async TuningChan pass (optsA) completes.
+	mc, mockStore, _, mockIP, _, _, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mockStore.On("SetTuningOptions", "test_tune_img", "320x180", mock.Anything).Return(true)
+
+	optsAEntered := make(chan struct{})
+	releaseOptsA := make(chan struct{})
+	optsBEntered := make(chan struct{})
+	releaseOptsB := make(chan struct{})
+
+	optsA := provider.TuningOptions{Anchor: provider.AnchorTopLeft}
+	optsB := provider.TuningOptions{Anchor: provider.AnchorBottomRight}
+
+	mockIP.On("FitImage", mock.Anything, mock.Anything, 320, 180, optsA).
+		Run(func(mock.Arguments) {
+			close(optsAEntered)
+			<-releaseOptsA
+		}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil).Once()
+
+	mockIP.On("FitImage", mock.Anything, mock.Anything, 320, 180, optsB).
+		Run(func(mock.Arguments) {
+			close(optsBEntered)
+			<-releaseOptsB
+		}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil).Once()
+
+	mc.Start()
+	defer mc.Stop()
+
+	// 1. Start async optsA on TuningChan and wait until FitImage(optsA) is mid-flight
+	mc.TuningChan <- optsA
+	<-optsAEntered
+
+	// 2. While optsA is still mid-flight, submit synchronous ApplyTuningAndWait(optsB)
+	waitDone := make(chan bool, 1)
+	go func() {
+		waitDone <- mc.ApplyTuningAndWait(context.Background(), optsB)
+	}()
+
+	// 3. Let optsA finish while keeping optsB blocked inside FitImage(optsB):
+	// ApplyTuningAndWait(optsB) MUST NOT return true prematurely when optsA completes!
+	close(releaseOptsA)
+	<-optsBEntered
+
+	select {
+	case res := <-waitDone:
+		close(releaseOptsB)
+		t.Fatalf("ApplyTuningAndWait returned %v prematurely before optsB finished!", res)
+	default:
+	}
+
+	// 4. Release optsB -> ApplyTuningAndWait now completes cleanly with optsB applied
+	close(releaseOptsB)
+	require.True(t, <-waitDone)
+	mc.mu.RLock()
+	gotAnchor := mc.State.CurrentImage.GetTuning("320x180").Anchor
+	mc.mu.RUnlock()
+	assert.Equal(t, provider.AnchorBottomRight, gotAnchor)
+}

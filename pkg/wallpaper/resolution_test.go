@@ -71,7 +71,7 @@ func TestGetDerivativePath(t *testing.T) {
 	id := "image_123"
 	rect := image.Rect(0, 0, 2560, 1440)
 
-	// Expected: .../fitted/2560x1440/image_123.jpg
+	// Expected: .../fitted/2560x1440/image_123.png
 	// We need to implement GetDerivativePath to accept a Rect or Width/Height
 
 	// Let's assume the signature: GetResolutionPath(id string, width, height int) string
@@ -79,8 +79,8 @@ func TestGetDerivativePath(t *testing.T) {
 
 	assert.Contains(t, path, "fitted", "Path should contain fitted dir")
 	assert.Contains(t, path, "2560x1440", "Path should contain resolution folder")
-	assert.Contains(t, path, "image_123.jpg", "Path should contain filename")
-	assert.Equal(t, ".jpg", filepath.Ext(path), "Should default to .jpg")
+	assert.Contains(t, path, "image_123.png", "Path should contain lossless .png filename")
+	assert.Equal(t, DerivativeExt, filepath.Ext(path), "Should always return .png")
 }
 
 func TestParseXRandrMonitors(t *testing.T) {

@@ -43,6 +43,7 @@ func TestMSIXStagingPaths(t *testing.T) {
 		samplePath := filepath.Join(tmpDir, "sample.jpg")
 		assert.Equal(t, samplePath, resolveMSIXPicturePath(samplePath))
 		assert.Equal(t, samplePath, resolveMSIXDocumentPath(samplePath))
+		assert.Equal(t, samplePath, resolveMSIXWallpaperPath(samplePath, 0))
 	})
 
 	t.Run("MSIX environment stages pictures and documents to distinct locations preserving relative structure", func(t *testing.T) {
@@ -152,5 +153,24 @@ func TestMSIXStagingPaths(t *testing.T) {
 		entries, err := os.ReadDir(pingPongDir)
 		require.NoError(t, err)
 		assert.LessOrEqual(t, len(entries), 6, "3 monitors must keep at most 2*3 = 6 staged slot files on disk")
+
+		// Lossless PNG slot upgrade & extensionless fallback to .png
+		oldSlotJPG := filepath.Join(pingPongDir, "monitor_7_a.jpg")
+		require.NoError(t, os.WriteFile(oldSlotJPG, []byte("legacy-jpg"), 0600))
+		noExtPNG := filepath.Join(srcDir, "3440x1440", "extensionless_png_derivative")
+		require.NoError(t, os.WriteFile(noExtPNG, []byte("\x89PNG\r\n\x1a\n"), 0600))
+		stagedNoExt := resolveMSIXWallpaperPath(noExtPNG, 7)
+		assert.Equal(t, filepath.Join(pingPongDir, "monitor_7_a.png"), stagedNoExt)
+		_, oldJPGStat := os.Stat(oldSlotJPG)
+		assert.True(t, os.IsNotExist(oldJPGStat), "Upgrading slot monitor_7_a to .png must remove old monitor_7_a.jpg")
+
+		missingSrc := filepath.Join(srcDir, "does_not_exist.png")
+		assert.Equal(t, missingSrc, resolveMSIXWallpaperPath(missingSrc, 7))
+
+		// MkdirAll error branch when staging path collides with a regular file
+		blockedStagingFile := filepath.Join(tmpDir, "file_not_dir")
+		require.NoError(t, os.WriteFile(blockedStagingFile, []byte("x"), 0600))
+		msixPictureStaging = blockedStagingFile
+		assert.Equal(t, noExtPNG, resolveMSIXWallpaperPath(noExtPNG, 8))
 	})
 }

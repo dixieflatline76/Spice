@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -34,7 +33,7 @@ func TestReprocessWithAnchor_StateSync(t *testing.T) {
 	writeTestJPEG(t, masterPath, 200, 200)
 
 	// Write a derivative so reprocessWithAnchor has something to overwrite
-	derivPath := filepath.Join(resDir, "test_img.jpg")
+	derivPath := filepath.Join(resDir, "test_img.png")
 	writeTestJPEG(t, derivPath, 1920, 1080)
 
 	// --- Create FileManager ---
@@ -82,15 +81,14 @@ func TestReprocessWithAnchor_StateSync(t *testing.T) {
 	go mc.Run(ctx)
 
 	mc.Commands <- CmdAnchorTC // TopCenter = 202
-	time.Sleep(300 * time.Millisecond)
 
 	// --- Assert: CurrentImage must reflect the new anchor ---
-	mc.mu.RLock()
-	resultAnchor := mc.State.CurrentImage.GetAnchor("1920x1080")
-	mc.mu.RUnlock()
-
-	assert.Equal(t, provider.AnchorTopCenter, resultAnchor,
-		"CurrentImage.Tuning should reflect the new anchor after reprocessing")
+	require.Eventually(t, func() bool {
+		mc.mu.RLock()
+		got := mc.State.CurrentImage.GetAnchor("1920x1080")
+		mc.mu.RUnlock()
+		return got == provider.AnchorTopCenter
+	}, 5*time.Second, 10*time.Millisecond, "CurrentImage.Tuning should reflect the new anchor after reprocessing")
 
 	mockStore.AssertExpectations(t)
 	mockIP.AssertExpectations(t)
@@ -107,7 +105,7 @@ func TestReprocessWithAnchor_AnchorAuto_ClearsMap(t *testing.T) {
 
 	masterPath := filepath.Join(rootDir, "test_img.jpg")
 	writeTestJPEG(t, masterPath, 200, 200)
-	derivPath := filepath.Join(resDir, "test_img.jpg")
+	derivPath := filepath.Join(resDir, "test_img.png")
 	writeTestJPEG(t, derivPath, 1920, 1080)
 
 	fm := NewFileManager(rootDir)
@@ -143,13 +141,13 @@ func TestReprocessWithAnchor_AnchorAuto_ClearsMap(t *testing.T) {
 	go mc.Run(ctx)
 
 	mc.Commands <- CmdAnchorAuto // Auto = 200
-	time.Sleep(300 * time.Millisecond)
 
-	mc.mu.RLock()
-	_, exists := mc.State.CurrentImage.Tuning["1920x1080"]
-	mc.mu.RUnlock()
-
-	assert.False(t, exists, "AnchorAuto should clear the resolution entry from Tuning")
+	require.Eventually(t, func() bool {
+		mc.mu.RLock()
+		_, exists := mc.State.CurrentImage.Tuning["1920x1080"]
+		mc.mu.RUnlock()
+		return !exists
+	}, 5*time.Second, 10*time.Millisecond, "AnchorAuto should clear the resolution entry from Tuning")
 	mockStore.AssertExpectations(t)
 }
 

@@ -120,6 +120,7 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 							b.plugin.cfg.SetCacheSize(size)
 						},
 					},
+					b.buildSourceMixItem(),
 				},
 			},
 			{
@@ -397,6 +398,21 @@ func (b *PrefsPanelBuilder) BuildGeneralTabSchema() *schema.PanelSchema {
 					},
 				},
 			},
+		},
+	}
+}
+
+func (b *PrefsPanelBuilder) buildSourceMixItem() schema.SelectItem {
+	return schema.SelectItem{
+		Name:         "rotationBalance",
+		Label:        i18n.T("Source Mix:"),
+		Help:         i18n.T("Control how screen time is shared across your active wallpaper sources:\n- Balance by Source: Every active source (each museum, Wallhaven, Local Folders) gets equal screen time, no matter how many topics you add to it.\n- Balance by Collection: Every individual folder, search topic, or museum collection gets equal screen time, no matter how many images are inside.\n- Combined Pool: Shuffles all available wallpapers together as one pile, so larger folders and feeds appear more often."),
+		Options:      GetRotationBalanceModes(),
+		InitialValue: int(b.plugin.cfg.GetRotationBalanceMode()),
+		ApplyFunc: func(val interface{}) {
+			mode := RotationBalanceMode(val.(int))
+			b.plugin.cfg.SetRotationBalanceMode(mode)
+			b.plugin.dispatch(-1, CmdUpdateShuffle)
 		},
 	}
 }

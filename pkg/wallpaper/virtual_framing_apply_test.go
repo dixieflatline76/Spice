@@ -76,8 +76,8 @@ func TestVirtualFraming_MetadataTagsAndMuseumScoping(t *testing.T) {
 	rijksFlags["VirtualFramed:3440x1440"] = true
 	rijksFlags["incompatible:1600x2560"] = true
 
-	rijksPath := filepath.Join(tmpDir, "fitted", "quality", "standard", "3440x1440", "Rijksmuseum_1.jpg")
-	metPath := filepath.Join(tmpDir, "fitted", "quality", "standard", "3440x1440", "MetMuseum_1.jpg")
+	rijksPath := filepath.Join(tmpDir, "fitted", "quality", "standard", "3440x1440", "Rijksmuseum_1.png")
+	metPath := filepath.Join(tmpDir, "fitted", "quality", "standard", "3440x1440", "MetMuseum_1.png")
 	require.NoError(t, os.MkdirAll(filepath.Dir(rijksPath), 0755))
 	require.NoError(t, os.WriteFile(rijksPath, []byte("rijks"), 0644))
 	require.NoError(t, os.WriteFile(metPath, []byte("met"), 0644))

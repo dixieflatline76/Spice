@@ -3115,6 +3115,17 @@ func (sm *SettingsManager) RenderTabs(t schema.TabsSchema) fyne.CanvasObject {
 	if t.Selected >= 0 && t.Selected < len(tabs.Items) {
 		tabs.SelectIndex(t.Selected)
 	}
+	if t.OnSelected != nil {
+		onSel := t.OnSelected
+		tabs.OnSelected = func(selected *container.TabItem) {
+			for idx, ti := range tabs.Items {
+				if ti == selected {
+					onSel(idx)
+					return
+				}
+			}
+		}
+	}
 
 	return container.NewStack(tabs)
 }

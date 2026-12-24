@@ -1,6 +1,7 @@
 package wallpaper
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"time"
@@ -39,15 +40,19 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 		return
 	}
 
+	// Extract strictly scalar fields and map lookups BEFORE releasing mc.mu.RLock()
+	// (provider.Image contains reference maps mutated in place by MonitorController).
 	mc.mu.RLock()
 	mon := mc.Monitor
-	img := mc.State.CurrentImage
+	imgW, imgH := mc.State.CurrentImage.Width, mc.State.CurrentImage.Height
+	resKey := fmt.Sprintf("%dx%d", mon.Rect.Dx(), mon.Rect.Dy())
+	currentOpts := mc.State.CurrentImage.GetTuning(resKey)
+	virtualFramed := mc.State.CurrentImage.ProcessingFlags["VirtualFramed:"+resKey]
+	virtualMatted := mc.State.CurrentImage.ProcessingFlags["VirtualMatted:"+resKey]
 	mc.mu.RUnlock()
 
 	mon.ID = monitorID
 	displayLabel := mon.DisplayLabel()
-	resKey := fmt.Sprintf("%dx%d", mon.Rect.Dx(), mon.Rect.Dy())
-	currentOpts := img.GetTuning(resKey)
 	monBounds := mon.Bounds
 
 	if wp.manager == nil {
@@ -58,7 +63,7 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 	effectiveOpts := currentOpts
 
 	if effectiveOpts.FrameOverride == provider.FrameOverrideInherit {
-		if img.ProcessingFlags["VirtualFramed:"+resKey] {
+		if virtualFramed {
 			effectiveOpts.FrameOverride = provider.FrameOverrideForceOn
 		} else {
 			effectiveOpts.FrameOverride = provider.FrameOverrideForceOff
@@ -68,8 +73,8 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 		effectiveOpts.FrameSize = wp.cfg.GetVirtualFrameSize()
 	}
 	if effectiveOpts.Matting == provider.MattingOverrideInherit {
-		if img.ProcessingFlags["VirtualFramed:"+resKey] {
-			if img.ProcessingFlags["VirtualMatted:"+resKey] {
+		if virtualFramed {
+			if virtualMatted {
 				effectiveOpts.Matting = provider.MattingOverrideOn
 			} else {
 				effectiveOpts.Matting = provider.MattingOverrideOff
@@ -92,50 +97,24 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 	if effectiveOpts.FrameOverride == provider.FrameOverrideForceOn {
 		// Only lock if the image is actually incompatible with the current SmartFit mode.
 		// A perfectly 16:9 museum piece doesn't need to be locked even if framed by museum mode.
-		if err := wp.imgProcessor.CheckCompatibility(img.Width, img.Height, mon.Rect.Dx(), mon.Rect.Dy()); err != nil {
+		if err := wp.imgProcessor.CheckCompatibility(imgW, imgH, mon.Rect.Dx(), mon.Rect.Dy()); err != nil {
 			lockFrame = true
 		}
 	}
 
-	// Send CmdTuningStart to pause the controller
-	mc.Commands <- CmdTuningStart
+	// Send CmdTuningStart through wp.dispatch to pause the live monitor actor without blocking Fyne
+	wp.dispatch(monitorID, CmdTuningStart)
 
 	wp.manager.ShowTuneImagePopup(monitorID, displayLabel, monBounds, currentOpts, effectiveOpts, anchorLabels, anchorValues, lockFrame,
 		func(opts provider.TuningOptions, onDone func()) {
 			log.Debugf("showTuneImagePopup: User selected options %v for monitor %d", opts, monitorID)
 			go func() {
-				// Hook into OnWallpaperChanged to detect when reprocessing completes
-				done := make(chan struct{}, 1)
-				wp.monMu.RLock()
-				mc, ok := wp.Monitors[monitorID]
-				wp.monMu.RUnlock()
-
-				if ok {
-					origCallback := mc.OnWallpaperChanged
-					mc.OnWallpaperChanged = func(img provider.Image, mID int) {
-						// Restore original callback first
-						mc.OnWallpaperChanged = origCallback
-						// Signal done
-						select {
-						case done <- struct{}{}:
-						default:
-						}
-						// Call the original callback
-						if origCallback != nil {
-							origCallback(img, mID)
-						}
-					}
-				}
-
 				start := time.Now()
-				wp.SetTuningOptions(monitorID, opts)
-
-				// Wait for completion (with timeout to prevent hanging)
-				select {
-				case <-done:
-				case <-time.After(10 * time.Second):
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if !wp.ApplyTuningOptionsAndWait(ctx, monitorID, opts) && ctx.Err() != nil {
 					log.Printf("[WARN] Tuning reprocessing timed out for monitor %d", monitorID)
 				}
+				cancel()
 
 				// Enforce a minimum delay to prevent macOS wallpaper daemon choke and UI spam
 				// macOS NSWorkspace can drop or queue transitions if called too rapidly.
@@ -153,7 +132,7 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 		},
 		func() {
 			// Resume automatic rotation when popup closes
-			mc.Commands <- CmdTuningEnd
+			wp.dispatch(monitorID, CmdTuningEnd)
 		},
 	)
 }

@@ -110,12 +110,39 @@ type MCPManageQueryRequest struct {
 	Displays []int  `json:"displays,omitempty" jsonschema:"For action=set_displays: 1-based display numbers to pin (e.g. [2]), or [] / [0] to target All Displays."`
 }
 
+// MCPShowWallpaperRequest specifies a one-shot natural-language or URL wallpaper request
+// to display immediately without saving a permanent query to Spice's rotation config.
+type MCPShowWallpaperRequest struct {
+	Provider      string   `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice selects the best capable source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, or wikimedia."`
+	Query         string   `json:"query" jsonschema:"Concise 1-2 core positive subject keywords (e.g. 'cyberpunk neon', 'misty pine forest', 'waterfall') or a direct wallpaper page URL. Put negative exclusions in exclude."`
+	Exclude       []string `json:"exclude,omitempty" jsonschema:"Optional negative subjects/tags to exclude when the user says 'no X' or 'without Y' (e.g. ['people', 'text']). Automatically routes to an exclusion-capable source."`
+	Style         string   `json:"style,omitempty" jsonschema:"Optional visual medium when provider is omitted/auto: photo, digital_art, anime, or classic_art."`
+	Display       int      `json:"display,omitempty" jsonschema:"Optional 1-based display number (e.g. 1 for Display 1, 2 for Display 2). Omit or 0 to use displays / All Displays."`
+	Displays      []int    `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers (e.g. [1] or [2]); omit or [] for All Displays."`
+	Sorting       string   `json:"sorting,omitempty" jsonschema:"Optional sort override: favorites (default), toplist, random, date_added, views, or relevance."`
+	TopRange      string   `json:"top_range,omitempty" jsonschema:"Optional toplist window when sorting=toplist: 1d, 3d, 1w, 1M, 3M, 6M, or 1y."`
+	IncludeAnime  bool     `json:"include_anime,omitempty" jsonschema:"Include anime category when supported."`
+	AllowAIArt    bool     `json:"allow_ai_art,omitempty" jsonschema:"Allow AI-generated art when supported (default false)."`
+	Orientation   string   `json:"orientation,omitempty" jsonschema:"Optional orientation override: landscape, portrait, or square (auto-matched to targeted display orientation when omitted)."`
+	WikimediaMode string   `json:"wikimedia_mode,omitempty" jsonschema:"Optional Wikimedia mode: search (default), category, or page."`
+}
+
+// MCPShowWallpaperResult reports the live display state(s) updated by show_wallpaper_now.
+type MCPShowWallpaperResult struct {
+	Provider      string             `json:"provider"`
+	ProviderTitle string             `json:"provider_title"`
+	QuerySaved    bool               `json:"query_saved"`
+	Displays      []MCPMonitorStatus `json:"displays"`
+	StatusNote    string             `json:"status_note"`
+}
+
 // MCPWallpaperController is the hexagonal domain port exposed over Spice's loopback MCP server.
 type MCPWallpaperController interface {
 	IsMCPAllowed() bool
 	GetMCPState() MCPStateSnapshot
 	GetWallpaperImage(monitorID int, original bool) (MCPWallpaperImage, error)
 	ListWallpaperQueries(providerFilter string, activeOnly bool) (MCPQueryListSnapshot, error)
+	ShowWallpaperNow(ctx context.Context, req MCPShowWallpaperRequest) (MCPShowWallpaperResult, error)
 	AddWallpaperQuery(req MCPAddQueryRequest) (MCPQueryInfo, error)
 	ManageWallpaperQuery(req MCPManageQueryRequest) (summary string, updated *MCPQueryInfo, err error)
 	NextWallpaper(monitorID int) error
@@ -308,8 +335,29 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 	})
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
+		Name:        "show_wallpaper_now",
+		Description: "Find and immediately display ONE matching wallpaper right now on a specific display or all displays WITHOUT saving a permanent query or altering future rotation collections. Call this when the user asks to see, put, or show A wallpaper right now (one-off/singular intent: 'put a misty pine forest photo on Display 2 right now', 'show me a cyberpunk wallpaper on Display 1'). Use 1-2 concise core keywords in query, put any 'no X / without Y' terms in exclude, and leave provider omitted (auto).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MCPShowWallpaperRequest) (*mcp.CallToolResult, any, error) {
+		if !ctrl.IsMCPAllowed() {
+			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil
+		}
+		if strings.TrimSpace(in.Query) == "" && len(in.Exclude) == 0 {
+			return mcpErrorResult("query is required (keywords or URL)"), nil, nil
+		}
+		res, err := ctrl.ShowWallpaperNow(ctx, in)
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		raw, err := json.MarshalIndent(res, "", "  ")
+		if err != nil {
+			return mcpErrorResult(err.Error()), nil, nil
+		}
+		return mcpTextResult(string(raw)), nil, nil
+	})
+
+	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "add_wallpaper_query",
-		Description: "Add a wallpaper topic, vibe, or browser URL to Spice's rotation with automatic capability-based source selection, optional negative tag exclusions (exclude), and per-display pinning. Leave provider omitted (auto), use 1-2 concise core keywords in query, put any 'no X / without Y' terms in exclude, and never ask the user to choose a provider unless they name one. Active queries are verified before saving; if 0 compatible matches are found, retry with 1-2 broader keywords.",
+		Description: "Save a recurring wallpaper topic, collection, or browser URL into Spice's ongoing rotation mix (with capability-based source selection, optional negative exclusions, and display pinning). Call this ONLY when the user wants an ongoing topic added to future rotation ('I want to see MORE waterfall landscapes', 'add ukiyo-e prints to my rotation'); for a one-time 'put/show A <topic> wallpaper right now' request, call show_wallpaper_now instead.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in MCPAddQueryRequest) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil

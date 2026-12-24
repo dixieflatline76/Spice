@@ -86,6 +86,7 @@ func TestConfig_ActivityGatePrefKeysUnique(t *testing.T) {
 		WallpaperChgFreqPrefKey,
 		WallpaperChgFreqMinsPrefKey,
 		ImgShufflePrefKey,
+		RotationBalancePrefKey,
 		ChgImgOnStartPrefKey,
 		NightlyRefreshPrefKey,
 		FaceBoostPrefKey,

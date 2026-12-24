@@ -96,7 +96,8 @@ func resolveMSIXPicturePath(imagePath string) string {
 }
 
 // resolveMSIXWallpaperPath stages a wallpaper derivative into a fixed per-monitor
-// alternating A/B slot (monitor_<ID>_a.<ext> <-> monitor_<ID>_b.<ext>) so:
+// alternating A/B slot (monitor_<ID>_a.<ext> <-> monitor_<ID>_b.<ext>, preserving .png
+// for lossless masters and defaulting extensionless fallbacks to .png) so:
 //   - N monitors stage concurrently with zero cross-monitor lock or file collision,
 //   - Paused monitors retain their active slot untouched across thousands of rotations on other displays,
 //   - Staged paths remain ~55 chars (immune to Win32 MAX_PATH 260), and
@@ -130,7 +131,7 @@ func resolveMSIXWallpaperPath(imagePath string, monitorID int) string {
 
 	ext := strings.ToLower(filepath.Ext(imagePath))
 	if ext == "" {
-		ext = ".jpg"
+		ext = DerivativeExt
 	}
 	slotBase := fmt.Sprintf("monitor_%d_%s", monitorID, slot)
 	stagedPath := filepath.Join(stagingDir, slotBase+ext)

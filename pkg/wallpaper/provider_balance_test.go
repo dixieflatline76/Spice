@@ -8,13 +8,14 @@ import (
 	"testing"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestStoreSync_FairShareWaterFillingEviction(t *testing.T) {
 	// Direct helper edge cases
-	assert.Nil(t, selectFairEvictionVictims(nil, func(provider.Image) bool { return false }, 0))
+	assert.Nil(t, selectFairEvictionVictims(nil, func(provider.Image) bool { return false }, 0, RotationBalanceSource))
 	assert.Equal(t, "Wallhaven", inferProviderFromID("Wallhaven_abc"))
 	assert.Equal(t, "", inferProviderFromID("plainid"))
 	assert.Equal(t, "Pexels", effectiveImageProviderKey(provider.Image{ID: "x", Provider: "Pexels"}))
@@ -126,8 +127,9 @@ func TestMonitorController_RebuildShuffle_BalancesProvidersAndPreservesO1HotPath
 	assert.ElementsMatch(t, []string{"w1", "w2", "w3"}, singleProv)
 
 	nilStoreMC := NewMonitorController(0, Monitor{ID: 0}, nil, nil, nil, nil, nil)
-	assert.Nil(t, nilStoreMC.resolveProvidersForShuffle(nil))
-	fallbackProvs := nilStoreMC.resolveProvidersForShuffle([]string{"MetMuseum_1", "Wallhaven_1", "Getty_1"})
+	assert.Nil(t, nilStoreMC.resolveRotationGroupsForShuffle(nil, RotationBalanceSource))
+	assert.Nil(t, nilStoreMC.resolveRotationGroupsForShuffle([]string{"MetMuseum_1", "Wallhaven_1"}, RotationBalanceUnweighted))
+	fallbackProvs := nilStoreMC.resolveRotationGroupsForShuffle([]string{"MetMuseum_1", "Wallhaven_1", "Getty_1"}, RotationBalanceSource)
 	assert.Equal(t, map[string]string{
 		"MetMuseum_1": "MetMuseum",
 		"Wallhaven_1": "Wallhaven",
@@ -219,5 +221,337 @@ func TestMonitorController_RebuildShuffle_BalancesProvidersAndPreservesO1HotPath
 	require.Len(t, deck2, 40)
 	for i := 1; i < len(deck2); i++ {
 		assert.NotEqual(t, twoProvMap[deck2[i-1]], twoProvMap[deck2[i]], "2-provider deck must strictly alternate without seam repeats")
+	}
+}
+
+func TestConfig_RotationBalanceMode_DefaultRoundTripAndClamping(t *testing.T) {
+	// Nil receiver safety
+	var nilCfg *Config
+	assert.Equal(t, RotationBalanceSource, nilCfg.GetRotationBalanceMode())
+	nilCfg.SetRotationBalanceMode(RotationBalanceQuery)
+
+	// Nil Preferences safety
+	emptyCfg := &Config{}
+	assert.Equal(t, RotationBalanceSource, emptyCfg.GetRotationBalanceMode())
+	emptyCfg.SetRotationBalanceMode(RotationBalanceQuery)
+
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	assert.Equal(t, RotationBalanceSource, cfg.GetRotationBalanceMode())
+	assert.Equal(t, "Balance by Source", RotationBalanceSource.String())
+	assert.Equal(t, "Balance by Collection", RotationBalanceQuery.String())
+	assert.Equal(t, "Combined Pool", RotationBalanceUnweighted.String())
+	assert.Equal(t, "Unknown", RotationBalanceMode(99).String())
+	assert.Equal(t, []string{"Balance by Source", "Balance by Collection", "Combined Pool"}, GetRotationBalanceModes())
+
+	startEpoch := cfg.GetQueryFilterEpoch()
+	cfg.SetRotationBalanceMode(RotationBalanceQuery)
+	assert.Equal(t, RotationBalanceQuery, cfg.GetRotationBalanceMode())
+	assert.Greater(t, cfg.GetQueryFilterEpoch(), startEpoch)
+
+	cfg.SetRotationBalanceMode(RotationBalanceUnweighted)
+	assert.Equal(t, RotationBalanceUnweighted, cfg.GetRotationBalanceMode())
+
+	// Out-of-range clamping falls back to RotationBalanceSource
+	cfg.SetRotationBalanceMode(RotationBalanceMode(-1))
+	assert.Equal(t, RotationBalanceSource, cfg.GetRotationBalanceMode())
+	cfg.SetRotationBalanceMode(RotationBalanceMode(99))
+	assert.Equal(t, RotationBalanceSource, cfg.GetRotationBalanceMode())
+
+	// Corrupted persisted value clamps to RotationBalanceSource on read
+	cfg.SetInt(RotationBalancePrefKey, 42)
+	assert.Equal(t, RotationBalanceSource, cfg.GetRotationBalanceMode())
+}
+
+func TestStoreSync_RotationBalanceModes_SourceVsCollectionVsCombinedPool(t *testing.T) {
+	seedStore := func(t *testing.T, mode RotationBalanceMode) (*ImageStore, []string) {
+		t.Helper()
+		tmpDir := t.TempDir()
+		fm := NewFileManager(tmpDir)
+		require.NoError(t, fm.EnsureDirs())
+		store := NewImageStore()
+		store.SetAsyncSave(false)
+		store.SetFileManager(fm, filepath.Join(tmpDir, "cache.json"))
+		store.SetRotationBalanceModeFunc(func() RotationBalanceMode { return mode })
+
+		var order []string
+		add := func(id, prov, qid string) {
+			mp, err := fm.GetMasterPath(id, ".jpg")
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(mp, []byte("x"), 0600))
+			store.Add(provider.Image{
+				ID:              id,
+				Provider:        prov,
+				SourceQueryID:   qid,
+				FilePath:        mp,
+				DerivativePaths: map[string]string{"3440x1440": mp},
+			})
+			order = append(order, id)
+		}
+		// 15 Wallhaven (q_wh_big), 4 Wallhaven (q_wh_small), 4 MetMuseum (q_met) = 23 total
+		for i := 0; i < 15; i++ {
+			add(fmt.Sprintf("Wallhaven_big_%02d", i), "Wallhaven", "q_wh_big")
+		}
+		for i := 0; i < 4; i++ {
+			add(fmt.Sprintf("Wallhaven_small_%02d", i), "Wallhaven", "q_wh_small")
+		}
+		for i := 0; i < 4; i++ {
+			add(fmt.Sprintf("MetMuseum_%02d", i), "MetMuseum", "q_met")
+		}
+		return store, order
+	}
+
+	// Verify RotationGroupsForIDs edge cases & modes
+	sCheck, _ := seedStore(t, RotationBalanceQuery)
+	assert.Nil(t, sCheck.RotationGroupsForIDs(nil, RotationBalanceQuery))
+	assert.Nil(t, sCheck.RotationGroupsForIDs([]string{"MetMuseum_00"}, RotationBalanceUnweighted))
+	qGroups := sCheck.RotationGroupsForIDs([]string{"Wallhaven_big_00", "Wallhaven_small_00", "MetMuseum_00", "Getty_missing"}, RotationBalanceQuery)
+	assert.Equal(t, map[string]string{
+		"Wallhaven_big_00":   "q_wh_big",
+		"Wallhaven_small_00": "q_wh_small",
+		"MetMuseum_00":       "q_met",
+		"Getty_missing":      "Getty",
+	}, qGroups)
+	// Fallback when SourceQueryID is empty
+	assert.Equal(t, "Pexels", effectiveImageRotationGroupKey(provider.Image{ID: "Pexels_1", Provider: "Pexels"}, RotationBalanceQuery))
+
+	// 1. Balance by Source: limit 12 -> MetMuseum keeps all 4; Wallhaven trims from 19 -> 8
+	sSource, _ := seedStore(t, RotationBalanceSource)
+	sSource.Sync(12, nil, nil)
+	assert.Equal(t, 12, sSource.Count())
+	kSource := sSource.GetKnownIDs()
+	metKeep, whKeep := 0, 0
+	for id := range kSource {
+		if len(id) >= 9 && id[:9] == "MetMuseum" {
+			metKeep++
+		} else {
+			whKeep++
+		}
+	}
+	assert.Equal(t, 4, metKeep)
+	assert.Equal(t, 8, whKeep)
+
+	// 2. Balance by Collection: limit 12 -> q_wh_small (4) and q_met (4) keep all 4; only q_wh_big trimmed 15 -> 4
+	sQuery, _ := seedStore(t, RotationBalanceQuery)
+	sQuery.Sync(12, nil, nil)
+	assert.Equal(t, 12, sQuery.Count())
+	kQuery := sQuery.GetKnownIDs()
+	bigKeep, smallKeep, metQKeep := 0, 0, 0
+	for id := range kQuery {
+		switch {
+		case len(id) >= 13 && id[:13] == "Wallhaven_big":
+			bigKeep++
+		case len(id) >= 15 && id[:15] == "Wallhaven_small":
+			smallKeep++
+		default:
+			metQKeep++
+		}
+	}
+	assert.Equal(t, 4, bigKeep)
+	assert.Equal(t, 4, smallKeep)
+	assert.Equal(t, 4, metQKeep)
+
+	// 3. Combined Pool: limit 12 -> strictly oldest 11 added evicted regardless of source or collection
+	sCombined, order := seedStore(t, RotationBalanceUnweighted)
+	sCombined.Sync(12, nil, nil)
+	assert.Equal(t, 12, sCombined.Count())
+	kCombined := sCombined.GetKnownIDs()
+	for i := 0; i < 11; i++ {
+		assert.False(t, kCombined[order[i]], "Combined Pool must evict oldest entry %s", order[i])
+	}
+	for i := 11; i < len(order); i++ {
+		assert.True(t, kCombined[order[i]], "Combined Pool must keep newest entry %s", order[i])
+	}
+}
+
+func TestMonitorController_RebuildShuffle_RotationBalanceModes(t *testing.T) {
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+
+	var bucketIDs []string
+	queryByID := make(map[string]string, 22)
+	add := func(id, prov, qid string) {
+		store.Add(provider.Image{
+			ID:              id,
+			Provider:        prov,
+			SourceQueryID:   qid,
+			DerivativePaths: map[string]string{"3440x1440": "/tmp/" + id + ".jpg"},
+		})
+		bucketIDs = append(bucketIDs, id)
+		queryByID[id] = qid
+	}
+	for i := 0; i < 18; i++ {
+		add(fmt.Sprintf("Wallhaven_q1_%02d", i), "Wallhaven", "q_wh1")
+	}
+	for i := 0; i < 2; i++ {
+		add(fmt.Sprintf("Wallhaven_q2_%02d", i), "Wallhaven", "q_wh2")
+	}
+	for i := 0; i < 2; i++ {
+		add(fmt.Sprintf("MetMuseum_%02d", i), "MetMuseum", "q_met")
+	}
+
+	mon := Monitor{ID: 0, Name: "Ultrawide", Rect: image.Rect(0, 0, 3440, 1440), Primary: true}
+	mc := NewMonitorController(0, mon, store, nil, nil, cfg, nil)
+
+	// 1. Balance by Source: 2-provider rounds surface both MetMuseum images inside first 4 slots
+	cfg.SetRotationBalanceMode(RotationBalanceSource)
+	mc.rebuildShuffle(bucketIDs)
+	require.Len(t, mc.State.ShuffleIDs, 22)
+	metFirst4 := 0
+	for i := 0; i < 4; i++ {
+		if queryByID[mc.State.ShuffleIDs[i]] == "q_met" {
+			metFirst4++
+		}
+	}
+	assert.Equal(t, 2, metFirst4)
+
+	// 2. Balance by Collection: first 6 slots (two 3-collection rounds) have exactly 2 of each collection
+	cfg.SetRotationBalanceMode(RotationBalanceQuery)
+	mc.rebuildShuffle(bucketIDs)
+	require.Len(t, mc.State.ShuffleIDs, 22)
+	countsFirst6 := make(map[string]int)
+	for i := 0; i < 6; i++ {
+		countsFirst6[queryByID[mc.State.ShuffleIDs[i]]]++
+	}
+	assert.Equal(t, 2, countsFirst6["q_wh1"])
+	assert.Equal(t, 2, countsFirst6["q_wh2"])
+	assert.Equal(t, 2, countsFirst6["q_met"])
+
+	// 3. Combined Pool: valid 22-element uniform permutation
+	cfg.SetRotationBalanceMode(RotationBalanceUnweighted)
+	mc.rebuildShuffle(bucketIDs)
+	require.Len(t, mc.State.ShuffleIDs, 22)
+	assert.ElementsMatch(t, bucketIDs, mc.State.ShuffleIDs)
+
+	// Also cover non-ImageStore fallback paths in resolveRotationGroupsForShuffle
+	mockStore := new(MockImageStore)
+	mockStore.On("GetByID", "Wallhaven_q2_00").Return(provider.Image{ID: "Wallhaven_q2_00", Provider: "Wallhaven", SourceQueryID: "q_wh2"}, true)
+	mockStore.On("GetByID", "MetMuseum_missing").Return(provider.Image{}, false)
+	mcMock := NewMonitorController(0, mon, mockStore, nil, nil, cfg, nil)
+	assert.Equal(t, map[string]string{
+		"Wallhaven_q2_00":   "q_wh2",
+		"MetMuseum_missing": "MetMuseum",
+	}, mcMock.resolveRotationGroupsForShuffle([]string{"Wallhaven_q2_00", "MetMuseum_missing"}, RotationBalanceQuery))
+
+	// Cover ProvidersForIDs-only interface fallback path for RotationBalanceSource
+	mcSourceOnly := NewMonitorController(0, mon, &providersOnlyTestStore{StoreInterface: store}, nil, nil, cfg, nil)
+	assert.Equal(t, map[string]string{
+		"Wallhaven_q2_00": "Wallhaven",
+		"MetMuseum_00":    "MetMuseum",
+	}, mcSourceOnly.resolveRotationGroupsForShuffle([]string{"Wallhaven_q2_00", "MetMuseum_00"}, RotationBalanceSource))
+}
+
+type providersOnlyTestStore struct {
+	StoreInterface
+}
+
+func (p *providersOnlyTestStore) ProvidersForIDs(ids []string) map[string]string {
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		out[id] = inferProviderFromID(id)
+	}
+	return out
+}
+
+func TestBuildGeneralTabSchema_SourceMixSelectAndInstantApply(t *testing.T) {
+	ResetConfig()
+	prefs := NewMockPreferences()
+	cfg := GetConfig(prefs)
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+	store.SetFileManager(fm, filepath.Join(tmpDir, "cache.json"))
+
+	// Seed two images so ApplyFunc -> syncStoreWithConfig -> Store.Sync exercises wireStoreCompatibilityCheck's balance closure
+	for i := 0; i < 2; i++ {
+		id := fmt.Sprintf("Favorites_%d", i)
+		mp, err := fm.GetMasterPath(id, ".jpg")
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(mp, []byte("x"), 0600))
+		store.Add(provider.Image{
+			ID:              id,
+			Provider:        "Favorites",
+			SourceQueryID:   FavoritesQueryID,
+			IsFavorited:     true,
+			FilePath:        mp,
+			DerivativePaths: map[string]string{"1920x1080": mp},
+		})
+	}
+
+	mon := Monitor{ID: 0, Name: "Primary", Rect: image.Rect(0, 0, 1920, 1080), Primary: true}
+	mc := NewMonitorController(0, mon, store, fm, nil, cfg, nil)
+
+	wp := &Plugin{
+		cfg:      cfg,
+		store:    store,
+		fm:       fm,
+		Monitors: map[int]*MonitorController{0: mc},
+	}
+	wp.wireStoreCompatibilityCheck(nil)
+	wp.wireStoreCompatibilityCheck(store)
+
+	// Also exercise nil-cfg safety inside wireStoreCompatibilityCheck's balance callback
+	nilCfgStore := NewImageStore()
+	nilCfgStore.SetAsyncSave(false)
+	nilCfgStore.SetFileManager(fm, filepath.Join(tmpDir, "nilcfg.json"))
+	(&Plugin{}).wireStoreCompatibilityCheck(nilCfgStore)
+	nilCfgStore.Sync(10, nil, nil)
+
+	builder := NewPrefsPanelBuilder(wp, nil)
+	panel := builder.BuildGeneralTabSchema()
+	require.NotNil(t, panel)
+
+	var found *schema.SelectItem
+	for _, sec := range panel.Sections {
+		if sec.Title != "Wallpaper Cycle & Cache" {
+			continue
+		}
+		for _, item := range sec.Items {
+			if sel, ok := item.(schema.SelectItem); ok && sel.Name == "rotationBalance" {
+				s := sel
+				found = &s
+				break
+			}
+		}
+	}
+	require.NotNil(t, found, "rotationBalance SelectItem must exist under Wallpaper Cycle & Cache")
+	assert.Equal(t, "Source Mix:", found.Label)
+	assert.False(t, found.NeedsRefresh, "Source Mix must not set NeedsRefresh: true")
+	assert.Equal(t, GetRotationBalanceModes(), found.Options)
+	assert.Equal(t, int(RotationBalanceSource), found.InitialValue)
+	assert.Contains(t, found.Help, "Balance by Source:")
+	assert.Contains(t, found.Help, "Balance by Collection:")
+	assert.Contains(t, found.Help, "Combined Pool:")
+
+	found.ApplyFunc(int(RotationBalanceQuery))
+	assert.Equal(t, RotationBalanceQuery, cfg.GetRotationBalanceMode())
+	select {
+	case cmd := <-mc.Commands:
+		assert.Equal(t, CmdUpdateShuffle, cmd)
+	default:
+		t.Fatal("expected CmdUpdateShuffle dispatched on monitor controller")
+	}
+
+	// Verify updateShuffle synchronizes lastQueryFilterEpoch and pendingUpdate
+	mc.pendingUpdate = true
+	mc.handleCommand(CmdUpdateShuffle)
+	assert.False(t, mc.pendingUpdate)
+	assert.Equal(t, cfg.GetQueryFilterEpoch(), mc.lastQueryFilterEpoch)
+
+	// Exercise wireStoreCompatibilityCheck's balance closure via explicit syncStoreWithConfig
+	wp.syncStoreWithConfig()
+
+	found.ApplyFunc(int(RotationBalanceUnweighted))
+	assert.Equal(t, RotationBalanceUnweighted, cfg.GetRotationBalanceMode())
+	select {
+	case cmd := <-mc.Commands:
+		assert.Equal(t, CmdUpdateShuffle, cmd)
+	default:
+		t.Fatal("expected CmdUpdateShuffle dispatched on monitor controller")
 	}
 }

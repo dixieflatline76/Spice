@@ -278,8 +278,8 @@ func TestStoreSync_InvalidatesStaleIncompatibleDerivativesWhilePreservingValidAn
 		Height:          4678,
 		ProcessingFlags: cloneFlags(flags),
 		DerivativePaths: map[string]string{
-			"3440x1440": filepath.Join(tmpDir, "fitted_3440_kimono.jpg"),
-			"1600x2560": filepath.Join(tmpDir, "fitted_1600_kimono.jpg"),
+			"3440x1440": filepath.Join(tmpDir, "fitted_3440_kimono.png"),
+			"1600x2560": filepath.Join(tmpDir, "fitted_1600_kimono.png"),
 		},
 	})
 
@@ -292,7 +292,7 @@ func TestStoreSync_InvalidatesStaleIncompatibleDerivativesWhilePreservingValidAn
 		Height:          4410,
 		ProcessingFlags: cloneFlags(flags),
 		DerivativePaths: map[string]string{
-			"3440x1440": filepath.Join(tmpDir, "fitted_3440_beach.jpg"),
+			"3440x1440": filepath.Join(tmpDir, "fitted_3440_beach.png"),
 		},
 	})
 
@@ -308,7 +308,7 @@ func TestStoreSync_InvalidatesStaleIncompatibleDerivativesWhilePreservingValidAn
 			"3440x1440": {FrameOverride: provider.FrameOverrideForceOn},
 		},
 		DerivativePaths: map[string]string{
-			"3440x1440": filepath.Join(tmpDir, "fitted_3440_forced.jpg"),
+			"3440x1440": filepath.Join(tmpDir, "fitted_3440_forced.png"),
 		},
 	})
 
@@ -343,7 +343,7 @@ func TestStoreSync_InvalidatesStaleIncompatibleDerivativesWhilePreservingValidAn
 		Height:          4410,
 		ProcessingFlags: cloneFlags(offFlags),
 		DerivativePaths: map[string]string{
-			"3440x1440": filepath.Join(tmpDir, "fitted_3440_beach.jpg"),
+			"3440x1440": filepath.Join(tmpDir, "fitted_3440_beach.png"),
 		},
 	})
 

@@ -51,6 +51,8 @@ type fakeMCPWallpaperController struct {
 		activeOnly bool
 	}
 	listResult        MCPQueryListSnapshot
+	showCalls         []MCPShowWallpaperRequest
+	showResult        MCPShowWallpaperResult
 	addCalls          []MCPAddQueryRequest
 	addResult         MCPQueryInfo
 	manageCalls       []MCPManageQueryRequest
@@ -146,6 +148,13 @@ func (f *fakeMCPWallpaperController) ListWallpaperQueries(providerFilter string,
 		activeOnly bool
 	}{provider: providerFilter, activeOnly: activeOnly})
 	return f.listResult, nil
+}
+func (f *fakeMCPWallpaperController) ShowWallpaperNow(_ context.Context, req MCPShowWallpaperRequest) (MCPShowWallpaperResult, error) {
+	if f.forceErr != nil {
+		return MCPShowWallpaperResult{}, f.forceErr
+	}
+	f.showCalls = append(f.showCalls, req)
+	return f.showResult, nil
 }
 func (f *fakeMCPWallpaperController) AddWallpaperQuery(req MCPAddQueryRequest) (MCPQueryInfo, error) {
 	if f.forceErr != nil {
@@ -292,6 +301,15 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 				},
 			},
 		},
+		showResult: MCPShowWallpaperResult{
+			Provider:      "Wallhaven",
+			ProviderTitle: "Wallhaven",
+			QuerySaved:    false,
+			Displays: []MCPMonitorStatus{
+				{DisplayNumber: 1, MonitorID: 0, Name: "U34G2G1", WallpaperID: "Wallhaven_cyber1", Provider: "Wallhaven"},
+			},
+			StatusNote: "Displayed one-shot wallpaper immediately without adding a permanent query to your rotation.",
+		},
 		addResult: MCPQueryInfo{
 			ID:             "q-wh-new",
 			Provider:       "Wallhaven",
@@ -330,12 +348,14 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	require.NoError(t, err)
 	defer session.Close()
 
-	// 1. Verify all 10 streamlined tools are advertised with schemas
+	// 1. Verify all 11 streamlined tools are advertised with schemas
 	toolsRes, err := session.ListTools(ctx, nil)
 	require.NoError(t, err)
 	gotNames := make([]string, 0, len(toolsRes.Tools))
+	toolDescs := make(map[string]string, len(toolsRes.Tools))
 	for _, tool := range toolsRes.Tools {
 		gotNames = append(gotNames, tool.Name)
+		toolDescs[tool.Name] = tool.Description
 		assert.NotEmpty(t, tool.Description, "tool %s must have a clear description", tool.Name)
 	}
 	sort.Strings(gotNames)
@@ -349,9 +369,12 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 		"list_wallpaper_queries",
 		"manage_wallpaper_query",
 		"set_focus_mode",
+		"show_wallpaper_now",
 		"tune_wallpaper",
 	}
 	assert.Equal(t, expectedNames, gotNames)
+	assert.Contains(t, toolDescs["show_wallpaper_now"], "WITHOUT saving")
+	assert.Contains(t, toolDescs["add_wallpaper_query"], "show_wallpaper_now")
 
 	// 2. get_wallpapers (all displays, single display filter, missing display error)
 	getRes, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "get_wallpapers"})
@@ -589,6 +612,36 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 	assert.Equal(t, "wallhaven", ctrl.listCalls[0].provider)
 	assert.True(t, ctrl.listCalls[0].activeOnly)
 
+	// 12b. show_wallpaper_now (happy path + empty query validation)
+	showRes, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "show_wallpaper_now",
+		Arguments: map[string]any{
+			"query":    "cyberpunk neon",
+			"style":    "digital_art",
+			"exclude":  []string{"people"},
+			"display":  1,
+			"displays": []int{1},
+		},
+	})
+	require.NoError(t, err)
+	assert.False(t, showRes.IsError)
+	var gotShow MCPShowWallpaperResult
+	require.NoError(t, json.Unmarshal([]byte(extractMCPText(t, showRes)), &gotShow))
+	assert.False(t, gotShow.QuerySaved)
+	assert.Equal(t, "Wallhaven", gotShow.Provider)
+	require.Len(t, gotShow.Displays, 1)
+	require.Len(t, ctrl.showCalls, 1)
+	assert.Equal(t, "cyberpunk neon", ctrl.showCalls[0].Query)
+	assert.Equal(t, 1, ctrl.showCalls[0].Display)
+	assert.Equal(t, []string{"people"}, ctrl.showCalls[0].Exclude)
+
+	badShow, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "show_wallpaper_now",
+		Arguments: map[string]any{"query": "   "},
+	})
+	require.NoError(t, err)
+	assert.True(t, badShow.IsError)
+
 	// 13. add_wallpaper_query (explicit provider, zero-jargon omitted provider + style + show_when_ready, empty query validation)
 	res, err = session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "add_wallpaper_query",
@@ -679,6 +732,8 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 			return map[string]any{"action": "next"}
 		case "set_focus_mode":
 			return map[string]any{"enabled": false}
+		case "show_wallpaper_now":
+			return map[string]any{"query": "cyberpunk"}
 		case "add_wallpaper_query":
 			return map[string]any{"provider": "wallhaven", "query": "mountains"}
 		case "manage_wallpaper_query":
@@ -690,7 +745,7 @@ func TestMCPServer_FullEditionEndToEndToolsOverStreamableHTTP(t *testing.T) {
 
 	ctrl.forceErr = errors.New("Focus Mode is active")
 	for _, toolName := range []string{
-		"get_wallpaper_image", "list_wallpaper_queries", "add_wallpaper_query", "manage_wallpaper_query",
+		"get_wallpaper_image", "list_wallpaper_queries", "show_wallpaper_now", "add_wallpaper_query", "manage_wallpaper_query",
 		"control_rotation", "set_focus_mode",
 		"favorite_wallpaper", "block_wallpaper", "tune_wallpaper",
 	} {

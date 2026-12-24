@@ -49,11 +49,15 @@ func TestAppPreferences_MCPAccessControlsValidationAndCoalescedApply(t *testing.
 		plugins:     []ui.Plugin{stubPrefsPlugin{}},
 	}
 	wp := ensureTestWallpaperPluginInit(sa)
+	cfg := wallpaper.GetConfig(a.Preferences())
+	prevPolicy := cfg.GetEditionPolicy()
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
 
 	// Unstarted API server so ApplyMCPConfigAsync updates in-memory policy without opening OS sockets/firewall popups
 	srv := api.NewServer()
 	srv.EnableMCP(wp)
 	t.Cleanup(func() {
+		cfg.SetEditionPolicy(prevPolicy)
 		wp.SetMCPAccessMode(api.MCPAccessDisabled)
 		wp.SetMCPPort(api.DefaultMCPPort)
 		_ = srv.Stop()
@@ -178,7 +182,11 @@ func TestBuildMCPPreferencesSection_LiteAndOfflineLANBranches(t *testing.T) {
 
 	sa := &SpiceApp{App: a, prefsWindow: w}
 	wp := ensureTestWallpaperPluginInit(sa)
+	cfg := wallpaper.GetConfig(a.Preferences())
+	prevPolicy := cfg.GetEditionPolicy()
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
 	t.Cleanup(func() {
+		cfg.SetEditionPolicy(prevPolicy)
 		wp.SetMCPAccessMode(api.MCPAccessDisabled)
 		wp.SetMCPPort(api.DefaultMCPPort)
 	})

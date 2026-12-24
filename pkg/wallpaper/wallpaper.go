@@ -230,7 +230,12 @@ func getPlugin() *Plugin {
 // ("LocalFolder_favorite_images_ArtInstituteChicago_64729") are recognized as
 // the same underlying image for multi-monitor deduplication and back-to-back rotation.
 func canonicalWallpaperID(id string) string {
-	return strings.TrimPrefix(id, LocalFolderProviderID+"_"+FavoritesCollection+"_")
+	trimmed := strings.TrimPrefix(id, LocalFolderProviderID+"_"+FavoritesCollection+"_")
+	trimmed = strings.TrimPrefix(trimmed, "Favorites_")
+	if trimmed == "" {
+		return id
+	}
+	return trimmed
 }
 
 // monitor is already showing imageID. An empty imageID clears monitorID's
@@ -256,6 +261,22 @@ func (wp *Plugin) claimImage(monitorID int, imageID string, force bool) bool {
 	}
 	wp.shownImages[monitorID] = imageID
 	return true
+}
+
+// isImageShownOnAnyMonitor reports whether imageID is currently displayed on any connected monitor.
+func (wp *Plugin) isImageShownOnAnyMonitor(imageID string) bool {
+	if wp == nil || imageID == "" {
+		return false
+	}
+	canonTarget := canonicalWallpaperID(imageID)
+	wp.shownMu.Lock()
+	defer wp.shownMu.Unlock()
+	for _, shown := range wp.shownImages {
+		if shown != "" && canonicalWallpaperID(shown) == canonTarget {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseImage forgets the image recorded for monitorID so other monitors may
@@ -536,11 +557,13 @@ func (wp *Plugin) Activate() {
 
 	// Reconcile favorite flags against live data to prevent ghost favorites
 	wp.reconcileFavorites()
+	wp.reconcileImageTuning()
 
 	// Perform an initial scan to catch and delete any stranded/orphaned files
-	// caused by file-locking errors or crashes during the previous session.
+	// caused by file-locking errors or crashes during the previous session,
+	// querying live store membership and preserving any recent/in-flight downloads.
 	if wp.fm != nil {
-		wp.fm.AsyncCleanupOrphans(wp.store.GetKnownIDs())
+		wp.fm.AsyncCleanupOrphansLive(time.Now().Add(-OrphanInFlightGrace), wp.store.Exists)
 	}
 
 	// Initialize Monitors (Actors)
@@ -1121,6 +1144,19 @@ func (wp *Plugin) SetTuningOptions(monitorID int, opts provider.TuningOptions) {
 	}
 }
 
+// ApplyTuningOptionsAndWait dispatches tuning options to monitorID and waits for the actor
+// to finish processing (including early error/skip paths) without mutating callbacks.
+func (wp *Plugin) ApplyTuningOptionsAndWait(ctx context.Context, monitorID int, opts provider.TuningOptions) bool {
+	log.Debugf("ApplyTuningOptionsAndWait called for monitor %d, tuning %v", monitorID, opts)
+	wp.monMu.RLock()
+	mc, ok := wp.Monitors[monitorID]
+	wp.monMu.RUnlock()
+	if !ok {
+		return false
+	}
+	return mc.ApplyTuningAndWait(ctx, opts)
+}
+
 // SetCropAnchor dispatches a crop-anchor command to monitorID (or -1 for all displays)
 // through the serialized MonitorController command channel.
 func (wp *Plugin) SetCropAnchor(monitorID int, anchor provider.CropAnchor) {
@@ -1450,6 +1486,74 @@ func (wp *Plugin) reconcileFavorites() {
 	}
 	if corrected > 0 {
 		log.Debugf("[Reconcile] Fixed %d stale favorite flags", corrected)
+	}
+}
+
+// reconcileImageTuning seeds existing store tuning into durable Config.ImageTuning
+// and synchronizes canonical source/Favorites siblings so framing or cropping one
+// never leaves the other displaying a stale unframed derivative.
+func (wp *Plugin) reconcileImageTuning() {
+	if wp == nil || wp.store == nil || wp.cfg == nil {
+		return
+	}
+	images := wp.store.List()
+	harvested := make(map[string]map[string]provider.TuningOptions)
+	for _, img := range images {
+		if len(img.Tuning) == 0 {
+			continue
+		}
+		canonID := canonicalWallpaperID(img.ID)
+		if canonID == "" {
+			continue
+		}
+		for resKey, opts := range img.Tuning {
+			if isDefaultTuningOptions(opts) {
+				continue
+			}
+			if harvested[canonID] == nil {
+				harvested[canonID] = make(map[string]provider.TuningOptions)
+			}
+			harvested[canonID][resKey] = normalizeTuningOptions(opts)
+		}
+	}
+
+	merged := wp.cfg.SeedImageTunings(harvested)
+	if len(merged) == 0 {
+		return
+	}
+
+	var staleIDs []string
+	for _, img := range images {
+		canonID := canonicalWallpaperID(img.ID)
+		canonResMap, ok := merged[canonID]
+		if !ok || len(canonResMap) == 0 {
+			continue
+		}
+		needsInvalidate := false
+		for resKey, wantOpts := range canonResMap {
+			curOpts := normalizeTuningOptions(img.GetTuning(resKey))
+			if curOpts != wantOpts {
+				wp.store.SetTuningOptions(img.ID, resKey, wantOpts)
+				if img.DerivativePaths[resKey] != "" {
+					needsInvalidate = true
+				}
+				continue
+			}
+			if img.DerivativePaths[resKey] != "" {
+				isFramed := img.ProcessingFlags["VirtualFramed:"+resKey]
+				if (wantOpts.FrameOverride == provider.FrameOverrideForceOn && !isFramed) ||
+					(wantOpts.FrameOverride == provider.FrameOverrideForceOff && isFramed) {
+					needsInvalidate = true
+				}
+			}
+		}
+		if needsInvalidate {
+			wp.store.ClearDerivatives(img.ID)
+			staleIDs = append(staleIDs, img.ID)
+		}
+	}
+	if len(staleIDs) > 0 && wp.fm != nil {
+		_ = wp.fm.DeleteDerivativesBatch(staleIDs)
 	}
 }
 
@@ -1968,6 +2072,13 @@ func (wp *Plugin) wireStoreCompatibilityCheck(imgStore *ImageStore) {
 		}
 		return wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, resW, resH) == nil
 	})
+	imgStore.SetRotationBalanceModeFunc(func() RotationBalanceMode {
+		if wp.cfg == nil {
+			return RotationBalanceSource
+		}
+		return wp.cfg.GetRotationBalanceMode()
+	})
+	imgStore.SetOnScreenIDFunc(wp.isImageShownOnAnyMonitor)
 }
 
 func (wp *Plugin) providerTypeMap() map[string]provider.ProviderType {
