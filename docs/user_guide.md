@@ -103,7 +103,7 @@ Once the quick bar appears, tap plain single keys with your left hand:
 | **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after the idle delay — configurable 2.0s–5.0s, default 3.5s)* |
 
 ### Customizing Shortcuts
-Open **Preferences → App** to:
+Open **Preferences → App → Shortcuts** to:
 - Disable all global shortcuts, or disable only the floating per-display quick bar.
 - Choose an alternate **Quick bar trigger** preset (useful inside VMs or if you run a third-party `Option+Tab` window switcher).
 - Adjust the **Quick bar auto-close delay** (`2.0s`–`5.0s` in `0.5s` increments, default `3.5s`).
@@ -115,26 +115,27 @@ Open **Preferences → App** to:
 
 Open via **Tray → Preferences** or `Ctrl` + `Alt` (Windows) / `Cmd` + `Control` (macOS) + `O`.
 
-The **App** tab controls application-wide behaviour, independent of any wallpaper source.
+The **App** tab controls application-wide behaviour, independent of any wallpaper source. It uses a side navigation bar with three sections: **General** (*Appearance & Language*, *Startup & System*), **Shortcuts** (*Keyboard Shortcuts & Quick Bar*), and **AI & MCP** *(Full Edition)*.
 
 > **Managing Startup (Windows & macOS):**
 > * **Windows**: Click **Manage in Windows Settings** to open Windows Startup Apps (`ms-settings:startupapps`) and toggle Spice on or off.
 > * **macOS**: Click **Manage in macOS Settings** to open System Settings Login Items (`LoginItems-Settings.extension`) to add or remove Spice.
 
-| Setting | Description |
-| :--- | :--- |
-| **Start with Windows / Start at Login** | Quick button opening your operating system's native startup settings. |
-| **Enable System Notifications** | Toggle desktop toast notifications (e.g., "Paused Play", "Next Wallpaper"). Useful to turn off if they become distracting. |
-| **Enable New Version Check** | Spice checks for updates once on startup and once per day. A tray indicator appears when a newer version is available. |
-| **Enable global shortcuts** | Master switch for all keyboard hotkeys. Disable if the shortcuts conflict with another application. |
-| **Enable per-display quick bar** | Enable or disable the floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid. |
-| **Quick bar trigger** | Choose how to summon the floating per-display quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
-| **Quick bar auto-close delay (sec)** | Slider (`2.0s`–`5.0s` in `0.5s` steps, default `3.5s`) controlling how long the floating quick bar stays open when idle. |
-| **Enable single-display Favorite and Block chords** | When only one display is connected, enable direct `↑` / `↓` global chords for Favorite and Block (disable if they conflict with your code editor; automatically omitted on 2+ displays). |
-| **Theme** | Choose between *System* (follows OS dark/light mode), *Dark*, or *Light*. Changes apply immediately. |
-| **Language** | Select between 12 supported languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, or Chinese Traditional). Choosing **System Default** follows your OS language. |
-| **MCP server access** *(Full Edition)* | Choose whether the built-in MCP server is **Disabled** *(default)*, reachable on **This Machine Only (127.0.0.1)**, or reachable across your **Local Network (0.0.0.0)** for home servers running OpenWebUI, AnythingLLM, or `llama.cpp`. |
-| **MCP port** *(Full Edition)* | Dedicated TCP port for the MCP server (`1024–65535`, default **`49453`**; port `49452` is reserved for Spice's local browser extension bridge). Shown when MCP access is enabled, along with one-click **Copy Local URL** / **Copy Network URL** buttons. |
+| Setting | Section | Description |
+| :--- | :--- | :--- |
+| **Theme** | General | Choose between *System* (follows OS dark/light mode), *Dark*, or *Light*. Changes apply immediately. |
+| **Language** | General | Select between 12 supported languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, or Chinese Traditional). Choosing **System Default** follows your OS language. |
+| **Start with Windows / Start at Login** | General | Quick button opening your operating system's native startup settings. |
+| **Enable System Notifications** | General | Toggle desktop toast notifications (e.g., "Paused Play", "Next Wallpaper"). Useful to turn off if they become distracting. |
+| **Enable New Version Check** | General | Spice checks for updates once on startup and once per day. A tray indicator appears when a newer version is available. |
+| **Enable Debug Logging** | General | Write verbose debug entries to the log file for troubleshooting. |
+| **Enable global shortcuts** | Shortcuts | Master switch for all keyboard hotkeys. Disable if the shortcuts conflict with another application. |
+| **Enable per-display quick bar** | Shortcuts | Enable or disable the floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid. |
+| **Quick bar trigger** | Shortcuts | Choose how to summon the floating per-display quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
+| **Quick bar auto-close delay (sec)** | Shortcuts | Slider (`2.0s`–`5.0s` in `0.5s` steps, default `3.5s`) controlling how long the floating quick bar stays open when idle. |
+| **Enable single-display Favorite and Block chords** | Shortcuts | When only one display is connected, enable direct `↑` / `↓` global chords for Favorite and Block (disable if they conflict with your code editor; automatically omitted on 2+ displays). |
+| **MCP server access** *(Full Edition)* | AI & MCP | Choose whether the built-in MCP server is **Disabled** *(default)*, reachable on **This Machine Only (127.0.0.1)**, or reachable across your **Local Network (0.0.0.0)** for home servers running OpenWebUI, AnythingLLM, or `llama.cpp`. |
+| **MCP port** *(Full Edition)* | AI & MCP | Dedicated TCP port for the MCP server (`1024–65535`, default **`49453`**; port `49452` is reserved for Spice's local browser extension bridge). Shown when MCP access is enabled, along with one-click **Copy Local URL** / **Copy Network URL** buttons. |
 
 ---
 
@@ -162,6 +163,7 @@ Spice includes an intelligent **Activity Gate** that pauses wallpaper rotation a
 | :--- | :--- |
 | **Wallpaper Change Frequency** | A flexible freeform minutes input that determines how often Spice automatically rotates. Type `15` for 15 minutes, or `1440` for daily. Set to `0` to disable automatic rotation entirely (you can still change manually via the tray or hotkeys). |
 | **Cache Size** | How many images to keep on disk. A larger cache means faster display and fewer network requests at startup. Set to *None* to disable caching (images are fetched fresh each time). |
+| **Source Mix** | Control how screen time and cache slots are shared across your active sources (changes apply instantly without re-downloading):<br>• **Balance by Source** *(default)*: Every active source (each museum, Wallhaven, Local Folders) gets equal screen time, no matter how many topics you add to it.<br>• **Balance by Collection**: Every individual folder, search topic, or museum collection gets equal screen time, no matter how many images are inside.<br>• **Combined Pool**: Shuffles all available wallpapers together as one pile, so larger folders and feeds appear more often. |
 | **Smart Fit Mode** | Controls how Spice fits images to your screen — see below. |
 | **Enable Face Crop** | When Smart Fit is active, the cropper aggressively centers on the largest detected face. **Note**: This setting is automatically disabled if Smart Fit Mode is "Disabled". |
 | **Enable Face Boost** | When Smart Fit is active, the cropper *hints* toward faces but also considers overall composition. **Note**: This setting is automatically disabled if Smart Fit Mode is "Disabled". |
@@ -400,7 +402,7 @@ Spice includes an opt-in **Model Context Protocol (MCP)** server over **stateles
 
 ### Enabling & Configuring MCP Access
 
-MCP is **Disabled by default** so fresh installs expose no MCP endpoint and trigger no unsolicited OS firewall prompts. To turn it on, open **Preferences → App → AI & MCP Server**:
+MCP is **Disabled by default** so fresh installs expose no MCP endpoint and trigger no unsolicited OS firewall prompts. To turn it on, open **Preferences → App → AI & MCP**:
 
 1. **MCP server access:**
    - **Disabled** *(default)* — No MCP TCP listener is opened.
@@ -424,7 +426,7 @@ Point any Streamable-HTTP MCP client at your copied URL (`http://127.0.0.1:49453
 }
 ```
 
-### Available MCP Tools (10 Tools)
+### Available MCP Tools (11 Tools)
 
 | Tool | Description |
 | :--- | :--- |
@@ -436,8 +438,9 @@ Point any Streamable-HTTP MCP client at your copied URL (`http://127.0.0.1:49453
 | `block_wallpaper` | Delete the current wallpaper on a display, add it to the permanent block list, and advance |
 | `tune_wallpaper` | Toggle the Virtual Museum Frame (`virtual_frame: true/false`) and/or adjust the crop anchor (`auto`, `center`, `top`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right`) |
 | `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, `available_search_providers`, removable flags, and pinned displays |
-| `add_wallpaper_query` | Add a wallpaper topic, vibe, or browser URL with automatic capability-based source selection (`provider` defaults to `auto` based on `style`: `photo`, `digital_art`, `anime`, `classic_art`, or pasted URL), negative tag exclusions (`exclude: ["people", "text"]`, automatically routing to exclusion-capable sources like Wallhaven), automatic Pexels orientation matching, pre-flight zero-result verification (so 0-match searches are never saved as dead queries), optional per-display pinning (`displays: [1, 2]`), idempotent re-activation, and optional `show_when_ready: true` immediate display promotion |
+| `show_wallpaper_now` | Fetch and immediately display **one** matching wallpaper on a display (`display` / `displays`) or all displays **without** saving a permanent query or altering your ongoing rotation mix. Ideal for one-off requests like *"Put a misty pine forest photo on Display 2 right now"* or *"Show me a cyberpunk wallpaper on Display 1"*. Supports `style`, `exclude`, automatic display orientation matching, and full `Tune Image` / `Favorite` / `Block` support while displayed; un-favorited one-shot wallpapers are cleaned up automatically after rotating off screen |
+| `add_wallpaper_query` | Save a recurring wallpaper topic, vibe, or browser URL into Spice's ongoing rotation with automatic capability-based source selection (`provider` defaults to `auto` based on `style`: `photo`, `digital_art`, `anime`, `classic_art`, or pasted URL), negative tag exclusions (`exclude: ["people", "text"]`, automatically routing to exclusion-capable sources like Wallhaven), automatic Pexels orientation matching, pre-flight zero-result verification (so 0-match searches are never saved as dead queries), optional per-display pinning (`displays: [1, 2]`), idempotent re-activation, and optional `show_when_ready: true` immediate display promotion |
 | `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query by `query_id` (built-in museum presets and managed collections are protected from deletion) |
 
-> **Example Prompts:** Try asking your MCP client *"I want to see more waterfall landscapes on my displays"*, *"I want to see only waterfalls, no people"*, *"Put cyberpunk neon on Display 1 right now"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
+> **Example Prompts:** Try asking your MCP client *"Put a misty pine forest photo on Display 2 right now"* (one-shot via `show_wallpaper_now`, zero saved query clutter), *"I want to see more waterfall landscapes on my displays"* (ongoing collection via `add_wallpaper_query`), *"I want to see only waterfalls, no people"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
 

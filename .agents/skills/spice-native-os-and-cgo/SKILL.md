@@ -92,3 +92,7 @@ Use this guide whenever writing or reviewing platform-specific macOS (`darwin &&
    - In `WM_INPUT` (`RAWKEYBOARD`), right-hand European `AltGr` emits `MakeCode == 0x38` **with `RI_KEY_E0` set** — never treat it as `Left Alt` (`MakeCode == 0x38` without `RI_KEY_E0`).
    - Probe letter shortcuts with `ToUnicodeEx` (`dwFlags = 0x4`, flushing dead-key state when `< 0`) against the active foreground `HKL` so static `MOD_CONTROL | MOD_ALT` registrations never swallow `AltGr` characters (`ż`, `ó`, `µ`, `€`, `@`, `[`, `{`).
    - To suppress Win32 `SC_KEYMENU` menu-bar focus highlights on a bare `Left Ctrl + Left Alt` tap, pulse `VK_NONAME` (`0xE8`, `KEYEVENTF_KEYUP`) via `SendInput` **immediately on the down-edge while both left modifiers are held** (never after `Alt` release).
+
+4. **Windows `IDesktopWallpaper` & MSIX Lossless PNG Preservation (`pkg/wallpaper/msix_windows.go` & `windows.go`)**:
+   - Windows 10/11 `explorer.exe` subjects `.jpg`/`.jpeg` inputs passed to `IDesktopWallpaper::SetWallpaper` to lossy `TranscodedWallpaper` JPEG recompression (~85% quality), whereas **`.png` inputs bypass lossy JPEG recompression**.
+   - Never downgrade `.png` Masters or `.png` derivatives to `.jpg`/`.jpeg` (even to save disk size or `AutoColorization` milliseconds). Preserve each Master's format in `fitted/` and MSIX per-monitor A/B staging slots (`%USERPROFILE%\Pictures\SpiceWallpapers\monitor_<ID>_a.<ext>` / `monitor_<ID>_b.<ext>`), defaulting extensionless fallbacks and Focus Mode canvases to **lossless `.png`**.
