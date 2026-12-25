@@ -108,7 +108,10 @@ func TestFetchQueryByID_FetchesOnlyTargetQueryEvenDuringActiveGlobalFetch(t *tes
 	wp.starvationReset.Store(false)
 	wp.onQueryEnabled(qNew)
 	assert.True(t, wp.starvationReset.Load())
-	assert.Eventually(t, func() bool { return newCalls.Load() == 2 }, time.Second, 10*time.Millisecond)
+	assert.Eventually(t, func() bool {
+		_, busy := wp.inFlightQueries.Load(qNew)
+		return newCalls.Load() == 2 && !busy
+	}, time.Second, 10*time.Millisecond)
 	assert.Equal(t, int32(0), existingCalls.Load(), "onQueryEnabled must only fetch the enabled query")
 	_ = qExisting
 }
