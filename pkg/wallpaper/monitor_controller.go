@@ -123,7 +123,7 @@ type showImageRequest struct {
 
 type tuningRequest struct {
 	opts provider.TuningOptions
-	done chan struct{}
+	done chan bool
 }
 
 // MonitorController is an Actor that manages one specific monitor.
@@ -208,6 +208,7 @@ func (mc *MonitorController) notifyUserAsync(title, message string) {
 
 // ApplyTuningAndWait submits a dedicated tuningRequest to the monitor actor and blocks until
 // THIS request finishes (including early error/skip/FocusMode paths), or ctx/actor terminates.
+// Returns true only when the tuned derivative was actually rendered and applied to the OS desktop.
 func (mc *MonitorController) ApplyTuningAndWait(ctx context.Context, opts provider.TuningOptions) bool {
 	if mc == nil || mc.tuningReqChan == nil {
 		return false
@@ -225,7 +226,7 @@ func (mc *MonitorController) ApplyTuningAndWait(ctx context.Context, opts provid
 
 	req := tuningRequest{
 		opts: opts,
-		done: make(chan struct{}),
+		done: make(chan bool, 1),
 	}
 
 	select {
@@ -237,8 +238,8 @@ func (mc *MonitorController) ApplyTuningAndWait(ctx context.Context, opts provid
 	}
 
 	select {
-	case <-req.done:
-		return true
+	case applied := <-req.done:
+		return applied
 	case <-ctx.Done():
 		return false
 	case <-stopped:
@@ -646,13 +647,14 @@ func (mc *MonitorController) Run(ctx context.Context) {
 			}
 			mc.mu.Lock()
 			mc.actorLocked = true
+			applied := false
 			if !mc.State.FocusMode {
-				mc.reprocessWithTuning(req.opts)
+				applied = mc.reprocessWithTuning(req.opts)
 			}
 			mc.actorLocked = false
 			mc.mu.Unlock()
 			if req.done != nil {
-				close(req.done)
+				req.done <- applied
 			}
 			syncCacheEvictTimer()
 		case tuning, ok := <-mc.TuningChan:
@@ -1501,11 +1503,11 @@ func (mc *MonitorController) applyImage(img provider.Image) bool {
 // When invoked from mc.Run() (mc.actorLocked == true), it snapshots deep-copied state under mc.mu,
 // releases mc.mu across heavy image decode / FitImage / disk I/O / OS SetWallpaper so concurrent
 // readers (SnapshotHUDMonitors, tray menu, MCP) never stall, and re-acquires mc.mu to commit results.
-func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
+func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) bool {
 	img := cloneImage(mc.State.CurrentImage)
 	if img.ID == "" {
 		log.Printf("[Monitor %d] Cannot reprocess tuning: no current image", mc.ID)
-		return
+		return false
 	}
 
 	log.Printf("[Monitor %d] Reprocessing with tuning %v for image %s", mc.ID, opts, img.ID)
@@ -1562,14 +1564,14 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 			if mc.OnFetchRequest != nil {
 				mc.OnFetchRequest()
 			}
-			return
+			return false
 		}
 
 		var openErr error
 		srcImg, openErr = imaging.Open(masterPath)
 		if openErr != nil {
 			log.Printf("[ERROR] [Monitor %d] Failed to open master: %v", mc.ID, openErr)
-			return
+			return false
 		}
 		decodedFromDisk = true
 	}
@@ -1585,7 +1587,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	processedImg, err := mc.processor.FitImage(ctx, srcImg, width, height, opts)
 	if err != nil {
 		log.Printf("[ERROR] [Monitor %d] FitImage failed with tuning %v: %v", mc.ID, opts, err)
-		return
+		return false
 	}
 
 	// Keep the UI sync state fresh by tracking if VirtualFramer actually framed/matted it
@@ -1619,7 +1621,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	}
 	if derivPath == "" {
 		log.Printf("[ERROR] [Monitor %d] No derivative path found for %s", mc.ID, resKey)
-		return
+		return false
 	}
 
 	// Remove old derivative before writing new one (and write via saveImageAtomic)
@@ -1628,7 +1630,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 
 	if err := saveImageAtomic(context.Background(), processedImg, derivPath); err != nil {
 		log.Printf("[ERROR] [Monitor %d] Failed to save derivative: %v", mc.ID, err)
-		return
+		return false
 	}
 	now = time.Now()
 	_ = os.Chtimes(derivPath, now, now)
@@ -1649,15 +1651,17 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	}
 
 	// 5. Set wallpaper (still serialized on mc.Run()'s single actor goroutine)
+	setOK := true
 	if err := mc.os.SetWallpaper(derivPath, mc.ID); err != nil {
 		log.Printf("[ERROR] [Monitor %d] Failed to set wallpaper: %v", mc.ID, err)
+		setOK = false
 	}
 
 	// 6. Re-acquire mc.mu to commit lossless tuning cache and final CurrentImage metadata
 	// only if the monitor hasn't transitioned to a different image or FocusMode while unlocked.
 	relock()
 	if mc.State.FocusMode || mc.State.CurrentImage.ID != img.ID {
-		return
+		return setOK
 	}
 	if decodedFromDisk && srcImg != nil {
 		b := srcImg.Bounds()
@@ -1675,6 +1679,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	if mc.OnWallpaperChanged != nil {
 		mc.OnWallpaperChanged(img, mc.ID)
 	}
+	return setOK
 }
 
 func (mc *MonitorController) resolveTuningMasterPath(img provider.Image, resKey string) (string, error) {

@@ -1041,6 +1041,23 @@ func TestTuneImagePopup_MissingMasterCompletesImmediatelyAndConcurrentMapReadIsR
 	assert.False(t, sentinelCalled, "OnWallpaperChanged must not fire on failed tuning")
 	spyMgr.lastOnClose()
 
+	// ApplyTuningOptionsAndWait must return false when Master file is missing (so macOS darwin
+	// never enters the 4000ms NSWorkspace throttle sleep on an unapplied/failed tuning attempt),
+	// and also false when FocusMode is active.
+	assert.False(t, wp.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{
+		Anchor: provider.AnchorTopLeft,
+	}), "ApplyTuningOptionsAndWait must return false when Master file is missing")
+
+	mc.mu.Lock()
+	mc.State.FocusMode = true
+	mc.mu.Unlock()
+	assert.False(t, wp.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{
+		Anchor: provider.AnchorTopLeft,
+	}), "ApplyTuningOptionsAndWait must return false when FocusMode is active")
+	mc.mu.Lock()
+	mc.State.FocusMode = false
+	mc.mu.Unlock()
+
 	// Concurrent reader (showTuneImagePopup) vs writer (reprocessWithTuning) map race test under -race
 	liveID := "Wallhaven_race_tune"
 	liveMaster, err := fm.GetMasterPath(liveID, ".jpg")
@@ -1062,6 +1079,12 @@ func TestTuneImagePopup_MissingMasterCompletesImmediatelyAndConcurrentMapReadIsR
 	mc.State.CurrentID = liveID
 	mc.State.CurrentImage = liveImg
 	mc.mu.Unlock()
+
+	assert.True(t, wp.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{
+		Anchor:        provider.AnchorMiddleCenter,
+		FrameOverride: provider.FrameOverrideForceOn,
+		FrameSize:     0.82,
+	}), "ApplyTuningOptionsAndWait must return true when Master file is present and applied")
 
 	var raceWG sync.WaitGroup
 	raceWG.Add(2)
