@@ -1,6 +1,26 @@
 # Spice Project Rules & Architectural Invariants
 
-Before modifying code in Spice, follow these non-negotiable architectural boundaries. For deep reference, see [`docs/internal_developer_context.md`](docs/internal_developer_context.md) and [`docs/architecture.md`](docs/architecture.md).
+Before planning or modifying code in Spice, follow these non-negotiable architectural boundaries. For deep reference, see [`docs/internal_developer_context.md`](docs/internal_developer_context.md) and [`docs/architecture.md`](docs/architecture.md).
+
+---
+
+## 0. Pre-Plan Architectural Alignment, Full-Lifecycle Audit & User Decision Gate
+
+Before drafting or locking in any implementation plan (whether executing directly or writing a plan for another model), complete this 4-step architectural audit:
+
+1. **Treat Existing Predicates & Boundaries as Canaries (Never Local Obstacles to Bypass)**:
+   - Whenever a proposed feature requires bypassing, special-casing, or splitting an existing capability flag, provider archetype, or UI persistence pattern (e.g., `SupportsUserQueries() == false`, `Managed`, `ProviderType`, `EditionPolicy`, or staged `ApplyFunc` vs. immediate list actions), **stop** and `git grep` **every** reader and branch on that predicate and data collection across the codebase to identify the domain invariant it protects.
+2. **Trace the Full Entity Lifecycle (Never Just `Add` + `Fetch`)**:
+   - Before adding new state variants or extending an existing persisted collection (`Config.Queries`, `AvoidSet`, `ImageStore`, preferences) across categories, trace all 5 lifecycle stages:
+     1. **Cold-boot load, migrations & orphan pruners** (`loadFromPrefs`, `config_migrations.go`, `Sync*`, `Store.Sync` — verify startup migrations or nightly GC will not prune, deactivate, or starve cache quota for the new state).
+     2. **Edition & quota policy** (`edition_policy.go`, `EffectiveQueries` — verify Full vs. Lite limits and upgrade/downgrade paths).
+     3. **Panel persistence paradigm** (never silently mix staged `"Apply Changes"` controls with immediate-persist `QueryListItem` mutations inside the same panel).
+     4. **Derived UI chrome & counters** (`createTitleFunc` `(N active)` accordion badges, tray summaries, empty/disabled states).
+     5. **Teardown, reset & delete paths** (`Remove*`, `ClearCache`, `Reset*`).
+3. **Audit Cross-Surface CRUD Parity (GUI vs. Tray/Hotkeys vs. MCP/API)**:
+   - Whenever a feature creates or mutates persisted state from one surface (e.g., MCP/API or hotkeys), check whether a GUI-only user in Preferences has symmetric create, view, edit/toggle, and delete controls. Never silently introduce "orphan" persisted state that can only be created via MCP/API and half-managed in the GUI.
+4. **Mandatory Pre-Plan User Decision Gate (Surface Friction Upfront)**:
+   - If steps 1–3 uncover an invariant conflict, persistence-paradigm mismatch, or GUI-vs-MCP asymmetry, **call it out explicitly to the user with concrete options, risks, and trade-offs BEFORE locking the plan** — never bury a hybrid workaround inside an implementation plan to force a "yes".
 
 ---
 

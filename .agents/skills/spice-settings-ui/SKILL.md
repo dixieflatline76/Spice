@@ -10,7 +10,21 @@ description: >-
 
 # Spice Settings & Declarative UI Skill
 
-Spice uses a strict **Hexagonal (Ports & Adapters)** pattern for all configuration and UI. Follow this four-layer workflow whenever adding or modifying a setting or UI control.
+Spice uses a strict **Hexagonal (Ports & Adapters)** pattern for all configuration and UI. Follow the **Pre-Plan Lifecycle Audit** and four-layer workflow whenever planning, adding, or modifying a setting, query flow, or UI control.
+
+---
+
+## Step 0: Pre-Plan Lifecycle, Migration & Cross-Surface Parity Audit (`AGENTS.md` §0)
+
+Before designing or modifying any setting, query type, or Preferences panel:
+1. **Canary Check**: If your design requires bypassing an existing predicate (`SupportsUserQueries()`, `Managed`, `ProviderType`, `IsLiteEdition()`), `git grep` **every** caller of that predicate first to uncover the invariant it enforces.
+2. **Full 5-Stage Lifecycle Trace**: Audit how the state behaves across:
+   - **Boot & Migrations**: `loadFromPrefs()` and `pkg/wallpaper/config_migrations.go` (e.g., `MigrateAndPruneCuratedQueriesStep`, `LoadAvoidSetStep`, `UpdateCollisionsStep`) — ensure startup migrations won't prune or corrupt the new state.
+   - **Cache & Nightly GC**: `ImageStore.Sync` (`pkg/wallpaper/store.go`) — ensure filtered/muted/inactive items don't silently hog `CacheSize` slots or lose `isProtectedImage` (`Favorites`) protection.
+   - **Edition Policy**: `pkg/wallpaper/edition_policy.go` (`EffectiveQueries`, `QuotaGroup`) across Full and Lite builds and upgrade/downgrade configs.
+   - **Single Persistence Paradigm Per Panel**: Never silently mix staged **Apply Changes** widgets (`BoolItem`, `TextItem`, `SelectItem`, `SliderItem`, `AppPickerItem`) with immediate-persist list widgets (`QueryListItem`) inside the same panel.
+   - **UI Chrome & Cross-Surface CRUD Parity**: Check `createTitleFunc` `(N active)` accordion badges in `pkg/wallpaper/ui_builder.go`, and ensure any persisted state writable via MCP/API or hotkeys also has symmetric create/view/edit/delete UX for GUI-only users in Preferences.
+3. **User Decision Gate**: Whenever any of the above reveals architectural friction or product asymmetry, **stop and present the options/trade-offs to the user** before locking an implementation plan.
 
 ---
 
