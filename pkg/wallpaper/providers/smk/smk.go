@@ -202,6 +202,10 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 				Language string `json:"language"`
 			} `json:"titles"`
 			Artist         []string `json:"artist"`
+			ProductionDate []struct {
+				Period string `json:"period"`
+			} `json:"production_date"`
+			Techniques     []string `json:"techniques"`
 			ImageThumbnail string   `json:"image_thumbnail"`
 			ImageNative    string   `json:"image_native"`
 			ImageIIIFID    string   `json:"image_iiif_id"`
@@ -238,6 +242,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 	}
 
 	title := "Unknown"
+	imgTitle := ""
 	if len(item.Titles) > 0 {
 		title = item.Titles[0].Title
 		for _, t := range item.Titles {
@@ -245,12 +250,24 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 				title = t.Title
 			}
 		}
+		imgTitle = provider.CleanMetadataText(title, 200)
 	}
 
 	artist := "Unknown"
+	imgArtist := ""
 	if len(item.Artist) > 0 {
 		artist = item.Artist[0]
+		imgArtist = strings.TrimSpace(item.Artist[0])
 	}
+
+	year := ""
+	for _, pd := range item.ProductionDate {
+		if cleaned := provider.CleanMetadataText(pd.Period, 80); cleaned != "" {
+			year = cleaned
+			break
+		}
+	}
+	desc := provider.CleanMetadataText(strings.Join(item.Techniques, ", "), 300)
 
 	attribution := fmt.Sprintf("%s, %s", title, artist)
 
@@ -264,6 +281,10 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 		Path:        imgURL,
 		ViewURL:     viewURL,
 		Attribution: attribution,
+		Title:       imgTitle,
+		Artist:      imgArtist,
+		Year:        year,
+		Description: desc,
 		Provider:    p.ID(),
 		FileType:    "image/jpeg",
 		Width:       item.ImageWidth,

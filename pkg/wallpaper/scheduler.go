@@ -110,9 +110,8 @@ func (wp *Plugin) checkAndRunRefresh(now time.Time, lastRefreshDay int, isInitia
 		log.Print("Nightly Maintenance: Starting cache grooming...")
 		wp.syncStoreWithConfig()
 
-		// Cleanup Orphans (Delete unknown files)
-		// We get known IDs from store (thread-safe)
-		wp.fm.CleanupOrphans(wp.store.GetKnownIDs())
+		// Cleanup Orphans (Delete unknown files older than the in-flight pipeline grace window)
+		wp.fm.CleanupOrphansLive(time.Now().Add(-OrphanInFlightGrace), wp.store.Exists)
 		log.Print("Nightly Maintenance: Grooming Finished.")
 
 		// Trigger app update check (callback handles preference check + network call)

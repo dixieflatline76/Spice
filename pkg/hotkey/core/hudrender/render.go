@@ -1,0 +1,410 @@
+package hudrender
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"sync"
+
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/gobold"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
+)
+
+const (
+	PillLogicalWidth  = 348
+	PillLogicalHeight = 60
+	MiniMapWidth      = 84.0
+	MiniMapHeight     = 38.0
+)
+
+// Palette defines Spice's theme-aware HUD colors matching ui/ui.go's Tune Image palette
+// (kept strictly inside core/hudrender with zero Fyne or ui imports).
+type Palette struct {
+	Surface       color.NRGBA
+	Border        color.NRGBA
+	BumpBorder    color.NRGBA
+	CellInactive  color.NRGBA
+	CellTextInact color.NRGBA
+	Accent        color.NRGBA // Spice Warm Amber #FF9800
+	AccentText    color.NRGBA // Deep charcoal #1E1E23 on Amber
+	HeartActive   color.NRGBA // Spice Chili Red #DC3C28
+	BadgeInactive color.NRGBA
+	BarTrack      color.NRGBA
+}
+
+// PaletteForTheme returns Spice's official Dark or Light HUD color scheme.
+func PaletteForTheme(dark bool) Palette {
+	amber := color.NRGBA{R: 0xFF, G: 0x98, B: 0x00, A: 255}
+	chili := color.NRGBA{R: 0xDC, G: 0x3C, B: 0x28, A: 255}
+	darkText := color.NRGBA{R: 30, G: 30, B: 35, A: 255}
+
+	if dark {
+		return Palette{
+			Surface:       color.NRGBA{R: 30, G: 30, B: 35, A: 236},
+			Border:        color.NRGBA{R: 70, G: 70, B: 80, A: 255},
+			BumpBorder:    chili,
+			CellInactive:  color.NRGBA{R: 50, G: 50, B: 58, A: 255},
+			CellTextInact: color.NRGBA{R: 200, G: 200, B: 210, A: 255},
+			Accent:        amber,
+			AccentText:    darkText,
+			HeartActive:   chili,
+			BadgeInactive: color.NRGBA{R: 95, G: 95, B: 108, A: 255},
+			BarTrack:      color.NRGBA{R: 55, G: 55, B: 65, A: 200},
+		}
+	}
+	return Palette{
+		Surface:       color.NRGBA{R: 244, G: 244, B: 247, A: 240},
+		Border:        color.NRGBA{R: 200, G: 200, B: 210, A: 255},
+		BumpBorder:    chili,
+		CellInactive:  color.NRGBA{R: 220, G: 220, B: 225, A: 255},
+		CellTextInact: color.NRGBA{R: 50, G: 50, B: 58, A: 255},
+		Accent:        amber,
+		AccentText:    darkText,
+		HeartActive:   chili,
+		BadgeInactive: color.NRGBA{R: 150, G: 150, B: 162, A: 255},
+		BarTrack:      color.NRGBA{R: 210, G: 210, B: 218, A: 220},
+	}
+}
+
+var (
+	parsedFontOnce sync.Once
+	parsedBoldFont *opentype.Font
+
+	fontFaceMu    sync.Mutex
+	fontFaceCache = map[int]font.Face{}
+)
+
+func getBoldFont() *opentype.Font {
+	parsedFontOnce.Do(func() {
+		f, err := opentype.Parse(gobold.TTF)
+		if err == nil {
+			parsedBoldFont = f
+		}
+	})
+	return parsedBoldFont
+}
+
+func getCachedFaceLocked(ptSize float64) font.Face {
+	key := int(math.Round(ptSize * 100))
+	if face, ok := fontFaceCache[key]; ok {
+		return face
+	}
+	f := getBoldFont()
+	if f == nil {
+		return nil
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{
+		Size:    ptSize,
+		DPI:     72,
+		Hinting: font.HintingFull,
+	})
+	if err != nil {
+		return nil
+	}
+	fontFaceCache[key] = face
+	return face
+}
+
+// RenderPill renders a premultiplied DPI-scaled *image.RGBA of the Spice Power HUD pill.
+// All text is strictly ASCII/Latin digits and sanitized keycaps so zero CJK tofu boxes occur.
+func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
+	if scale <= 0 {
+		scale = 1.0
+	}
+	w := int(math.Round(float64(PillLogicalWidth) * scale))
+	h := int(math.Round(float64(PillLogicalHeight) * scale))
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	pal := PaletteForTheme(vm.DarkTheme)
+
+	// 1. Rounded pill backdrop + subtle 1pt border
+	borderCol := pal.Border
+	if vm.OutOfRangeBump {
+		borderCol = pal.BumpBorder
+	}
+	drawRoundedRect(img, 0, 0, float64(w), float64(h), 14*scale, pal.Surface, borderCol, 1.2*scale)
+
+	smallPt := 9.0 * scale
+	badgePt := 8.5 * scale
+
+	// 2. Left Zone: Spatial Monitor Mini-Map (x: 12..96, y: 10..48)
+	mmX := 12.0 * scale
+	mmY := 10.0 * scale
+	for i, r := range vm.MiniMapRects {
+		targeted := vm.TargetID == -1 || vm.TargetID == r.ID
+		fill := pal.CellInactive
+		txt := pal.CellTextInact
+		if targeted {
+			fill = pal.Accent
+			txt = pal.AccentText
+		}
+		rx := mmX + r.X*scale
+		ry := mmY + r.Y*scale
+		rw := r.W * scale
+		rh := r.H * scale
+		drawRoundedRect(img, rx, ry, rw, rh, 3.0*scale, fill, pal.Border, 0.8*scale)
+		label := fmt.Sprintf("%d", i+1)
+		if i < 9 {
+			drawCenteredText(img, smallPt, label, rx+rw*0.5, ry+rh*0.5, txt)
+		}
+	}
+
+	// Vertical divider 1
+	fillSolidRect(img, int(math.Round(104*scale)), int(math.Round(12*scale)), max(1, int(math.Round(scale))), int(math.Round(34*scale)), pal.Border)
+
+	// 3. Center Zone: Positional 3x3 Crop Grid + [G] Auto cell
+	labels := keymap.SanitizeGridLabels(vm.GridLabels)
+	cell := 13.0 * scale
+	gap := 2.5 * scale
+	gx0 := 114.0 * scale
+	gy0 := 7.0 * scale
+
+	for row := 0; row < 3; row++ {
+		for col := 0; col < 3; col++ {
+			idx := row*3 + col
+			anchorVal := keymap.AnchorTopLeft + idx
+			fill := pal.CellInactive
+			txt := pal.CellTextInact
+			if vm.ActiveAnchor == anchorVal {
+				fill = pal.Accent
+				txt = pal.AccentText
+			}
+			cx := gx0 + float64(col)*(cell+gap)
+			cy := gy0 + float64(row)*(cell+gap)
+			drawRoundedRect(img, cx, cy, cell, cell, 3.0*scale, fill, color.NRGBA{}, 0)
+			drawCenteredText(img, smallPt, labels[idx], cx+cell*0.5, cy+cell*0.5, txt)
+		}
+	}
+
+	// [G] Auto pill directly beside the 3x3 grid
+	autoX := gx0 + 3*(cell+gap) + 3*scale
+	autoY := gy0 + (3*cell+2*gap-18*scale)*0.5
+	autoW := 22.0 * scale
+	autoH := 18.0 * scale
+	autoFill := pal.CellInactive
+	autoTxt := pal.CellTextInact
+	if vm.ActiveAnchor == keymap.AnchorAuto || vm.ActiveAnchor == 0 {
+		autoFill = pal.Accent
+		autoTxt = pal.AccentText
+	}
+	drawRoundedRect(img, autoX, autoY, autoW, autoH, 4.0*scale, autoFill, color.NRGBA{}, 0)
+	drawCenteredText(img, smallPt, "G", autoX+autoW*0.5, autoY+autoH*0.5, autoTxt)
+
+	// Vertical divider 2
+	div2X := int(math.Round(194 * scale))
+	fillSolidRect(img, div2X, int(math.Round(12*scale)), max(1, int(math.Round(scale))), int(math.Round(34*scale)), pal.Border)
+
+	// 4. Right Zone: Pure Vector Status Badges (Frame, Heart, Pause) + Keycap Legend
+	// Top row: Frame icon, Heart icon, Pause icon
+	badgeY := 12.0 * scale
+	frameCol := pal.BadgeInactive
+	if vm.FrameActive {
+		frameCol = pal.Accent
+	}
+	drawFrameIcon(img, 206*scale, badgeY, 15*scale, 12*scale, frameCol, scale)
+
+	heartCol := pal.BadgeInactive
+	if vm.Favorited {
+		heartCol = pal.HeartActive
+	}
+	drawHeartIcon(img, 232*scale, badgeY, 13*scale, heartCol)
+
+	pauseCol := pal.BadgeInactive
+	if vm.Paused {
+		pauseCol = pal.Accent
+	}
+	drawPauseIcon(img, 256*scale, badgeY, 11*scale, 12*scale, pauseCol, scale)
+
+	// Target indicator chip on top-right ("ALL" or "#N")
+	targetChip := "ALL"
+	if vm.TargetID >= 0 {
+		slot := vm.TargetID + 1
+		for i, m := range vm.Monitors {
+			if m.ID == vm.TargetID {
+				slot = i + 1
+				break
+			}
+		}
+		targetChip = fmt.Sprintf("#%d", slot)
+	}
+	drawRoundedRect(img, 294*scale, 9*scale, 40*scale, 17*scale, 4*scale, pal.CellInactive, pal.Border, 0.8*scale)
+	drawCenteredText(img, badgePt, targetChip, 314*scale, 17.5*scale, pal.Accent)
+
+	// Bottom row: compact universal keycap chips ("TAB" / "F" / "SPC")
+	chipY := 32.0 * scale
+	chipH := 15.0 * scale
+	drawKeyChip(img, badgePt, 206*scale, chipY, 34*scale, chipH, "TAB", pal, scale)
+	drawKeyChip(img, badgePt, 245*scale, chipY, 24*scale, chipH, "F", pal, scale)
+	drawKeyChip(img, badgePt, 274*scale, chipY, 24*scale, chipH, "P", pal, scale)
+	drawKeyChip(img, badgePt, 303*scale, chipY, 31*scale, chipH, "SPC", pal, scale)
+
+	// 5. Bottom 2px countdown hairline (drains from full width to 0)
+	barH := max(2, int(math.Round(2*scale)))
+	barPadX := int(math.Round(16 * scale))
+	barMaxW := w - 2*barPadX
+	barY := h - barH - int(math.Round(2*scale))
+	if barMaxW > 0 {
+		fillSolidRect(img, barPadX, barY, barMaxW, barH, pal.BarTrack)
+		frac := vm.IdleFraction
+		if frac < 0 {
+			frac = 0
+		}
+		if frac > 1 {
+			frac = 1
+		}
+		fillW := int(math.Round(float64(barMaxW) * frac))
+		if fillW > 0 {
+			fillSolidRect(img, barPadX, barY, fillW, barH, pal.Accent)
+		}
+	}
+
+	return img
+}
+
+func drawKeyChip(img *image.RGBA, ptSize, x, y, w, h float64, label string, pal Palette, scale float64) {
+	drawRoundedRect(img, x, y, w, h, 3*scale, pal.CellInactive, pal.Border, 0.7*scale)
+	drawCenteredText(img, ptSize, label, x+w*0.5, y+h*0.5, pal.CellTextInact)
+}
+
+func drawFrameIcon(img *image.RGBA, x, y, w, h float64, c color.NRGBA, scale float64) {
+	t := math.Max(1.5, 1.8*scale)
+	drawRoundedRect(img, x, y, w, h, 2*scale, color.NRGBA{}, c, t)
+	pad := 3.5 * scale
+	if w > 2*pad && h > 2*pad {
+		drawRoundedRect(img, x+pad, y+pad, w-2*pad, h-2*pad, 1*scale, c, color.NRGBA{}, 0)
+	}
+}
+
+func drawPauseIcon(img *image.RGBA, x, y, w, h float64, c color.NRGBA, scale float64) {
+	barW := math.Max(2, w*0.32)
+	drawRoundedRect(img, x, y, barW, h, 1.2*scale, c, color.NRGBA{}, 0)
+	drawRoundedRect(img, x+w-barW, y, barW, h, 1.2*scale, c, color.NRGBA{}, 0)
+}
+
+func drawHeartIcon(img *image.RGBA, x, y, size float64, c color.NRGBA) {
+	x0 := int(math.Floor(x))
+	y0 := int(math.Floor(y))
+	x1 := int(math.Ceil(x + size))
+	y1 := int(math.Ceil(y + size))
+	for py := y0; py <= y1; py++ {
+		for px := x0; px <= x1; px++ {
+			// Normalized [-1.2..1.2] implicit heart curve: (nx^2 + ny^2 - 1)^3 - nx^2*ny^3 <= 0
+			nx := ((float64(px)+0.5-x)/size*2.0 - 1.0) * 1.25
+			ny := -(((float64(py)+0.5-y)/size*2.0 - 1.0) * 1.25) + 0.1
+			v := nx*nx + ny*ny - 1.0
+			if v*v*v-nx*nx*ny*ny*ny <= 0 {
+				blendPixel(img, px, py, c)
+			}
+		}
+	}
+}
+
+func drawRoundedRect(img *image.RGBA, x, y, w, h, r float64, fill, border color.NRGBA, borderW float64) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	if r > w*0.5 {
+		r = w * 0.5
+	}
+	if r > h*0.5 {
+		r = h * 0.5
+	}
+	x0 := max(0, int(math.Floor(x)))
+	y0 := max(0, int(math.Floor(y)))
+	x1 := min(img.Bounds().Dx()-1, int(math.Ceil(x+w)))
+	y1 := min(img.Bounds().Dy()-1, int(math.Ceil(y+h)))
+
+	for py := y0; py <= y1; py++ {
+		for px := x0; px <= x1; px++ {
+			lx := float64(px) + 0.5 - x
+			ly := float64(py) + 0.5 - y
+			dx := math.Max(math.Max(r-lx, lx-(w-r)), 0)
+			dy := math.Max(math.Max(r-ly, ly-(h-r)), 0)
+			dist := math.Hypot(dx, dy) - r
+			if dist > 0.75 {
+				continue
+			}
+			cov := clamp01(0.5 - dist)
+			col := fill
+			if border.A > 0 && borderW > 0 && dist > -borderW {
+				col = border
+			}
+			if col.A == 0 {
+				continue
+			}
+			col.A = uint8(math.Round(float64(col.A) * cov))
+			blendPixel(img, px, py, col)
+		}
+	}
+}
+
+func fillSolidRect(img *image.RGBA, rx, ry, rw, rh int, c color.NRGBA) {
+	b := img.Bounds()
+	x0 := max(b.Min.X, rx)
+	y0 := max(b.Min.Y, ry)
+	x1 := min(b.Max.X, rx+rw)
+	y1 := min(b.Max.Y, ry+rh)
+	for py := y0; py < y1; py++ {
+		for px := x0; px < x1; px++ {
+			blendPixel(img, px, py, c)
+		}
+	}
+}
+
+func drawCenteredText(img *image.RGBA, ptSize float64, text string, cx, cy float64, c color.NRGBA) {
+	if text == "" || ptSize <= 0 {
+		return
+	}
+	fontFaceMu.Lock()
+	defer fontFaceMu.Unlock()
+
+	face := getCachedFaceLocked(ptSize)
+	if face == nil {
+		return
+	}
+	bounds, adv := font.BoundString(face, text)
+	textW := float64(adv) / 64.0
+	ascent := float64(-bounds.Min.Y) / 64.0
+	descent := float64(bounds.Max.Y) / 64.0
+	dotX := cx - textW*0.5
+	dotY := cy + (ascent-descent)*0.5
+
+	d := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(c),
+		Face: face,
+		Dot:  fixed.P(int(math.Round(dotX)), int(math.Round(dotY))),
+	}
+	d.DrawString(text)
+}
+
+func blendPixel(img *image.RGBA, x, y int, src color.NRGBA) {
+	if !image.Pt(x, y).In(img.Bounds()) || src.A == 0 {
+		return
+	}
+	sa := float64(src.A) / 255.0
+	sr := float64(src.R) * sa
+	sg := float64(src.G) * sa
+	sb := float64(src.B) * sa
+
+	i := img.PixOffset(x, y)
+	inv := 1.0 - sa
+	img.Pix[i+0] = uint8(math.Min(255, math.Round(sr+float64(img.Pix[i+0])*inv)))
+	img.Pix[i+1] = uint8(math.Min(255, math.Round(sg+float64(img.Pix[i+1])*inv)))
+	img.Pix[i+2] = uint8(math.Min(255, math.Round(sb+float64(img.Pix[i+2])*inv)))
+	img.Pix[i+3] = uint8(math.Min(255, math.Round(float64(src.A)+float64(img.Pix[i+3])*inv)))
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}

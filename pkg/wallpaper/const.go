@@ -21,6 +21,7 @@ const (
 	WallpaperChgFreqPrefKey          = pluginPrefix + "wallpaper_chg_freq_key"          // Legacy enum key
 	WallpaperChgFreqMinsPrefKey      = pluginPrefix + "wallpaper_chg_freq_mins_key"     // New key for raw minutes
 	ImgShufflePrefKey                = pluginPrefix + "img_shuffle_key"                 // ImgShufflePrefKey is used to set and retrieve the boolean flag for wallpaper image shuffle
+	RotationBalancePrefKey           = pluginPrefix + "rotation_balance_key"            // int RotationBalanceMode (0=Source, 1=Collection/Query, 2=CombinedPool)
 	ChgImgOnStartPrefKey             = pluginPrefix + "chg_img_on_start_key"            // ChgImgOnStartPrefKey is used to set and retrieve the boolean flag for changing wallpaper on startup
 	NightlyRefreshPrefKey            = pluginPrefix + "nightly_refresh_key"             // NightlyRefreshPrefKey is used to set and retrieve the boolean flag for nightly refresh
 	FaceBoostPrefKey                 = pluginPrefix + "face_boost_key"                  // FaceBoostPrefKey is used to set and retrieve the boolean flag for face boost
@@ -96,6 +97,9 @@ const (
 	// Cache Directory Segments
 	// Structure: FittedRootDir / [Quality|Flexibility] / [Standard|FaceBoost|FaceCrop]
 	FittedRootDir = "fitted"
+	// DerivativeExt is the lossless default extension for .png masters, Focus Mode canvases,
+	// and extensionless fallbacks (never downgrade lossless .png masters to .jpg).
+	DerivativeExt = ".png"
 
 	// Mode Segments
 	QualityDir     = "quality"
@@ -119,6 +123,7 @@ const (
 	FavoritesNamespace        = "favorites" // API Namespace
 	FavoritesCollection       = "favorite_images"
 	FavoritesQueryID          = "favorites://" + FavoritesCollection
+	EphemeralMCPQueryID       = "mcp://oneshot" // One-shot MCP display image (excluded from shuffle decks; kept while on screen)
 	LocalFolderNamespace      = "local_folders" // API Namespace for user-selected local folders
 	LocalFolderProviderID     = "LocalFolder"   // Stable provider ID
 )

@@ -416,9 +416,13 @@ func (p *Provider) EnrichImage(ctx context.Context, img provider.Image) (provide
 
 	var response struct {
 		Data struct {
+			Category string `json:"category"`
 			Uploader struct {
 				Username string `json:"username"`
 			} `json:"uploader"`
+			Tags []struct {
+				Name string `json:"name"`
+			} `json:"tags"`
 		} `json:"data"`
 	}
 
@@ -428,7 +432,19 @@ func (p *Provider) EnrichImage(ctx context.Context, img provider.Image) (provide
 
 	if response.Data.Uploader.Username != "" {
 		img.Attribution = response.Data.Uploader.Username
+		img.Artist = img.Attribution
 		log.Debugf("Enriched Wallhaven image %s with uploader: %s", img.ID, img.Attribution)
+	}
+
+	rawTags := make([]string, 0, len(response.Data.Tags)+1)
+	if cat := strings.TrimSpace(response.Data.Category); cat != "" && !strings.EqualFold(cat, "general") {
+		rawTags = append(rawTags, cat)
+	}
+	for _, t := range response.Data.Tags {
+		rawTags = append(rawTags, t.Name)
+	}
+	if normTags := provider.NormalizeTags(rawTags, 12); len(normTags) > 0 {
+		img.Tags = normTags
 	}
 
 	return img, nil

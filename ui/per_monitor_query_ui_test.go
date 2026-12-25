@@ -1,14 +1,20 @@
 package ui
 
 import (
+	"net/http"
+	"net/url"
 	"testing"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/wallhaven"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zalando/go-keyring"
 )
 
 func TestFormatDisplayTargetBadge(t *testing.T) {
@@ -289,4 +295,206 @@ func TestTabularRowAlignment_QueryListAndCuratedMuseumRows(t *testing.T) {
 	row2 := sm.allWidgets["npm_row_2"].(*fyne.Container)
 	// Within each row container, the DisplayTargetItem wrapper sits at index 1 of row.Objects (after BoolItem at index 0).
 	assert.InDelta(t, row1.Objects[1].Position().X, row2.Objects[1].Position().X, 0.5, "Curated rows must align Displays column even when Preview is absent on search rows")
+}
+
+func TestQueryList_ExternalRefreshBaselineAndInteractions(t *testing.T) {
+	keyring.MockInit()
+
+	app := test.NewApp()
+	defer app.Quit()
+	win := app.NewWindow("QueryListLifecycle")
+	defer win.Close()
+
+	dual := []schema.DisplayOption{
+		{ID: "mon-1", Label: "Display 1", Detail: "Display 1 (Primary)", Connected: true},
+		{ID: "mon-2", Label: "Display 2", Detail: "Display 2 (Side)", Connected: true},
+	}
+
+	queries := []schema.Query{
+		{ID: "q1", Description: "Cyberpunk", URL: "https://wallhaven.cc/1", Active: true, TargetMonitors: []string{"mon-1"}},
+		{ID: "q2", Description: "Forest", URL: "https://wallhaven.cc/2", Active: false, TargetMonitors: nil},
+		{ID: "q3", Description: "Synced Favorites", URL: "https://wallhaven.cc/3", Active: false, Managed: true},
+	}
+
+	var enabledID, disabledID, removedID string
+	var savedTargets []string
+	savedTargetsCalled := false
+
+	sm := NewSettingsManager(win).(*SettingsManager)
+	panel := schema.PanelSchema{
+		Sections: []schema.SectionSchema{{
+			Title: "Wallhaven",
+			Items: []schema.ItemSchema{
+				schema.QueryListItem{
+					ID:                   "qlist",
+					MaxActive:            1,
+					DeleteLabel:          "Remove",
+					DeleteConfirmMessage: "Delete query?",
+					GetQueries:           func() []schema.Query { return queries },
+					GetDisplayText:       func(q schema.Query) string { return "[WH] " + q.Description },
+					GetDisplayURL:        func(schema.Query) *url.URL { u, _ := url.Parse("https://wallhaven.cc"); return u },
+					EnableQuery:          func(id string) error { enabledID = id; return nil },
+					DisableQuery:         func(id string) error { disabledID = id; return nil },
+					RemoveQuery: func(id string) error {
+						removedID = id
+						filtered := queries[:0]
+						for _, q := range queries {
+							if q.ID != id {
+								filtered = append(filtered, q)
+							}
+						}
+						queries = filtered
+						return nil
+					},
+					GetDisplays:       func() []schema.DisplayOption { return dual },
+					GetTargetMonitors: func(id string) []string { return nil },
+					SetTargetMonitors: func(_ string, targets []string) error {
+						savedTargetsCalled = true
+						savedTargets = targets
+						return nil
+					},
+				},
+			},
+		}},
+	}
+
+	win.SetContent(sm.RenderSchema(panel))
+	ql := sm.allWidgets["qlist"].(*queryListWidget)
+	require.Len(t, ql.rows, 3)
+	assert.True(t, ql.rows[1].activeCheck.Disabled(), "MaxActive=1 must disable second unchecked row")
+	assert.True(t, ql.rows[2].deleteButton.Disabled(), "Managed row delete button must be disabled")
+	assert.Equal(t, []string{"mon-1"}, sm.GetBaseline("q1_displays"))
+
+	// 1. External MCP set_displays update re-seeds baseline when row has no pending UI edit.
+	queries[0].TargetMonitors = []string{"mon-2"}
+	ql.Refresh()
+	assert.Equal(t, []string{"mon-2"}, sm.GetBaseline("q1_displays"))
+	assert.Equal(t, "Displays: Display 2", ql.rows[0].displayButton.Text)
+
+	// 2. Toggle q1 off -> revert back to true (clears pending callback) -> toggle q1 off + q2 on -> tap Apply.
+	ql.rows[0].activeCheck.SetChecked(false)
+	ql.rows[0].activeCheck.SetChecked(true)
+	assert.False(t, sm.HasPendingChange("q1"))
+	ql.rows[0].activeCheck.SetChecked(false)
+	assert.False(t, ql.rows[1].activeCheck.Disabled())
+	ql.rows[1].activeCheck.SetChecked(true)
+	// Refresh while pending toggle is staged to cover isRowChecked pending branch.
+	ql.Refresh()
+	assert.False(t, ql.rows[0].activeCheck.Checked)
+	assert.True(t, ql.rows[1].activeCheck.Checked)
+	test.Tap(sm.applyButton)
+	assert.Equal(t, "q1", disabledID)
+	assert.Equal(t, "q2", enabledID)
+	queries[0].Active = false
+	queries[1].Active = true
+
+	// Helper to collect checkboxes inside a modal overlay (recursing through Fyne WidgetRenderers).
+	var findOverlayChecks func(fyne.CanvasObject, *[]*widget.Check)
+	findOverlayChecks = func(o fyne.CanvasObject, checks *[]*widget.Check) {
+		switch w := o.(type) {
+		case *widget.Check:
+			*checks = append(*checks, w)
+		case *fyne.Container:
+			for _, child := range w.Objects {
+				findOverlayChecks(child, checks)
+			}
+		case fyne.Widget:
+			for _, child := range test.WidgetRenderer(w).Objects() {
+				findOverlayChecks(child, checks)
+			}
+		}
+	}
+
+	// 3a. Open Display Selection modal on q1 (currently baseline ["mon-2"]), select All Displays, tap OK.
+	test.Tap(ql.rows[0].displayButton)
+	overlays := win.Canvas().Overlays().List()
+	require.NotEmpty(t, overlays)
+	var modalChecks []*widget.Check
+	findOverlayChecks(overlays[len(overlays)-1], &modalChecks)
+	require.GreaterOrEqual(t, len(modalChecks), 3, "Expected All Displays + 2 monitor checkboxes")
+	modalChecks[0].SetChecked(true) // All Displays -> stagedTargets = nil
+	okBtn := findButtonByText(overlays[len(overlays)-1], i18n.T("OK"))
+	require.NotNil(t, okBtn)
+	test.Tap(okBtn)
+	assert.True(t, sm.HasPendingChange("q1_displays"))
+	assert.Equal(t, "Displays: All", ql.rows[0].displayButton.Text)
+
+	// Refreshing while q1_displays has a staged pending change must preserve the staged UI state.
+	ql.Refresh()
+	assert.True(t, sm.HasPendingChange("q1_displays"))
+	assert.Equal(t, "Displays: All", ql.rows[0].displayButton.Text)
+
+	// 3b. Reopen Display Selection modal and revert back to Display 2 (mon-2) -> clears pending change.
+	test.Tap(ql.rows[0].displayButton)
+	overlays = win.Canvas().Overlays().List()
+	require.NotEmpty(t, overlays)
+	modalChecks = nil
+	findOverlayChecks(overlays[len(overlays)-1], &modalChecks)
+	require.GreaterOrEqual(t, len(modalChecks), 3)
+	modalChecks[0].SetChecked(false)
+	modalChecks[2].SetChecked(true) // Display 2 -> matches baseline ["mon-2"]
+	okBtn = findButtonByText(overlays[len(overlays)-1], i18n.T("OK"))
+	require.NotNil(t, okBtn)
+	test.Tap(okBtn)
+	assert.False(t, sm.HasPendingChange("q1_displays"))
+
+	// 3c. Reopen Display Selection modal, stage All Displays again, and tap Apply Changes -> persists via SetTargetMonitors.
+	test.Tap(ql.rows[0].displayButton)
+	overlays = win.Canvas().Overlays().List()
+	require.NotEmpty(t, overlays)
+	modalChecks = nil
+	findOverlayChecks(overlays[len(overlays)-1], &modalChecks)
+	modalChecks[0].SetChecked(true)
+	okBtn = findButtonByText(overlays[len(overlays)-1], i18n.T("OK"))
+	require.NotNil(t, okBtn)
+	test.Tap(okBtn)
+	require.False(t, sm.applyButton.Disabled())
+	test.Tap(sm.applyButton)
+	assert.True(t, savedTargetsCalled)
+	assert.Empty(t, savedTargets)
+
+	// 4. Open Delete confirm dialog on active row and confirm removal via "Yes".
+	queries[0].Active = true
+	ql.Refresh()
+	test.Tap(ql.rows[0].deleteButton)
+	overlays = win.Canvas().Overlays().List()
+	require.NotEmpty(t, overlays)
+	yesBtn := findButtonByText(overlays[len(overlays)-1], i18n.T("Yes"))
+	require.NotNil(t, yesBtn, "Confirmation dialog must expose a Yes button")
+	test.Tap(yesBtn)
+	assert.Equal(t, "q1", removedID)
+	assert.Len(t, ql.rows, 2)
+
+	// 5. Verify real production Wallhaven CreateQueryPanel builder renders external Config target updates cleanly.
+	cfg := wallpaper.GetConfig(app.Preferences())
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
+	wh := wallhaven.NewProvider(cfg, &http.Client{})
+	qID, addErr := cfg.AddProviderQuery("Mountains", "https://wallhaven.cc/api/v1/search?q=mountains", wh.ID(), true, false)
+	require.NoError(t, addErr)
+	require.NotEmpty(t, qID)
+
+	realSM := NewSettingsManager(win).(*SettingsManager)
+	realPanel := wh.CreateQueryPanel(realSM, "")
+	require.NotNil(t, realPanel)
+	// Attach real Config target hooks matching PrefsPanelBuilder.bindItemDisplayTargeting.
+	for sIdx := range realPanel.Sections {
+		for iIdx := range realPanel.Sections[sIdx].Items {
+			if qItem, ok := realPanel.Sections[sIdx].Items[iIdx].(schema.QueryListItem); ok {
+				qItem.ID = "real_wh_qlist"
+				qItem.GetDisplays = func() []schema.DisplayOption { return dual }
+				qItem.GetTargetMonitors = cfg.GetQueryTargetMonitors
+				qItem.SetTargetMonitors = cfg.SetQueryTargetMonitors
+				realPanel.Sections[sIdx].Items[iIdx] = qItem
+			}
+		}
+	}
+	win.SetContent(realSM.RenderSchema(*realPanel))
+	realQL := realSM.allWidgets["real_wh_qlist"].(*queryListWidget)
+	assert.Equal(t, "Displays: All", realQL.rows[0].displayButton.Text)
+
+	// Simulate external MCP manage_wallpaper_query(set_displays) mutating Config + calling sm.RefreshUI().
+	require.NoError(t, cfg.SetQueryTargetMonitors(qID, []string{"mon-2"}))
+	realSM.RefreshUI()
+	assert.Equal(t, []string{"mon-2"}, realSM.GetBaseline(qID+"_displays"))
+	assert.Equal(t, "Displays: Display 2", realQL.rows[0].displayButton.Text)
 }

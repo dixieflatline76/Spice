@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"log"
+	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -15,9 +17,12 @@ import (
 // the direct path to serve (bypassing resolveCollectionPath) and whether it matched.
 type NamespaceResolver func(namespace, collectionID string) (directPath string, ok bool)
 
-// Server represents the Local REST/WebSocket server.
+// Server represents the Local REST/WebSocket server and manages Spice's isolated MCP listener.
 type Server struct {
+	srvMu      sync.Mutex
+	bridgeAddr string
 	httpServer *http.Server
+	running    atomic.Bool
 	mux        *http.ServeMux
 	upgrader   websocket.Upgrader
 
@@ -31,6 +36,21 @@ type Server struct {
 
 	// Callbacks
 	onAddCollection func(url string) error
+
+	// Isolated dedicated MCP listener state (never shares :49452 mux or socket)
+	mcpCtrl       MCPWallpaperController
+	mcpRawHandler http.Handler
+	mcpMode       atomic.Int32
+	mcpPort       atomic.Int32
+	mcpMu         sync.Mutex
+	mcpHTTPServer *http.Server
+	mcpListener   net.Listener
+	mcpBoundAddr  string
+	mcpActiveSpec string
+	mcpStopping   bool
+	mcpSchedMu    sync.Mutex
+	mcpSeq        uint64
+	mcpWG         sync.WaitGroup
 }
 
 var (
@@ -45,7 +65,8 @@ func GetServer() *Server {
 // NewServer creates a new API server.
 func NewServer() *Server {
 	s := &Server{
-		mux: http.NewServeMux(),
+		bridgeAddr: "127.0.0.1:49452",
+		mux:        http.NewServeMux(),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool {
 				return true
@@ -54,6 +75,7 @@ func NewServer() *Server {
 		clients:    make(map[*websocket.Conn]bool),
 		namespaces: make(map[string]string),
 	}
+	s.mcpPort.Store(DefaultMCPPort)
 	s.setupRoutes()
 	globalServer = s
 	return s
@@ -105,21 +127,43 @@ func (s *Server) Handler() http.Handler {
 	return s.mux
 }
 
-// Start starts the server.
+// Start starts the loopback Local API server (:49452) and, if MCP is configured as enabled,
+// starts the dedicated MCP listener on its configured host/port.
 func (s *Server) Start() error {
-	s.httpServer = &http.Server{
-		Addr:              "127.0.0.1:49452",
+	s.running.Store(true)
+	if mode := s.GetMCPAccessMode(); mode != MCPAccessDisabled {
+		if err := s.ConfigureMCP(mode, s.GetMCPPort()); err != nil {
+			log.Printf("Failed to start dedicated MCP server (mode=%s port=%d): %v", mode, s.GetMCPPort(), err)
+		}
+	}
+
+	httpSrv := &http.Server{
+		Addr:              s.bridgeAddr,
 		Handler:           s.mux,
 		ReadHeaderTimeout: 3 * time.Second, // G112: Potential Slowloris Attack
 	}
+	s.srvMu.Lock()
+	s.httpServer = httpSrv
+	s.srvMu.Unlock()
 	// This is blocking
-	return s.httpServer.ListenAndServe()
+	return httpSrv.ListenAndServe()
 }
 
-// Stop stops the server.
+// Stop stops the dedicated MCP server (if active) and the loopback Local API server.
 func (s *Server) Stop() error {
-	if s.httpServer != nil {
-		return s.httpServer.Shutdown(context.Background())
+	s.running.Store(false)
+
+	s.mcpMu.Lock()
+	s.mcpStopping = true
+	s.shutdownMCPLocked()
+	s.mcpMu.Unlock()
+	s.mcpWG.Wait()
+
+	s.srvMu.Lock()
+	httpSrv := s.httpServer
+	s.srvMu.Unlock()
+	if httpSrv != nil {
+		return httpSrv.Shutdown(context.Background())
 	}
 	return nil
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/dixieflatline76/Spice/v3/util/log"
 
@@ -17,7 +16,6 @@ import (
 
 	"github.com/dixieflatline76/Spice/v3/pkg/api"
 	"github.com/dixieflatline76/Spice/v3/pkg/gallery"
-	"github.com/dixieflatline76/Spice/v3/pkg/hotkey"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 )
 
@@ -83,11 +81,13 @@ func main() {
 	breadcrumb("wallpaper plugin loaded")
 
 	// --- BROWSER & MCP INTEGRATION START ---
-	// Start the Local API Server
+	// Start the Local API Server (loopback :49452) and isolated MCP listener (when enabled in Preferences)
 	apiServer := api.NewServer()
+	defer func() { _ = apiServer.Stop() }()
 	wp := wallpaper.GetInstance()
 	if wp.IsMCPAllowed() {
 		apiServer.EnableMCP(wp)
+		apiServer.SetMCPPolicy(wp.GetMCPAccessMode(), wp.GetMCPPort())
 	}
 
 	// Register Add Handler
@@ -132,12 +132,6 @@ func main() {
 		bridge.RegisterBridge(apiServer.BroadcastWallpaper)
 	}
 	// --- BROWSER & MCP INTEGRATION END ---
-
-	// Start the listener in a separate goroutine
-	go func() {
-		time.Sleep(500 * time.Millisecond)
-		hotkey.StartListeners(ui.GetPluginManager())
-	}()
 
 	breadcrumb("entering Fyne event loop")
 	spiceApp.Start() // Run the application

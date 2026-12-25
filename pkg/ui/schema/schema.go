@@ -359,9 +359,10 @@ const (
 
 // TabsSchema represents a tabbed navigation container (e.g. Preferences window tabs).
 type TabsSchema struct {
-	Items    []TabItemSchema
-	Selected int
-	Location TabLocation
+	Items      []TabItemSchema
+	Selected   int
+	Location   TabLocation
+	OnSelected func(index int)
 }
 
 // TabItemSchema represents an individual tab.

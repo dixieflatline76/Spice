@@ -59,6 +59,9 @@ type apiArtwork struct {
 	AccessionNumber string       `json:"accession_number"`
 	Title           string       `json:"title"`
 	CreationDate    string       `json:"creation_date"`
+	Technique       string       `json:"technique"`
+	WallDescription string       `json:"wall_description"`
+	DidYouKnow      string       `json:"did_you_know"`
 	URL             string       `json:"url"`
 	Images          *apiImages   `json:"images"`
 	Creators        []apiCreator `json:"creators"`
@@ -400,6 +403,18 @@ func (p *Provider) artworkToImage(art *apiArtwork) *provider.Image {
 		viewURL = fmt.Sprintf("%s/art/%s", WebBaseURL, art.AccessionNumber)
 	}
 
+	tech := provider.CleanMetadataText(art.Technique, 120)
+	blurb := provider.CleanMetadataText(art.WallDescription, 420)
+	if blurb == "" {
+		blurb = provider.CleanMetadataText(art.DidYouKnow, 420)
+	}
+	desc := blurb
+	if tech != "" && blurb != "" {
+		desc = provider.CleanMetadataText(tech+". "+blurb, 500)
+	} else if desc == "" {
+		desc = tech
+	}
+
 	w, _ := strconv.Atoi(imgSize.Width)
 	h, _ := strconv.Atoi(imgSize.Height)
 
@@ -411,6 +426,7 @@ func (p *Provider) artworkToImage(art *apiArtwork) *provider.Image {
 		Title:       art.Title,
 		Artist:      artist,
 		Year:        art.CreationDate,
+		Description: desc,
 		Provider:    ProviderName,
 		Width:       w,
 		Height:      h,

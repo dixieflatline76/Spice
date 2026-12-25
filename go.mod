@@ -24,7 +24,6 @@ require (
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/stretchr/objx v0.5.3 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
-	golang.org/x/image v0.36.0 // indirect
 	golang.org/x/oauth2 v0.35.0 // indirect
 	golang.org/x/sync v0.20.0 // indirect
 )
@@ -67,7 +66,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/piprate/json-gold v0.8.0
 	github.com/zalando/go-keyring v0.2.8
-	golang.design/x/hotkey v0.4.1
+	golang.org/x/image v0.36.0
 	golang.org/x/mod v0.36.0
 	golang.org/x/time v0.15.0
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1

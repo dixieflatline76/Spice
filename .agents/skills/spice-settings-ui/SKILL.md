@@ -2,10 +2,10 @@
 name: spice-settings-ui
 description: >-
   Architecture and step-by-step workflow for adding or modifying settings,
-  preferences, Config persistence, declarative UI schemas, and Fyne widgets in
-  Spice. Activate this skill whenever working on pkg/wallpaper/config.go,
-  pkg/ui/schema/schema.go, pkg/wallpaper/ui_builder.go, provider settings/query
-  panels, or ui/settings_manager.go.
+  preferences (both App tab and Wallpaper tab), Config persistence, declarative
+  UI schemas, and Fyne widgets in Spice. Activate this skill whenever working on
+  pkg/wallpaper/config.go, pkg/ui/schema/schema.go, pkg/wallpaper/ui_builder.go,
+  provider settings/query panels, ui/ui.go, or ui/settings_manager.go.
 ---
 
 # Spice Settings & Declarative UI Skill
@@ -28,8 +28,8 @@ All configuration state, validation/normalization, and persistence belong in `pk
      - Initialize it in `GetConfig()`.
      - Deep-copy the slice/map inside `c.save()` before `json.MarshalIndent(clone, ...)` to prevent data races.
      - Load/migrate it inside `loadFromPrefs()`.
-     - Expose clean, thread-safe domain methods on `*Config` (e.g., `GetGameProcesses()`, `SetGameProcesses([]string)`, `AddGameProcess(string) error`, `RemoveGameProcess(string) error`) that normalize inputs, deduplicate, and call `c.save()`.
-   - **Never** leak string-splitting, comma-joining, path normalization, or deduplication into `ui_builder.go` or `ui/settings_manager.go`.
+     - Expose clean, thread-safe domain methods on `*Config` (e.g., `GetGameProcesses()`, `SetGameProcesses([]string)`, `AddGameProcess(string) error`, `RemoveGameProcess(string) error`) that normalize/clamp inputs, deduplicate, and call `c.save()`.
+   - **Never** leak string-splitting, comma-joining, range clamping, default fallback math, path normalization, or deduplication into `ui/ui.go`, `ui_builder.go`, or `ui/settings_manager.go`. All clamping and default values belong in domain `Config` getters/setters!
 
 ---
 
@@ -87,13 +87,19 @@ All configuration state, validation/normalization, and persistence belong in `pk
    - Never have `ui/ui.go` reach back into `wallpaper.GetInstance()` to re-query state that the domain caller already held.
 4. **Critical Gotchas**:
    - `sm.SetValue(name, val)` updates widget display state programmatically and **does not** trigger `OnChanged` or register a dirty callback. Do not use `sm.SetValue` expecting it to persist a setting.
+   - **Widget Adapter Styling & `SetValue` Parity (`ui/settings_manager.go`)**: Whenever wiring any `schema.*Item` with `Label`, `Help`, `EnabledIf`, or `VisibleIf`, inspect its `render*Setting` method in `ui/settings_manager.go` to confirm it renders titles via `sm.CreateSettingTitleLabel` (bold, word-wrapped), help descriptions via `sm.CreateSettingDescriptionLabel` (indented, muted placeholder-gray, word-wrapped), registers `labelRow`/`helpContent` for `VisibleIf`, and has a matching type-switch case in `sm.SetValue` (never raw unwrapped `widget.NewLabel`).
    - Native OS file/folder pickers (`ui/picker_windows.go`, `ui/picker_darwin.go`, `ui/picker_others.go`) run on background goroutines; any Fyne widget updates in their callbacks **must** be wrapped in `fyne.Do(func() { ... })`.
+   - **Static `i18n.T("literal")` Dropdown Options & Slider Formats**: Never assign raw English struct fields (`p.DisplayKey`) directly into `schema.SelectItem.Options` — `make check-i18n` only validates strings wrapped in `i18n.T(...)`, and `cmd/util/gen_i18n/main.go` extracts static string literals (not variables). Map option IDs to static `i18n.T("...")` calls via a `switch` helper. For `schema.SliderItem`, use binary-exact `Step` increments (`0.5` or `1.0`, never `0.1` which drifts in IEEE-754 `float64` equality against `sm.registry`), localize unit format strings (e.g. `i18n.T("%.1f sec")`), and remember `SettingsManager` stages slider dirty state on `slider.OnChangeEnded`.
+   - **Non-Blocking Debounced Subsystem Reloads in `ApplyFunc` (Disjoint Locks)**: When multiple settings in the same panel reload the same OS or engine subsystem (e.g., `hotkey.StartListeners`), debounce and run the reload asynchronously (with `recover()` panic protection and config-diff skipping). **Critical**: the UI-callable trigger must use a dedicated leaf timer lock (`schedMu`) or non-blocking channel — **never** acquire the worker's `svcMu` on the Fyne/Cocoa UI thread if the worker calls `dispatch_sync(main_queue)`, or clicking **Apply Changes** during an in-flight reload will deadlock macOS.
 
 ---
 
 ## Verification Checklist
 
-1. Add unit tests for the new `Config` methods, reload persistence (`ResetConfig()` + `GetConfig(prefs)`), and UI schema/adapter behavior achieving **`>= 90%` statement coverage** on all new/modified non-syscall code without regressing package coverage.
-2. Update all translation files in `pkg/i18n/translations/*.json` for any new `i18n.T` / `i18n.Tf` keys.
-3. Run the full mandatory verification suite in [`.agents/skills/spice-verification-and-coverage/SKILL.md`](../spice-verification-and-coverage/SKILL.md) (`make check-i18n`, `golangci-lint run ./...`, `make security`, dead-proxy `make test`, `go test -race` + `-coverprofile`, and `make build-win-amd64` / `make build-msix`) with **zero** post-verification file edits.
+1. **Hexagonal & Cross-Platform Adversarial `git diff` Review**: Confirm zero Fyne/`ui` imports leaked into `pkg/ui/schema/`, `pkg/wallpaper/`, or `pkg/hotkey/{core,native}/`; confirm all clamping/defaults/persistence live in `Config` (`c.save()` clone + `loadFromPrefs()`); and confirm changes compile cleanly across default, `lite`, `msstore`/`appstore`, and cross-OS `go vet` targets.
+2. **Unit Tests (`>= 90.0%` Per-Function)**: Add unit tests for the new `Config` methods (including clamping, defaults, `nil` receiver, and reload round-trip), service/controller wiring, and UI schema/adapter behavior achieving **`>= 90.0%` statement coverage on every individual new/modified non-syscall function** without regressing package coverage.
+3. **i18n & User Documentation (`docs/user_guide.md` & `README.md`)**:
+   - Update all 12 translation files in `pkg/i18n/translations/*.json` for any new `i18n.T` / `i18n.Tf` keys and verify with `make check-i18n`.
+   - Update the matching Preferences / Shortcuts tables in [`docs/user_guide.md`](../../../docs/user_guide.md) (and [`README.md`](../../../README.md) when top-level features, shortcuts, or default values change), sweeping with `git grep` so no stale values remain.
+4. **Full Mandatory Build & Test Gate (Never Push Unasked)**: Run the full sequential verification suite in [`.agents/skills/spice-verification-and-coverage/SKILL.md`](../spice-verification-and-coverage/SKILL.md) (`make check-i18n`, `golangci-lint` across default/`lite`/`msstore`, `make security`, dead-proxy `make test` + `-tags lite`, `go test -race` + `-coverprofile`, and `make build-win-amd64` / `make build-win-lite-dev` / `make build-msix-dev`) with **zero** post-verification file edits. **Never** `git push` unless the user explicitly asks you to push.
 

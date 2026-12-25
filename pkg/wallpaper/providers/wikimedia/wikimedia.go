@@ -253,6 +253,12 @@ type wikimediaResponse struct {
 					Artist struct {
 						Value string `json:"value"`
 					} `json:"Artist"`
+					DateTimeOriginal struct {
+						Value string `json:"value"`
+					} `json:"DateTimeOriginal"`
+					ImageDescription struct {
+						Value string `json:"value"`
+					} `json:"ImageDescription"`
 					LicenseShortName struct {
 						Value string `json:"value"`
 					} `json:"LicenseShortName"`
@@ -312,7 +318,7 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 		params.Set("generator", "categorymembers")
 		params.Set("gcmtitle", "Category:"+catTitle)
 		params.Set("gcmtype", "file")
-		params.Set("gcmlimit", "100")
+		params.Set("gcmlimit", WikimediaSearchPageLimit)
 		params.Set("prop", "imageinfo")
 		params.Set("iiprop", "url|size|extmetadata")
 		params.Set("format", "json")
@@ -324,7 +330,7 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 		params.Set("generator", "search")
 		params.Set("gsrsearch", searchTerm)
 		params.Set("gsrnamespace", "6")
-		params.Set("gsrlimit", "100")
+		params.Set("gsrlimit", WikimediaSearchPageLimit)
 		params.Set("prop", "imageinfo")
 		params.Set("iiprop", "url|size|extmetadata")
 		params.Set("format", "json")
@@ -380,10 +386,18 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 		}
 
 		artist := sanitizeAttribution(info.ExtMetadata.Artist.Value)
+		imgArtist := artist
 		if artist == "" {
 			artist = "Unknown"
 		}
 		attribution := artist + " (" + sanitizeAttribution(info.ExtMetadata.LicenseShortName.Value) + ")"
+
+		title := provider.CleanMetadataText(info.ExtMetadata.ObjectName.Value, 200)
+		if title == "" {
+			title = cleanWikimediaFileTitle(pageData.Title)
+		}
+		year := provider.CleanMetadataText(info.ExtMetadata.DateTimeOriginal.Value, 80)
+		desc := provider.CleanMetadataText(info.ExtMetadata.ImageDescription.Value, 500)
 
 		allImages = append(allImages, provider.Image{
 			ID:          strconv.Itoa(pageData.PageID),
@@ -391,6 +405,10 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 			Path:        info.URL,
 			ViewURL:     info.URL,
 			Attribution: attribution,
+			Title:       title,
+			Artist:      imgArtist,
+			Year:        year,
+			Description: desc,
 			FileType:    "image/jpeg",
 			Width:       info.Width,
 			Height:      info.Height,
@@ -416,6 +434,19 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 	}
 
 	return allImages, nil
+}
+
+func cleanWikimediaFileTitle(pageTitle string) string {
+	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(pageTitle), "File:"))
+	lower := strings.ToLower(s)
+	for _, ext := range []string{".jpeg", ".webp", ".tiff", ".jpg", ".png", ".gif", ".tif"} {
+		if strings.HasSuffix(lower, ext) {
+			s = s[:len(s)-len(ext)]
+			break
+		}
+	}
+	s = strings.ReplaceAll(s, "_", " ")
+	return provider.CleanMetadataText(s, 200)
 }
 
 func isUnsupportedWikimediaExtension(rawURL string) bool {

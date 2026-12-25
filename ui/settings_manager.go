@@ -37,6 +37,7 @@ type SettingsManager struct {
 	managedWidgets      []managedWidget // Track widgets with EnabledIf conditions
 	allWidgets          map[string]fyne.CanvasObject
 	statusLabels        map[string]*widget.Label     // NEW: Maps setting names to their status labels
+	validationErrors    map[string]bool              // Active validation failures on staged settings
 	applyFuncs          map[string]func(interface{}) // Type-safe wrappers for native apply functions
 	isRenderingCompact  bool                         // Tracks if the current section being rendered is compact
 	assetMgr            *asset.Manager
@@ -160,6 +161,7 @@ func NewSettingsManager(window fyne.Window) setting.SettingsManager {
 		managedWidgets:      make([]managedWidget, 0),
 		allWidgets:          make(map[string]fyne.CanvasObject),
 		statusLabels:        make(map[string]*widget.Label),
+		validationErrors:    make(map[string]bool),
 		applyFuncs:          make(map[string]func(interface{})),
 		assetMgr:            asset.NewManager(),
 	}
@@ -169,8 +171,8 @@ func NewSettingsManager(window fyne.Window) setting.SettingsManager {
 		// Evaluate UI dependencies first
 		sm.refreshWidgetStates()
 
-		if len(sm.refreshFlags) > 0 || len(sm.chgPrefsCallbacks) > 0 {
-			sm.applyButton.Enable() // Enable if changes or refresh needed
+		if !sm.hasActiveVisibleValidationError() && (len(sm.refreshFlags) > 0 || len(sm.chgPrefsCallbacks) > 0) {
+			sm.applyButton.Enable() // Enable if changes or refresh needed and no visible invalid input
 		} else {
 			sm.applyButton.Disable() // Otherwise, disable
 		}
@@ -178,6 +180,16 @@ func NewSettingsManager(window fyne.Window) setting.SettingsManager {
 	}
 
 	return sm
+}
+
+func (sm *SettingsManager) hasActiveVisibleValidationError() bool {
+	for name := range sm.validationErrors {
+		w, ok := sm.allWidgets[name]
+		if !ok || w.Visible() {
+			return true
+		}
+	}
+	return false
 }
 
 // SeedBaseline seeds the initial state for a setting to track changes.
@@ -194,10 +206,15 @@ func (sm *SettingsManager) OpenURL(u string) {
 
 // refreshWidgetStates evaluates all EnabledIf and VisibleIf conditions and updates widget states.
 func (sm *SettingsManager) refreshWidgetStates() {
+	visibilityChanged := false
 	for _, mw := range sm.managedWidgets {
 		// Handle Visibility
 		if mw.visibleIf != nil {
-			if mw.visibleIf() {
+			shouldShow := mw.visibleIf()
+			if mw.widget.Visible() != shouldShow {
+				visibilityChanged = true
+			}
+			if shouldShow {
 				mw.widget.Show()
 			} else {
 				mw.widget.Hide()
@@ -214,6 +231,9 @@ func (sm *SettingsManager) refreshWidgetStates() {
 				}
 			}
 		}
+	}
+	if visibilityChanged && sm.prefsWindow != nil && sm.prefsWindow.Content() != nil {
+		sm.prefsWindow.Content().Refresh()
 	}
 }
 
@@ -251,6 +271,11 @@ func (sm *SettingsManager) SetValue(name string, val interface{}) {
 				v.Refresh()
 			} else if s, ok := val.(string); ok {
 				v.SetSelected(s)
+				v.Refresh()
+			}
+		case *widget.Slider:
+			if f, ok := val.(float64); ok {
+				v.SetValue(f)
 				v.Refresh()
 			}
 		}
@@ -384,29 +409,40 @@ func (sm *SettingsManager) renderSliderSetting(cfg *schema.SliderItem, header *f
 
 	container := container.NewBorder(nil, nil, nil, valLabel, slider)
 
+	var labelRow fyne.CanvasObject
+	if cfg.Label != "" && !sm.isRenderingCompact {
+		labelRow = NewSplitRow(sm.CreateSettingTitleLabel(cfg.Label), container, SplitProportion.OneThird)
+	} else {
+		labelRow = container
+	}
+	header.Add(labelRow)
+
+	var helpContent fyne.CanvasObject
+	if cfg.Help != "" {
+		helpContent = sm.CreateSettingDescriptionLabel(cfg.Help)
+		header.Add(helpContent)
+	}
+
 	if cfg.EnabledIf != nil || cfg.VisibleIf != nil {
 		sm.managedWidgets = append(sm.managedWidgets, managedWidget{
 			widget:    slider,
 			enabledIf: cfg.EnabledIf,
 			visibleIf: cfg.VisibleIf,
 		})
-		sm.managedWidgets = append(sm.managedWidgets, managedWidget{
-			widget:    valLabel,
-			enabledIf: cfg.EnabledIf,
-			visibleIf: cfg.VisibleIf,
-		})
+		if cfg.VisibleIf != nil {
+			sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+				widget:    labelRow,
+				visibleIf: cfg.VisibleIf,
+			})
+			if helpContent != nil {
+				sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+					widget:    helpContent,
+					visibleIf: cfg.VisibleIf,
+				})
+			}
+		}
 	}
 	sm.allWidgets[cfg.Name] = slider
-
-	if cfg.Label != "" {
-		header.Add(NewSplitRow(widget.NewLabel(cfg.Label), container, SplitProportion.OneThird))
-	} else {
-		header.Add(container)
-	}
-
-	if cfg.Help != "" {
-		header.Add(widget.NewLabel(cfg.Help))
-	}
 }
 
 func (sm *SettingsManager) renderSelectSetting(cfg *selectConfig, header *fyne.Container) {
@@ -442,8 +478,10 @@ func (sm *SettingsManager) renderSelectSetting(cfg *selectConfig, header *fyne.C
 		}
 	}
 
+	var labelRow fyne.CanvasObject
 	if !labelIsEmpty {
-		header.Add(NewSplitRow(cfg.Label, selectWidget, SplitProportion.OneThird))
+		labelRow = NewSplitRow(cfg.Label, selectWidget, SplitProportion.OneThird)
+		header.Add(labelRow)
 	} else {
 		header.Add(selectWidget)
 	}
@@ -492,13 +530,29 @@ func (sm *SettingsManager) renderSelectSetting(cfg *selectConfig, header *fyne.C
 		return -1
 	}
 
-	// Track if it has an EnabledIf or VisibleIf condition
+	// Track if it has an EnabledIf or VisibleIf condition.
+	// When VisibleIf is set, also register the label row and help text
+	// so they are hidden/shown together with the dropdown.
 	if cfg.EnabledIf != nil || cfg.VisibleIf != nil {
 		sm.managedWidgets = append(sm.managedWidgets, managedWidget{
 			widget:    selectWidget,
 			enabledIf: cfg.EnabledIf,
 			visibleIf: cfg.VisibleIf,
 		})
+		if cfg.VisibleIf != nil {
+			if labelRow != nil {
+				sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+					widget:    labelRow,
+					visibleIf: cfg.VisibleIf,
+				})
+			}
+			if cfg.HelpContent != nil {
+				sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+					widget:    cfg.HelpContent,
+					visibleIf: cfg.VisibleIf,
+				})
+			}
+		}
 	}
 
 	sm.allWidgets[cfg.Name] = selectWidget
@@ -634,17 +688,22 @@ func (sm *SettingsManager) renderTextEntrySetting(cfg *textEntrySettingConfig, h
 	statusLabel := widget.NewLabel("")
 	sm.statusLabels[cfg.Name] = statusLabel
 
+	var labelRow fyne.CanvasObject
 	if labelIsEmpty {
 		header.Add(entry)
 	} else {
-		header.Add(NewSplitRow(label, entry, SplitProportion.OneThird))
+		labelRow = NewSplitRow(label, entry, SplitProportion.OneThird)
+		header.Add(labelRow)
 	}
 
+	var helpRow fyne.CanvasObject
 	if cfg.HelpContent != nil {
-		header.Add(NewSplitRowWithAlignment(cfg.HelpContent, statusLabel, SplitProportion.TwoThirds, SplitAlign.Opposed))
+		helpRow = NewSplitRowWithAlignment(cfg.HelpContent, statusLabel, SplitProportion.TwoThirds, SplitAlign.Opposed)
+		header.Add(helpRow)
 	} else if !labelIsEmpty {
 		// Only add empty status row if we have a label (to keep alignment)
-		header.Add(NewSplitRow(widget.NewLabel(""), statusLabel, SplitProportion.TwoThirds))
+		helpRow = NewSplitRow(widget.NewLabel(""), statusLabel, SplitProportion.TwoThirds)
+		header.Add(helpRow)
 	}
 
 	var debounceTimer *time.Timer
@@ -669,13 +728,28 @@ func (sm *SettingsManager) renderTextEntrySetting(cfg *textEntrySettingConfig, h
 		sm.handleTextEntryChanged(s, cfg, entry, statusLabel, &debounceTimer)
 	}
 
-	// Track if it has an EnabledIf or VisibleIf condition
+	// Track if it has an EnabledIf or VisibleIf condition.
+	// When VisibleIf is set, also register label and help rows so hidden entries leave no orphan labels.
 	if cfg.EnabledIf != nil || cfg.VisibleIf != nil {
 		sm.managedWidgets = append(sm.managedWidgets, managedWidget{
 			widget:    entry,
 			enabledIf: cfg.EnabledIf,
 			visibleIf: cfg.VisibleIf,
 		})
+		if cfg.VisibleIf != nil {
+			if labelRow != nil {
+				sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+					widget:    labelRow,
+					visibleIf: cfg.VisibleIf,
+				})
+			}
+			if helpRow != nil {
+				sm.managedWidgets = append(sm.managedWidgets, managedWidget{
+					widget:    helpRow,
+					visibleIf: cfg.VisibleIf,
+				})
+			}
+		}
 	}
 
 	return entry
@@ -694,6 +768,9 @@ func (sm *SettingsManager) handleTextEntryChanged(s string, cfg *textEntrySettin
 	if entryErr != nil {
 		statusLabel.SetText(entryErr.Error())
 		statusLabel.Importance = widget.DangerImportance
+		if !cfg.SkipApply {
+			sm.validationErrors[cfg.Name] = true
+		}
 		sm.RemoveSettingChangedCallback(cfg.Name)
 		if cfg.NeedsRefresh {
 			sm.UnsetRefreshFlag(cfg.Name)
@@ -706,6 +783,7 @@ func (sm *SettingsManager) handleTextEntryChanged(s string, cfg *textEntrySettin
 		return
 	}
 
+	delete(sm.validationErrors, cfg.Name)
 	// Validation passed (or none), clear status and importance while waiting/running post-check
 	statusLabel.SetText("")
 	statusLabel.Importance = widget.LowImportance
@@ -743,11 +821,15 @@ func (sm *SettingsManager) runTextEntryPostCheck(val string, cfg *textEntrySetti
 		if postErr != nil {
 			statusLabel.SetText(postErr.Error())
 			statusLabel.Importance = widget.DangerImportance
+			if !cfg.SkipApply {
+				sm.validationErrors[cfg.Name] = true
+			}
 			sm.RemoveSettingChangedCallback(cfg.Name)
 			if cfg.NeedsRefresh {
 				sm.UnsetRefreshFlag(cfg.Name)
 			}
 		} else {
+			delete(sm.validationErrors, cfg.Name)
 			if cfg.DisplayStatus && val != "" {
 				statusLabel.SetText(fmt.Sprintf("%s OK", cfg.Name))
 				statusLabel.Importance = widget.SuccessImportance
@@ -885,6 +967,10 @@ func (sm *SettingsManager) renderButtonSetting(cfg *buttonConfig, header *fyne.C
 				})
 			}
 		}
+	}
+
+	if cfg.Name != "" {
+		sm.allWidgets[cfg.Name] = button
 	}
 }
 
@@ -1072,6 +1158,7 @@ func (sm *SettingsManager) ResetSettings(resets ...setting.SettingReset) {
 		// 3. Update UI
 		sm.SetValue(r.Name, r.Value)
 		// 4. Remove pending
+		delete(sm.validationErrors, r.Name)
 		sm.RemoveSettingChangedCallback(r.Name)
 	}
 
@@ -2452,7 +2539,7 @@ func (sm *SettingsManager) renderQueryList(v schema.QueryListItem) fyne.CanvasOb
 		if v.GetTargetMonitors != nil && len(initialTargets) == 0 {
 			initialTargets = normalizeDisplayTargets(v.GetTargetMonitors(query.ID))
 		}
-		if sm.GetBaseline(targetKey) == nil {
+		if !sm.HasPendingChange(targetKey) {
 			sm.SeedBaseline(targetKey, initialTargets)
 		}
 
@@ -3027,6 +3114,17 @@ func (sm *SettingsManager) RenderTabs(t schema.TabsSchema) fyne.CanvasObject {
 
 	if t.Selected >= 0 && t.Selected < len(tabs.Items) {
 		tabs.SelectIndex(t.Selected)
+	}
+	if t.OnSelected != nil {
+		onSel := t.OnSelected
+		tabs.OnSelected = func(selected *container.TabItem) {
+			for idx, ti := range tabs.Items {
+				if ti == selected {
+					onSel(idx)
+					return
+				}
+			}
+		}
 	}
 
 	return container.NewStack(tabs)

@@ -3,13 +3,16 @@ package wallpaper
 import (
 	"context"
 	"fmt"
+	"image"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/disintegration/imaging"
+	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/util/log"
 )
@@ -37,6 +40,12 @@ const (
 	// Focus Mode Commands
 	CmdFocusModeOn
 	CmdFocusModeOff
+
+	// Serialized Virtual Frame Commands & Tuning Cache Eviction
+	CmdToggleFrame
+	CmdFrameOn
+	CmdFrameOff
+	CmdEvictTuningCache
 
 	// Legacy Anchor commands
 	CmdAnchorAuto Command = 200
@@ -107,6 +116,16 @@ type MonitorState struct {
 	CyclePrefetchTriggered bool
 }
 
+type showImageRequest struct {
+	id   string
+	done chan bool
+}
+
+type tuningRequest struct {
+	opts provider.TuningOptions
+	done chan bool
+}
+
 // MonitorController is an Actor that manages one specific monitor.
 // It receives commands via a channel and processes them sequentially.
 type MonitorController struct {
@@ -116,6 +135,9 @@ type MonitorController struct {
 	Monitor            Monitor
 	Commands           chan Command
 	TuningChan         chan provider.TuningOptions
+	tuningReqChan      chan tuningRequest
+	ShowQueryChan      chan string
+	ShowImageChan      chan showImageRequest
 	State              *MonitorState
 	Store              StoreInterface
 	fm                 *FileManager
@@ -124,9 +146,11 @@ type MonitorController struct {
 	processor          ImageProcessor
 	cancel             context.CancelFunc
 	isRunning          bool
+	actorDone          chan struct{}
 	OnWallpaperChanged func(img provider.Image, monitorID int)
 	OnFavoriteRequest  func(img provider.Image)
 	OnFetchRequest     func()
+	OnNotifyUser       func(title, message string)
 	IsGateSuppressed   func() bool
 	// ClaimImage atomically records imageID as shown on monitorID. Unless force
 	// is set, it returns false (and records nothing) when another monitor is
@@ -134,7 +158,93 @@ type MonitorController struct {
 	// Nil disables cross-monitor de-duplication.
 	ClaimImage           func(monitorID int, imageID string, force bool) bool
 	pendingUpdate        bool   // Flag to indicate Store content has changed
+	pendingShowQueryID   string // Actor-owned query ID awaiting immediate display on next store update
 	lastQueryFilterEpoch uint64 // Last observed Config.GetQueryFilterEpoch()
+	actorLocked          bool   // True strictly while mc.Run() holds mc.mu.Lock()
+
+	// Lossless 1-entry decoded master cache for rapid tuning/crop nudges (<= 24 MP only, guarded by mc.mu)
+	tuningCacheID          string
+	tuningCacheImg         image.Image
+	tuningCacheAt          time.Time
+	tuningCacheTTLOverride time.Duration
+}
+
+const (
+	maxTuningCachePixels = 24_000_000 // ~96 MB max temporary RGBA; giant 8K-12K museum masters skip cache
+	tuningCacheTTL       = 10 * time.Second
+)
+
+func shouldCacheTuningMaster(w, h int) bool {
+	if w <= 0 || h <= 0 {
+		return false
+	}
+	return int64(w)*int64(h) <= maxTuningCachePixels
+}
+
+func (mc *MonitorController) effectiveTuningCacheTTL() time.Duration {
+	if mc.tuningCacheTTLOverride > 0 {
+		return mc.tuningCacheTTLOverride
+	}
+	return tuningCacheTTL
+}
+
+func (mc *MonitorController) clearTuningCache() {
+	mc.tuningCacheID = ""
+	mc.tuningCacheImg = nil
+	mc.tuningCacheAt = time.Time{}
+}
+
+func (mc *MonitorController) evictExpiredTuningCache(now time.Time) {
+	if mc.tuningCacheImg != nil && !mc.tuningCacheAt.IsZero() && now.Sub(mc.tuningCacheAt) >= mc.effectiveTuningCacheTTL() {
+		mc.clearTuningCache()
+	}
+}
+
+func (mc *MonitorController) notifyUserAsync(title, message string) {
+	if fn := mc.OnNotifyUser; fn != nil {
+		go fn(title, message)
+	}
+}
+
+// ApplyTuningAndWait submits a dedicated tuningRequest to the monitor actor and blocks until
+// THIS request finishes (including early error/skip/FocusMode paths), or ctx/actor terminates.
+// Returns true only when the tuned derivative was actually rendered and applied to the OS desktop.
+func (mc *MonitorController) ApplyTuningAndWait(ctx context.Context, opts provider.TuningOptions) bool {
+	if mc == nil || mc.tuningReqChan == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	mc.mu.RLock()
+	running := mc.isRunning
+	stopped := mc.actorDone
+	mc.mu.RUnlock()
+	if !running {
+		return false
+	}
+
+	req := tuningRequest{
+		opts: opts,
+		done: make(chan bool, 1),
+	}
+
+	select {
+	case mc.tuningReqChan <- req:
+	case <-ctx.Done():
+		return false
+	case <-stopped:
+		return false
+	}
+
+	select {
+	case applied := <-req.done:
+		return applied
+	case <-ctx.Done():
+		return false
+	case <-stopped:
+		return false
+	}
 }
 
 // NewMonitorController creates a new actor for managing a specific monitor's state.
@@ -151,6 +261,9 @@ func NewMonitorController(id int, m Monitor, store StoreInterface, fm *FileManag
 		Monitor:              m,
 		Commands:             make(chan Command, 50),
 		TuningChan:           make(chan provider.TuningOptions, 50), // Buffer slightly more to prevent blocking during bursts
+		tuningReqChan:        make(chan tuningRequest, 8),
+		ShowQueryChan:        make(chan string, 16),
+		ShowImageChan:        make(chan showImageRequest, 8),
 		Store:                store,
 		fm:                   fm,
 		os:                   os,
@@ -167,34 +280,254 @@ func NewMonitorController(id int, m Monitor, store StoreInterface, fm *FileManag
 	}
 }
 
+// RequestShowQueryWhenReady arms the monitor actor to display the first eligible
+// wallpaper from queryID (immediately if cached, or upon the next store update).
+func (mc *MonitorController) RequestShowQueryWhenReady(queryID string) {
+	if mc == nil || mc.ShowQueryChan == nil {
+		return
+	}
+	select {
+	case mc.ShowQueryChan <- queryID:
+		return
+	default:
+		select {
+		case <-mc.ShowQueryChan:
+		default:
+		}
+		select {
+		case mc.ShowQueryChan <- queryID:
+		default:
+		}
+	}
+}
+
+func (mc *MonitorController) handleShowQuerySignal(queryID string) {
+	for {
+		select {
+		case newer := <-mc.ShowQueryChan:
+			queryID = newer
+		default:
+			mc.mu.Lock()
+			if mc.State.FocusMode {
+				mc.pendingShowQueryID = ""
+				mc.mu.Unlock()
+				return
+			}
+			mc.pendingShowQueryID = strings.TrimSpace(queryID)
+			if mc.pendingShowQueryID != "" {
+				mc.tryShowPendingQueryLocked()
+			}
+			mc.mu.Unlock()
+			return
+		}
+	}
+}
+
+// tryShowPendingQueryLocked attempts to apply an eligible unclaimed wallpaper from
+// pendingShowQueryID. Must only be called inside mc.Run() while holding mc.mu.Lock().
+func (mc *MonitorController) tryShowPendingQueryLocked() bool {
+	if mc.pendingShowQueryID == "" || mc.State.FocusMode || mc.Store == nil {
+		return false
+	}
+	if mc.cfg != nil {
+		q, ok := mc.cfg.GetQuery(mc.pendingShowQueryID)
+		if !ok || !q.Active {
+			mc.pendingShowQueryID = ""
+			return false
+		}
+	}
+	resKey := fmt.Sprintf("%dx%d", mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
+	eligible := mc.getEligibleBucketIDs(resKey)
+	for _, id := range eligible {
+		img, ok := mc.Store.GetByID(id)
+		if !ok || img.SourceQueryID != mc.pendingShowQueryID {
+			continue
+		}
+		if id == mc.State.CurrentID {
+			mc.pendingShowQueryID = ""
+			return true
+		}
+		if mc.ClaimImage != nil && !mc.ClaimImage(mc.ID, id, false) {
+			continue
+		}
+		if mc.showImage(id, img) {
+			mc.pendingShowQueryID = ""
+			mc.State.WaitingForImages = false
+			mc.State.ManualRecovery = false
+			mc.State.DuplicateFallback = false
+			return true
+		}
+	}
+	return false
+}
+
+// RequestShowImageNow asks the monitor actor to immediately display imageID from Store.
+// When mc.Run() is active, execution is serialized on the actor goroutine; returns true if applied.
+func (mc *MonitorController) RequestShowImageNow(ctx context.Context, imageID string) bool {
+	if mc == nil || strings.TrimSpace(imageID) == "" {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	mc.mu.RLock()
+	running := mc.isRunning
+	stopped := mc.actorDone
+	mc.mu.RUnlock()
+	if !running || mc.ShowImageChan == nil {
+		return mc.applyShowImageRequest(imageID)
+	}
+	req := showImageRequest{
+		id:   strings.TrimSpace(imageID),
+		done: make(chan bool, 1),
+	}
+	select {
+	case mc.ShowImageChan <- req:
+	case <-ctx.Done():
+		return false
+	case <-stopped:
+		return false
+	}
+	select {
+	case applied := <-req.done:
+		return applied
+	case <-ctx.Done():
+		return false
+	case <-stopped:
+		return false
+	}
+}
+
+func (mc *MonitorController) applyShowImageRequest(imageID string) bool {
+	mc.mu.Lock()
+	mc.actorLocked = true
+	defer func() {
+		mc.actorLocked = false
+		mc.mu.Unlock()
+	}()
+	id := strings.TrimSpace(imageID)
+	if id == "" || mc.State.FocusMode || mc.Store == nil {
+		return false
+	}
+	img, exists := mc.Store.GetByID(id)
+	if !exists {
+		return false
+	}
+	if mc.ClaimImage != nil {
+		mc.ClaimImage(mc.ID, id, true)
+	}
+	if mc.showImage(id, img) {
+		mc.pendingShowQueryID = ""
+		mc.State.WaitingForImages = false
+		mc.State.ManualRecovery = false
+		mc.State.DuplicateFallback = false
+		return true
+	}
+	return false
+}
+
+func (mc *MonitorController) handleShowImageRequest(req showImageRequest) {
+	applied := mc.applyShowImageRequest(req.id)
+	if req.done != nil {
+		select {
+		case req.done <- applied:
+		default:
+		}
+	}
+}
+
 // Start launches the actor loop.
 func (mc *MonitorController) Start() {
+	mc.mu.Lock()
 	if mc.isRunning {
+		mc.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	mc.cancel = cancel
 	mc.isRunning = true
-	go mc.Run(ctx)
+	done := make(chan struct{})
+	mc.actorDone = done
+	mc.mu.Unlock()
+	go func() {
+		defer close(done)
+		mc.Run(ctx)
+	}()
 }
 
 // Stop sends a signal to terminate the actor loop.
 func (mc *MonitorController) Stop() {
+	mc.mu.Lock()
+	wasRunning := mc.isRunning
 	if mc.cancel != nil {
 		mc.cancel()
 		mc.cancel = nil
 	}
 	mc.isRunning = false
+	if !wasRunning {
+		mc.clearTuningCache()
+	}
+	mc.mu.Unlock()
 }
 
 // Run starts the monitor controller's actor loop.
 func (mc *MonitorController) Run(ctx context.Context) {
 	log.Debugf("[Monitor %d] Controller started", mc.ID)
+	defer func() {
+		mc.mu.Lock()
+		mc.clearTuningCache()
+		mc.mu.Unlock()
+	}()
 
 	// Initial update channel
 	updateCh := mc.Store.GetUpdateChannel()
 	var deferredCmd *Command
 	commandsOpen := true
+
+	var cacheEvictTimer *time.Timer
+	var cacheEvictCh <-chan time.Time
+	defer func() {
+		if cacheEvictTimer != nil {
+			cacheEvictTimer.Stop()
+		}
+	}()
+
+	syncCacheEvictTimer := func() {
+		mc.mu.RLock()
+		hasCache := mc.tuningCacheImg != nil && !mc.tuningCacheAt.IsZero()
+		cachedAt := mc.tuningCacheAt
+		ttl := mc.effectiveTuningCacheTTL()
+		mc.mu.RUnlock()
+
+		if !hasCache {
+			if cacheEvictTimer != nil {
+				if !cacheEvictTimer.Stop() {
+					select {
+					case <-cacheEvictTimer.C:
+					default:
+					}
+				}
+			}
+			cacheEvictCh = nil
+			return
+		}
+		wait := ttl - time.Since(cachedAt)
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		if cacheEvictTimer == nil {
+			cacheEvictTimer = time.NewTimer(wait)
+		} else {
+			if !cacheEvictTimer.Stop() {
+				select {
+				case <-cacheEvictTimer.C:
+				default:
+				}
+			}
+			cacheEvictTimer.Reset(wait)
+		}
+		cacheEvictCh = cacheEvictTimer.C
+	}
 
 	processCmd := func(cmd Command) {
 		extraSkips := 0
@@ -218,15 +551,38 @@ func (mc *MonitorController) Run(ctx context.Context) {
 					break drainLoop
 				}
 			}
+		} else if cmd >= CmdAnchorAuto && cmd <= CmdAnchorBR && commandsOpen {
+		anchorDrainLoop:
+			for {
+				select {
+				case nextQueued, ok := <-mc.Commands:
+					if !ok {
+						commandsOpen = false
+						break anchorDrainLoop
+					}
+					if nextQueued >= CmdAnchorAuto && nextQueued <= CmdAnchorBR {
+						cmd = nextQueued // Latest anchor wins
+					} else {
+						c := nextQueued
+						deferredCmd = &c // Preserve following non-anchor command (e.g. CmdToggleFrame, CmdPauseOn)
+						break anchorDrainLoop
+					}
+				default:
+					break anchorDrainLoop
+				}
+			}
 		}
 
 		mc.mu.Lock()
+		mc.actorLocked = true
 		if !mc.State.FocusMode && extraSkips > 0 && len(mc.State.ShuffleIDs) > 0 {
 			mc.State.RandomPos = (mc.State.RandomPos + extraSkips) % len(mc.State.ShuffleIDs)
 			log.Debugf("[Monitor %d] Coalesced %d queued CmdNext burst presses", mc.ID, extraSkips)
 		}
 		mc.handleCommand(cmd)
+		mc.actorLocked = false
 		mc.mu.Unlock()
+		syncCacheEvictTimer()
 	}
 
 	var commandsCh <-chan Command = mc.Commands
@@ -257,7 +613,8 @@ func (mc *MonitorController) Run(ctx context.Context) {
 			updateCh = mc.Store.GetUpdateChannel()
 			mc.mu.Lock()
 			mc.pendingUpdate = true
-			if !mc.State.FocusMode {
+			appliedPending := mc.pendingShowQueryID != "" && !mc.State.FocusMode && mc.tryShowPendingQueryLocked()
+			if !appliedPending && !mc.State.FocusMode {
 				if mc.State.WaitingForImages {
 					log.Debugf("[Monitor %d] Store updated while starving. Retrying next(manual=%v)...", mc.ID, mc.State.ManualRecovery)
 					mc.next(mc.State.ManualRecovery)
@@ -268,21 +625,68 @@ func (mc *MonitorController) Run(ctx context.Context) {
 				}
 			}
 			mc.mu.Unlock()
+		case queryID, ok := <-mc.ShowQueryChan:
+			if !ok {
+				return
+			}
+			mc.handleShowQuerySignal(queryID)
+		case req, ok := <-mc.ShowImageChan:
+			if !ok {
+				return
+			}
+			mc.handleShowImageRequest(req)
 		case cmd, ok := <-commandsCh:
 			if !ok {
 				log.Debugf("[Monitor %d] Commands channel closed; stopping controller", mc.ID)
 				return
 			}
 			processCmd(cmd)
-		case tuning, ok := <-mc.TuningChan:
+		case req, ok := <-mc.tuningReqChan:
 			if !ok {
 				return
 			}
 			mc.mu.Lock()
+			mc.actorLocked = true
+			applied := false
+			if !mc.State.FocusMode {
+				applied = mc.reprocessWithTuning(req.opts)
+			}
+			mc.actorLocked = false
+			mc.mu.Unlock()
+			if req.done != nil {
+				req.done <- applied
+			}
+			syncCacheEvictTimer()
+		case tuning, ok := <-mc.TuningChan:
+			if !ok {
+				return
+			}
+		tuningDrainLoop:
+			for {
+				select {
+				case newer, ok2 := <-mc.TuningChan:
+					if !ok2 {
+						break tuningDrainLoop
+					}
+					tuning = newer
+				default:
+					break tuningDrainLoop
+				}
+			}
+			mc.mu.Lock()
+			mc.actorLocked = true
 			if !mc.State.FocusMode {
 				mc.reprocessWithTuning(tuning)
 			}
+			mc.actorLocked = false
 			mc.mu.Unlock()
+			syncCacheEvictTimer()
+		case <-cacheEvictCh:
+			cacheEvictCh = nil
+			mc.mu.Lock()
+			mc.evictExpiredTuningCache(time.Now())
+			mc.mu.Unlock()
+			syncCacheEvictTimer()
 		}
 	}
 }
@@ -292,6 +696,7 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 
 	switch cmd {
 	case CmdFocusModeOn:
+		mc.pendingShowQueryID = ""
 		mc.enterFocusMode()
 		return
 	case CmdFocusModeOff:
@@ -317,6 +722,7 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 
 	switch cmd {
 	case CmdNext:
+		mc.pendingShowQueryID = ""
 		if !mc.State.FocusMode {
 			mc.next(true)
 		}
@@ -325,13 +731,17 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 			mc.next(false)
 		}
 	case CmdPrev:
+		mc.pendingShowQueryID = ""
 		if !mc.State.FocusMode {
 			mc.prev()
 		}
 	case CmdDelete:
+		mc.pendingShowQueryID = ""
 		if !mc.State.FocusMode {
 			mc.deleteCurrent()
 		}
+	case CmdBlock:
+		mc.pendingShowQueryID = ""
 	case CmdFavorite:
 		if !mc.State.FocusMode {
 			mc.toggleFavorite()
@@ -350,11 +760,84 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 		mc.State.TuningInProgress = true
 	case CmdTuningEnd:
 		mc.State.TuningInProgress = false
+		mc.clearTuningCache()
+	case CmdEvictTuningCache:
+		mc.clearTuningCache()
+	case CmdToggleFrame:
+		mc.setVirtualFrameModeLocked(0)
+	case CmdFrameOn:
+		mc.setVirtualFrameModeLocked(1)
+	case CmdFrameOff:
+		mc.setVirtualFrameModeLocked(-1)
 	}
+}
+
+func (mc *MonitorController) setVirtualFrameModeLocked(mode int) {
+	if mc.State.FocusMode {
+		return
+	}
+	if mc.cfg != nil {
+		if !mc.cfg.GetEditionPolicy().IsFrameToggleShortcutAllowed() {
+			return
+		}
+		if mc.cfg.GetSmartFitMode() == SmartFitOff {
+			mc.notifyUserAsync(i18n.T("Virtual Museum Frame"), i18n.T("Enable Smart Fit to use Virtual Framing"))
+			return
+		}
+	}
+	img := mc.State.CurrentImage
+	monW, monH := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
+	if img.ID == "" || monW <= 0 || monH <= 0 {
+		return
+	}
+
+	resKey := fmt.Sprintf("%dx%d", monW, monH)
+	opts := img.GetTuning(resKey)
+	autoFramed := img.ProcessingFlags["VirtualFramed:"+resKey]
+	currentlyFramed := opts.FrameOverride == provider.FrameOverrideForceOn ||
+		(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
+
+	var wantOn bool
+	switch {
+	case mode > 0:
+		if currentlyFramed {
+			return
+		}
+		wantOn = true
+	case mode < 0:
+		if !currentlyFramed {
+			return
+		}
+		wantOn = false
+	default:
+		wantOn = !currentlyFramed
+	}
+
+	if !wantOn {
+		if mc.processor != nil {
+			if err := mc.processor.CheckCompatibility(img.Width, img.Height, monW, monH); err != nil {
+				log.Debugf("[Monitor %d] Frame toggle OFF refused (aspect locked): %v", mc.ID, err)
+				// Single-monitor toggle (mode == 0) notifies directly; All-Displays CmdFrameOff (mode < 0)
+				// emits a single combined notification in DispatchToggleVirtualFrame(-1).
+				if mode == 0 {
+					mc.notifyUserAsync(
+						i18n.T("Virtual Museum Frame"),
+						i18n.Tf("Display {{.ID}}: Frame Required (Aspect Ratio)", map[string]any{"ID": mc.ID + 1}),
+					)
+				}
+				return
+			}
+		}
+		opts.FrameOverride = provider.FrameOverrideForceOff
+	} else {
+		opts.FrameOverride = provider.FrameOverrideForceOn
+	}
+	mc.reprocessWithTuning(opts)
 }
 
 func (mc *MonitorController) enterFocusMode() {
 	mc.State.FocusMode = true
+	mc.clearTuningCache()
 	focusPath, err := ensureFocusModeImageFile(mc.fm, mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
 	if err != nil {
 		log.Printf("[ERROR] [Monitor %d] Failed to prepare Focus Mode wallpaper: %v", mc.ID, err)
@@ -635,15 +1118,120 @@ func (mc *MonitorController) reconcileShuffle(bucketIDs []string) {
 
 // rebuildShuffle performs a full shuffle of all IDs and resets position to 0.
 // Used on: initial build, deck exhaustion, pool shrinkage.
+func (mc *MonitorController) resolveRotationGroupsForShuffle(ids []string, mode RotationBalanceMode) map[string]string {
+	if len(ids) <= 1 || mode == RotationBalanceUnweighted {
+		return nil
+	}
+	if mc.Store != nil {
+		if gs, ok := mc.Store.(interface {
+			RotationGroupsForIDs([]string, RotationBalanceMode) map[string]string
+		}); ok {
+			return gs.RotationGroupsForIDs(ids, mode)
+		}
+		if mode == RotationBalanceSource {
+			if ps, ok := mc.Store.(interface {
+				ProvidersForIDs([]string) map[string]string
+			}); ok {
+				return ps.ProvidersForIDs(ids)
+			}
+		}
+		if mode == RotationBalanceQuery {
+			out := make(map[string]string, len(ids))
+			for _, id := range ids {
+				if img, ok := mc.Store.GetByID(id); ok {
+					out[id] = effectiveImageRotationGroupKey(img, RotationBalanceQuery)
+				} else {
+					out[id] = inferProviderFromID(id)
+				}
+			}
+			return out
+		}
+	}
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		out[id] = inferProviderFromID(id)
+	}
+	return out
+}
+
+func buildProviderBalancedDeck(ids []string, provByID map[string]string) []string {
+	n := len(ids)
+	if n <= 1 {
+		out := make([]string, n)
+		copy(out, ids)
+		return out
+	}
+
+	groups := make(map[string][]string)
+	provs := make([]string, 0, 8)
+	maxLen := 0
+	for _, id := range ids {
+		p := provByID[id]
+		if _, exists := groups[p]; !exists {
+			provs = append(provs, p)
+		}
+		groups[p] = append(groups[p], id)
+		if len(groups[p]) > maxLen {
+			maxLen = len(groups[p])
+		}
+	}
+
+	if len(provs) <= 1 {
+		shuffled := make([]string, n)
+		copy(shuffled, ids)
+		rand.Shuffle(n, func(i, j int) {
+			shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
+		})
+		return shuffled
+	}
+
+	for _, p := range provs {
+		g := groups[p]
+		rand.Shuffle(len(g), func(i, j int) {
+			g[i], g[j] = g[j], g[i]
+		})
+	}
+
+	type roundItem struct {
+		prov string
+		id   string
+	}
+	deck := make([]string, 0, n)
+	lastProv := ""
+	round := make([]roundItem, 0, len(provs))
+
+	for r := 0; r < maxLen; r++ {
+		round = round[:0]
+		for _, p := range provs {
+			if r < len(groups[p]) {
+				round = append(round, roundItem{prov: p, id: groups[p][r]})
+			}
+		}
+		rand.Shuffle(len(round), func(i, j int) {
+			round[i], round[j] = round[j], round[i]
+		})
+		if len(round) > 1 && len(deck) > 0 && round[0].prov == lastProv {
+			for k := 1; k < len(round); k++ {
+				if round[k].prov != lastProv {
+					round[0], round[k] = round[k], round[0]
+					break
+				}
+			}
+		}
+		for _, item := range round {
+			deck = append(deck, item.id)
+		}
+		lastProv = round[len(round)-1].prov
+	}
+	return deck
+}
+
 func (mc *MonitorController) rebuildShuffle(ids []string) {
-	shuffled := make([]string, len(ids))
-	copy(shuffled, ids)
-
-	rand.Shuffle(len(shuffled), func(i, j int) {
-		shuffled[i], shuffled[j] = shuffled[j], shuffled[i]
-	})
-
-	mc.State.ShuffleIDs = shuffled
+	mode := RotationBalanceSource
+	if mc.cfg != nil {
+		mode = mc.cfg.GetRotationBalanceMode()
+	}
+	mc.State.ShuffleIDs = buildProviderBalancedDeck(ids, mc.resolveRotationGroupsForShuffle(ids, mode))
 	mc.State.RandomPos = 0
 	mc.State.CyclePrefetchTriggered = false
 }
@@ -746,8 +1334,13 @@ func (mc *MonitorController) updateShuffle() {
 	// Get current active bucket (filtered by per-display query targeting)
 	bucketIDs := mc.getEligibleBucketIDs(resKey)
 
-	// Rebuild shuffle with new config state
+	// Rebuild shuffle with new config state and synchronize filter/update tracking
+	// so the next manual/automatic rotation skips redundant O(N) reconcileShuffle scans.
 	mc.rebuildShuffle(bucketIDs)
+	mc.pendingUpdate = false
+	if mc.cfg != nil {
+		mc.lastQueryFilterEpoch = mc.cfg.GetQueryFilterEpoch()
+	}
 
 	// Note: We do NOT force a wallpaper change here (CmdNext) to avoid jarring the user.
 	// The next automatic or manual change will pick from the new order.
@@ -788,6 +1381,7 @@ func (mc *MonitorController) deleteCurrent() {
 	if img.ID == "" {
 		return
 	}
+	mc.clearTuningCache()
 	log.Printf("[Monitor %d] Deleting image %s", mc.ID, img.ID)
 	// 1. Mark as blocked/deleted in store
 	mc.Store.Remove(img.ID)
@@ -826,6 +1420,9 @@ func (mc *MonitorController) syncState() {
 }
 
 func (mc *MonitorController) applyImage(img provider.Image) bool {
+	if mc.tuningCacheID != "" && mc.tuningCacheID != img.ID {
+		mc.clearTuningCache()
+	}
 	// Determine resolution-specific path
 	path := img.FilePath
 	if len(img.DerivativePaths) > 0 {
@@ -903,23 +1500,23 @@ func (mc *MonitorController) applyImage(img provider.Image) bool {
 
 // reprocessWithTuning updates the tuning options on the current image, re-runs FitImage,
 // and sets the resulting derivative as the wallpaper.
-func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
-	img := mc.State.CurrentImage
+// When invoked from mc.Run() (mc.actorLocked == true), it snapshots deep-copied state under mc.mu,
+// releases mc.mu across heavy image decode / FitImage / disk I/O / OS SetWallpaper so concurrent
+// readers (SnapshotHUDMonitors, tray menu, MCP) never stall, and re-acquires mc.mu to commit results.
+func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) bool {
+	img := cloneImage(mc.State.CurrentImage)
 	if img.ID == "" {
 		log.Printf("[Monitor %d] Cannot reprocess tuning: no current image", mc.ID)
-		return
+		return false
 	}
 
 	log.Printf("[Monitor %d] Reprocessing with tuning %v for image %s", mc.ID, opts, img.ID)
 
-	// 1. Update tuning in image metadata for this monitor's resolution and persist
-	resKey := fmt.Sprintf("%dx%d", mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
-	mc.Store.SetTuningOptions(img.ID, resKey, opts)
+	width, height := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
+	resKey := fmt.Sprintf("%dx%d", width, height)
 
-	// Mirror the tuning change into the local image copy so that
-	// mc.State.CurrentImage stays in sync with the store. Without this,
-	// the tuning popup would show the stale (pre-change) tuning until
-	// the user navigates away and back.
+	// 1. Prepare updated tuning on our private image clone without mutating mc.State.CurrentImage
+	// prematurely before FitImage / Save / SetWallpaper actually finish applying it.
 	if img.Tuning == nil {
 		img.Tuning = make(map[string]provider.TuningOptions)
 	}
@@ -929,32 +1526,57 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	} else {
 		img.Tuning[resKey] = opts
 	}
-	mc.State.CurrentImage = img
 
-	// 2. Find master path
-	ext := filepath.Ext(img.FilePath)
-	if ext == "" {
-		ext = ".jpg"
-	}
-	masterPath, err := mc.fm.GetMasterPath(img.ID, ext)
-	if err != nil {
-		log.Printf("[ERROR] [Monitor %d] Failed to get master path: %v", mc.ID, err)
-		return
-	}
-	if _, err := os.Stat(masterPath); os.IsNotExist(err) {
-		log.Printf("[ERROR] [Monitor %d] Master file missing: %s", mc.ID, masterPath)
-		return
+	now := time.Now()
+	mc.evictExpiredTuningCache(now)
+	var srcImg image.Image
+	if mc.tuningCacheImg != nil && mc.tuningCacheID == img.ID {
+		srcImg = mc.tuningCacheImg
+		mc.tuningCacheAt = now
 	}
 
-	// 3. Open and decode master
-	srcImg, err := imaging.Open(masterPath)
-	if err != nil {
-		log.Printf("[ERROR] [Monitor %d] Failed to open master: %v", mc.ID, err)
-		return
+	canUnlock := mc.actorLocked
+	reLocked := false
+	relock := func() {
+		if canUnlock && !reLocked {
+			mc.mu.Lock()
+			mc.actorLocked = true
+			reLocked = true
+		}
+	}
+	if canUnlock {
+		mc.actorLocked = false
+		mc.mu.Unlock()
+		defer relock()
 	}
 
-	// 4. Re-run FitImage with new tuning
-	width, height := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
+	mc.Store.SetTuningOptions(img.ID, resKey, opts)
+	if mc.cfg != nil {
+		mc.cfg.SetImageTuning(img.ID, resKey, opts)
+	}
+
+	// 2. Open and decode master when not already in the <= 24 MP lossless cache
+	decodedFromDisk := false
+	if srcImg == nil {
+		masterPath, err := mc.resolveTuningMasterPath(img, resKey)
+		if err != nil {
+			log.Printf("[ERROR] [Monitor %d] Master file missing for %s: %v", mc.ID, img.ID, err)
+			if mc.OnFetchRequest != nil {
+				mc.OnFetchRequest()
+			}
+			return false
+		}
+
+		var openErr error
+		srcImg, openErr = imaging.Open(masterPath)
+		if openErr != nil {
+			log.Printf("[ERROR] [Monitor %d] Failed to open master: %v", mc.ID, openErr)
+			return false
+		}
+		decodedFromDisk = true
+	}
+
+	// 3. Re-run FitImage with new tuning (outside mc.mu when running in actor loop)
 	ctx := context.Background()
 	virtualFramed := false
 	virtualMatted := false
@@ -965,10 +1587,8 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 	processedImg, err := mc.processor.FitImage(ctx, srcImg, width, height, opts)
 	if err != nil {
 		log.Printf("[ERROR] [Monitor %d] FitImage failed with tuning %v: %v", mc.ID, opts, err)
-		return
+		return false
 	}
-
-	resKey = fmt.Sprintf("%dx%d", width, height)
 
 	// Keep the UI sync state fresh by tracking if VirtualFramer actually framed/matted it
 	if img.ProcessingFlags == nil {
@@ -991,39 +1611,88 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) {
 		flagStore.SetVirtualFramingFlags(img.ID, resKey, virtualFramed, virtualMatted)
 	}
 
-	// 5. Determine derivative path and overwrite
+	// 4. Determine derivative path and overwrite in-place preserving format
+	// (.png stays lossless .png; .jpg/.jpeg stays Q95 .jpg/.jpeg).
 	derivPath := ""
-	if p, ok := img.DerivativePaths[resKey]; ok {
+	if p, ok := img.DerivativePaths[resKey]; ok && p != "" {
 		derivPath = p
-	} else if p, ok := img.DerivativePaths["primary"]; ok {
+	} else if p, ok := img.DerivativePaths["primary"]; ok && p != "" {
 		derivPath = p
 	}
 	if derivPath == "" {
 		log.Printf("[ERROR] [Monitor %d] No derivative path found for %s", mc.ID, resKey)
-		return
+		return false
 	}
 
-	// Remove old derivative before writing new one to force a new filesystem
-	// inode. On macOS/APFS, imaging.Save → os.Create truncates in-place (same
-	// inode), and the OS serves stale cached image data. Deleting first ensures
-	// os.Create allocates a new inode, bypassing all file-level caching.
-	os.Remove(derivPath) // Ignore error — file may not exist yet
+	// Remove old derivative before writing new one (and write via saveImageAtomic)
+	// so macOS/APFS always allocates a new filesystem inode and bypasses file-level caching.
+	_ = os.Remove(derivPath)
 
-	if err := imaging.Save(processedImg, derivPath); err != nil {
+	if err := saveImageAtomic(context.Background(), processedImg, derivPath); err != nil {
 		log.Printf("[ERROR] [Monitor %d] Failed to save derivative: %v", mc.ID, err)
-		return
+		return false
 	}
-	now := time.Now()
+	now = time.Now()
 	_ = os.Chtimes(derivPath, now, now)
 
-	// 6. Set wallpaper
-	mc.State.CurrentImage = img
+	// Keep any canonical Favorites/source sibling derivative on disk pixel-synchronized
+	// from this single FitImage render so switching sources never shows a stale unframed copy.
+	if sibStore, ok := mc.Store.(interface {
+		GetCanonicalSiblingDerivativePaths(id, resKey, excludePath string) []string
+	}); ok {
+		for _, sibPath := range sibStore.GetCanonicalSiblingDerivativePaths(img.ID, resKey, derivPath) {
+			if strings.EqualFold(filepath.Ext(sibPath), filepath.Ext(derivPath)) {
+				_ = os.Remove(sibPath)
+				if err := saveImageAtomic(context.Background(), processedImg, sibPath); err == nil {
+					_ = os.Chtimes(sibPath, now, now)
+				}
+			}
+		}
+	}
+
+	// 5. Set wallpaper (still serialized on mc.Run()'s single actor goroutine)
+	setOK := true
 	if err := mc.os.SetWallpaper(derivPath, mc.ID); err != nil {
 		log.Printf("[ERROR] [Monitor %d] Failed to set wallpaper: %v", mc.ID, err)
+		setOK = false
 	}
+
+	// 6. Re-acquire mc.mu to commit lossless tuning cache and final CurrentImage metadata
+	// only if the monitor hasn't transitioned to a different image or FocusMode while unlocked.
+	relock()
+	if mc.State.FocusMode || mc.State.CurrentImage.ID != img.ID {
+		return setOK
+	}
+	if decodedFromDisk && srcImg != nil {
+		b := srcImg.Bounds()
+		if shouldCacheTuningMaster(b.Dx(), b.Dy()) {
+			mc.tuningCacheID = img.ID
+			mc.tuningCacheImg = srcImg
+			mc.tuningCacheAt = time.Now()
+		} else {
+			mc.clearTuningCache()
+		}
+	}
+	mc.State.CurrentImage = cloneImage(img)
 
 	// 7. Refresh tray menu
 	if mc.OnWallpaperChanged != nil {
 		mc.OnWallpaperChanged(img, mc.ID)
 	}
+	return setOK
+}
+
+func (mc *MonitorController) resolveTuningMasterPath(img provider.Image, resKey string) (string, error) {
+	if mc.fm != nil {
+		if masterPath, err := mc.fm.ResolveMasterPath(img.ID); err == nil {
+			return masterPath, nil
+		}
+	}
+	if img.FilePath != "" &&
+		img.FilePath != img.DerivativePaths[resKey] &&
+		img.FilePath != img.DerivativePaths["primary"] &&
+		fileExistsRegular(img.FilePath) {
+		return img.FilePath, nil
+	}
+	return "", os.ErrNotExist
 }

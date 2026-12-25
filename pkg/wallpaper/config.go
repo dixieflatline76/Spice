@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/asset"
 	"github.com/dixieflatline76/Spice/v3/config"
 	"github.com/dixieflatline76/Spice/v3/pkg/activity"
+	"github.com/dixieflatline76/Spice/v3/pkg/api"
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/zalando/go-keyring"
@@ -77,16 +79,24 @@ type Config struct {
 	Tuning                  TuningConfig       `json:"-"`
 
 	// Callbacks
-	QueryRemovedCallback      func(queryID string) `json:"-"`
-	QueryDisabledCallback     func(queryID string) `json:"-"`
-	QueryEnabledCallback      func(queryID string) `json:"-"`
-	FavoritesClearedCallback  func()               `json:"-"`
-	ShortcutsDisabled         bool                 `json:"-"`
-	TargetedShortcutsDisabled bool                 `json:"-"`
-	WallhavenSyncEnabled      bool                 `json:"-"`
-	MonitorPauseStates        map[string]bool      `json:"monitor_pause_states"`
-	KnownMonitors             map[string]string    `json:"known_monitors,omitempty"`
-	GameProcesses             []string             `json:"game_processes,omitempty"`
+	QueryRemovedCallback      func(queryID string)                         `json:"-"`
+	QueryDisabledCallback     func(queryID string)                         `json:"-"`
+	QueryEnabledCallback      func(queryID string)                         `json:"-"`
+	FavoritesClearedCallback  func()                                       `json:"-"`
+	ShortcutsDisabled         bool                                         `json:"-"`
+	TargetedShortcutsDisabled bool                                         `json:"-"`
+	PowerHUDEnabled           bool                                         `json:"power_hud_enabled"`
+	PowerHUDEnabledSet        bool                                         `json:"power_hud_enabled_set,omitempty"`
+	PowerHUDTimeoutSeconds    float64                                      `json:"power_hud_timeout_seconds,omitempty"`
+	Stage2TriggerPreset       string                                       `json:"stage2_trigger_preset,omitempty"`
+	Tier1DisabledActions      []string                                     `json:"tier1_disabled_actions,omitempty"`
+	MCPAccessMode             string                                       `json:"mcp_access_mode,omitempty"`
+	MCPPort                   int                                          `json:"mcp_port,omitempty"`
+	WallhavenSyncEnabled      bool                                         `json:"-"`
+	MonitorPauseStates        map[string]bool                              `json:"monitor_pause_states"`
+	KnownMonitors             map[string]string                            `json:"known_monitors,omitempty"`
+	GameProcesses             []string                                     `json:"game_processes,omitempty"`
+	ImageTuning               map[string]map[string]provider.TuningOptions `json:"image_tuning,omitempty"`
 	editionPolicy             EditionPolicy
 }
 
@@ -118,6 +128,67 @@ func GetVirtualFramingModes() []string {
 		FramingBalanced.String(),
 		FramingAggressive.String(),
 	}
+}
+
+// RotationBalanceMode controls how screen time (shuffle turns) and cache eviction slots are shared.
+type RotationBalanceMode int
+
+const (
+	RotationBalanceSource     RotationBalanceMode = 0 // Equal screen time & cache quota per active source/provider (default)
+	RotationBalanceQuery      RotationBalanceMode = 1 // Equal screen time & cache quota per individual collection/topic/folder
+	RotationBalanceUnweighted RotationBalanceMode = 2 // Combined Pool: flat uniform random shuffle & oldest-first FIFO eviction
+)
+
+func (m RotationBalanceMode) String() string {
+	switch m {
+	case RotationBalanceSource:
+		return i18n.T("Balance by Source")
+	case RotationBalanceQuery:
+		return i18n.T("Balance by Collection")
+	case RotationBalanceUnweighted:
+		return i18n.T("Combined Pool")
+	default:
+		return i18n.T("Unknown")
+	}
+}
+
+// GetRotationBalanceModes returns the localized display labels for RotationBalanceMode.
+func GetRotationBalanceModes() []string {
+	return []string{
+		RotationBalanceSource.String(),
+		RotationBalanceQuery.String(),
+		RotationBalanceUnweighted.String(),
+	}
+}
+
+func normalizeRotationBalanceMode(raw int) RotationBalanceMode {
+	mode := RotationBalanceMode(raw)
+	if mode < RotationBalanceSource || mode > RotationBalanceUnweighted {
+		return RotationBalanceSource
+	}
+	return mode
+}
+
+// GetRotationBalanceMode returns the configured source mix mode (default: RotationBalanceSource).
+func (c *Config) GetRotationBalanceMode() RotationBalanceMode {
+	if c == nil || c.Preferences == nil {
+		return RotationBalanceSource
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return normalizeRotationBalanceMode(c.IntWithFallback(RotationBalancePrefKey, int(RotationBalanceSource)))
+}
+
+// SetRotationBalanceMode clamps and persists the source mix mode.
+func (c *Config) SetRotationBalanceMode(mode RotationBalanceMode) {
+	if c == nil || c.Preferences == nil {
+		return
+	}
+	clamped := normalizeRotationBalanceMode(int(mode))
+	c.mu.Lock()
+	c.SetInt(RotationBalancePrefKey, int(clamped))
+	c.queryFilterEpoch.Add(1)
+	c.mu.Unlock()
 }
 
 type VirtualWallMode int
@@ -213,19 +284,26 @@ func newConfig(p Preferences, policy EditionPolicy) *Config {
 		u = &user.User{Uid: uid, Username: username}
 	}
 	cfg := &Config{
-		Preferences:        p,
-		Queries:            make([]ImageQuery, 0),
-		ImageQueries:       make([]ImageQuery, 0),
-		PexelsQueries:      make([]ImageQuery, 0),
-		assetMgr:           asset.NewManager(),
-		AvoidSet:           make(map[string]bool),
-		MonitorPauseStates: make(map[string]bool),
-		KnownMonitors:      make(map[string]string),
-		GameProcesses:      make([]string, 0),
-		userid:             u.Uid,
-		secretCache:        make(map[string]string),
-		Tuning:             LoadTuningConfig(config.GetWorkingDir()),
-		editionPolicy:      policy,
+		Preferences:            p,
+		Queries:                make([]ImageQuery, 0),
+		ImageQueries:           make([]ImageQuery, 0),
+		PexelsQueries:          make([]ImageQuery, 0),
+		assetMgr:               asset.NewManager(),
+		AvoidSet:               make(map[string]bool),
+		MonitorPauseStates:     make(map[string]bool),
+		KnownMonitors:          make(map[string]string),
+		GameProcesses:          make([]string, 0),
+		ImageTuning:            make(map[string]map[string]provider.TuningOptions),
+		PowerHUDEnabled:        true,
+		PowerHUDEnabledSet:     true,
+		PowerHUDTimeoutSeconds: DefaultPowerHUDTimeoutSeconds,
+		Tier1DisabledActions:   make([]string, 0),
+		MCPAccessMode:          string(api.MCPAccessDisabled),
+		MCPPort:                api.DefaultMCPPort,
+		userid:                 u.Uid,
+		secretCache:            make(map[string]string),
+		Tuning:                 LoadTuningConfig(config.GetWorkingDir()),
+		editionPolicy:          policy,
 	}
 	// Load config from file
 	if err := cfg.loadFromPrefs(); err != nil {
@@ -315,6 +393,15 @@ func (c *Config) loadFromPrefs() error {
 		c.VirtualFramingFallback = c.VirtualFramingMode != FramingOff
 	}
 
+	if !c.PowerHUDEnabledSet {
+		c.PowerHUDEnabled = true
+		c.PowerHUDEnabledSet = true
+	}
+	c.PowerHUDTimeoutSeconds = normalizePowerHUDTimeoutSeconds(c.PowerHUDTimeoutSeconds)
+	c.Tier1DisabledActions = normalizeActionIDs(c.Tier1DisabledActions)
+	c.MCPAccessMode = string(api.NormalizeMCPAccessMode(c.MCPAccessMode))
+	c.MCPPort = api.NormalizeMCPPort(c.MCPPort)
+
 	// Execute Migration Chain
 	migrations := NewMigrationChain()
 	if err := migrations.Execute(c); err != nil {
@@ -338,6 +425,7 @@ func (c *Config) loadFromPrefs() error {
 	if c.KnownMonitors == nil {
 		c.KnownMonitors = make(map[string]string)
 	}
+	c.ImageTuning = normalizePersistedImageTuning(c.ImageTuning)
 	for i := range c.Queries {
 		c.Queries[i].TargetMonitors = normalizeTargetMonitors(c.Queries[i].TargetMonitors)
 	}
@@ -696,7 +784,7 @@ func (c *Config) InAvoidSet(id string) bool {
 	return found
 }
 
-// AddToAvoidSet adds the given ID to the avoid set
+// AddToAvoidSet adds the given ID to the avoid set and removes any persisted per-image tuning.
 func (c *Config) AddToAvoidSet(id string) {
 	c.avoidMap.Store(id, true)
 	c.mu.Lock()
@@ -705,6 +793,9 @@ func (c *Config) AddToAvoidSet(id string) {
 		c.AvoidSet = make(map[string]bool)
 	}
 	c.AvoidSet[id] = true
+	if len(c.ImageTuning) > 0 {
+		delete(c.ImageTuning, canonicalWallpaperID(id))
+	}
 	c.save()
 }
 
@@ -1161,6 +1252,9 @@ func (c *Config) GetFaceCropEnabled() bool {
 
 // GetShortcutsDisabled returns the hotkey disabled preference.
 func (c *Config) GetShortcutsDisabled() bool {
+	if c == nil {
+		return false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.BoolWithFallback(ShortcutsDisabledPrefKey, false) // Default: active
@@ -1168,6 +1262,9 @@ func (c *Config) GetShortcutsDisabled() bool {
 
 // SetShortcutsDisabled sets whether hotkeys are disabled.
 func (c *Config) SetShortcutsDisabled(disabled bool) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.SetBool(ShortcutsDisabledPrefKey, disabled)
@@ -1185,6 +1282,209 @@ func (c *Config) GetTargetedShortcutsDisabled() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.BoolWithFallback(TargetedShortcutsDisabledPrefKey, true) // Default: disabled
+}
+
+// IsPowerHUDEnabled reports whether the Stage 2 per-display Power HUD bar is enabled.
+func (c *Config) IsPowerHUDEnabled() bool {
+	if c == nil {
+		return true
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.PowerHUDEnabledSet {
+		return true
+	}
+	return c.PowerHUDEnabled
+}
+
+// SetPowerHUDEnabled updates whether the Stage 2 per-display Power HUD bar is enabled.
+func (c *Config) SetPowerHUDEnabled(enabled bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.PowerHUDEnabled = enabled
+	c.PowerHUDEnabledSet = true
+	c.save()
+}
+
+// Quick bar auto-close timeout bounds (seconds) in 0.5s binary-exact increments.
+const (
+	DefaultPowerHUDTimeoutSeconds = 3.5
+	MinPowerHUDTimeoutSeconds     = 2.0
+	MaxPowerHUDTimeoutSeconds     = 5.0
+	PowerHUDTimeoutStepSeconds    = 0.5
+)
+
+func normalizePowerHUDTimeoutSeconds(sec float64) float64 {
+	if math.IsNaN(sec) || math.IsInf(sec, 0) || sec <= 0 {
+		return DefaultPowerHUDTimeoutSeconds
+	}
+	if sec < MinPowerHUDTimeoutSeconds {
+		return MinPowerHUDTimeoutSeconds
+	}
+	if sec > MaxPowerHUDTimeoutSeconds {
+		return MaxPowerHUDTimeoutSeconds
+	}
+	return math.Round(sec/PowerHUDTimeoutStepSeconds) * PowerHUDTimeoutStepSeconds
+}
+
+// GetPowerHUDTimeoutSeconds returns the normalized quick bar idle auto-close timeout in seconds.
+func (c *Config) GetPowerHUDTimeoutSeconds() float64 {
+	if c == nil {
+		return DefaultPowerHUDTimeoutSeconds
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return normalizePowerHUDTimeoutSeconds(c.PowerHUDTimeoutSeconds)
+}
+
+// SetPowerHUDTimeoutSeconds clamps/snaps the quick bar idle timeout to [2.0, 5.0] in 0.5s steps and persists it.
+func (c *Config) SetPowerHUDTimeoutSeconds(sec float64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.PowerHUDTimeoutSeconds = normalizePowerHUDTimeoutSeconds(sec)
+	c.save()
+}
+
+// GetStage2TriggerPreset returns the persisted Stage 2 summon trigger preset ID (empty means platform default).
+func (c *Config) GetStage2TriggerPreset() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Stage2TriggerPreset
+}
+
+// SetStage2TriggerPreset persists the chosen Stage 2 summon trigger preset ID.
+func (c *Config) SetStage2TriggerPreset(preset string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Stage2TriggerPreset = strings.TrimSpace(preset)
+	c.save()
+}
+
+// GetTier1DisabledActions returns a copy of the disabled Stage 1 action IDs.
+func (c *Config) GetTier1DisabledActions() []string {
+	if c == nil {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	out := make([]string, len(c.Tier1DisabledActions))
+	copy(out, c.Tier1DisabledActions)
+	return out
+}
+
+// IsTier1ActionEnabled reports whether a Stage 1 action ID (e.g. "frame", "favorite") is enabled.
+func (c *Config) IsTier1ActionEnabled(actionID string) bool {
+	if c == nil {
+		return true
+	}
+	norm := strings.ToLower(strings.TrimSpace(actionID))
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, d := range c.Tier1DisabledActions {
+		if d == norm {
+			return false
+		}
+	}
+	return true
+}
+
+// SetTier1ActionEnabled enables or disables one Stage 1 action ID and persists to config JSON.
+func (c *Config) SetTier1ActionEnabled(actionID string, enabled bool) {
+	if c == nil {
+		return
+	}
+	norm := strings.ToLower(strings.TrimSpace(actionID))
+	if norm == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	filtered := make([]string, 0, len(c.Tier1DisabledActions)+1)
+	for _, d := range c.Tier1DisabledActions {
+		if d != norm {
+			filtered = append(filtered, d)
+		}
+	}
+	if !enabled {
+		filtered = append(filtered, norm)
+	}
+	c.Tier1DisabledActions = normalizeActionIDs(filtered)
+	c.save()
+}
+
+func normalizeActionIDs(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		norm := strings.ToLower(strings.TrimSpace(s))
+		if norm == "" || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// GetMCPAccessMode returns the persisted MCP server access mode, clamped to Disabled in Spice Lite.
+func (c *Config) GetMCPAccessMode() api.MCPAccessMode {
+	if c == nil {
+		return api.MCPAccessDisabled
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.editionPolicy.IsMCPAllowed() {
+		return api.MCPAccessDisabled
+	}
+	return api.NormalizeMCPAccessMode(c.MCPAccessMode)
+}
+
+// SetMCPAccessMode normalizes and persists the MCP server access mode.
+func (c *Config) SetMCPAccessMode(mode api.MCPAccessMode) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.MCPAccessMode = string(api.NormalizeMCPAccessMode(string(mode)))
+	c.save()
+}
+
+// GetMCPPort returns the persisted MCP server TCP port (normalized to DefaultMCPPort if unset/invalid).
+func (c *Config) GetMCPPort() int {
+	if c == nil {
+		return api.DefaultMCPPort
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return api.NormalizeMCPPort(c.MCPPort)
+}
+
+// SetMCPPort normalizes and persists the MCP server TCP port.
+func (c *Config) SetMCPPort(port int) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.MCPPort = api.NormalizeMCPPort(port)
+	c.save()
 }
 
 // GetAssetManager returns the asset manager
@@ -1293,6 +1593,17 @@ func (c *Config) save() {
 		VirtualWallColor:       c.VirtualWallColor,
 		VirtualPaperMatting:    c.VirtualPaperMatting,
 		VirtualFrameSize:       c.VirtualFrameSize,
+		PowerHUDEnabled:        c.PowerHUDEnabled,
+		PowerHUDEnabledSet:     c.PowerHUDEnabledSet,
+		PowerHUDTimeoutSeconds: c.PowerHUDTimeoutSeconds,
+		Stage2TriggerPreset:    c.Stage2TriggerPreset,
+		MCPAccessMode:          c.MCPAccessMode,
+		MCPPort:                c.MCPPort,
+	}
+
+	if len(c.Tier1DisabledActions) > 0 {
+		clone.Tier1DisabledActions = make([]string, len(c.Tier1DisabledActions))
+		copy(clone.Tier1DisabledActions, c.Tier1DisabledActions)
 	}
 
 	// Sync avoidMap to AvoidSet for JSON marshaling
@@ -1329,6 +1640,11 @@ func (c *Config) save() {
 		for k, v := range c.KnownMonitors {
 			clone.KnownMonitors[k] = v
 		}
+	}
+
+	// Deep copy ImageTuning map
+	if len(c.ImageTuning) > 0 {
+		clone.ImageTuning = cloneImageTuningMap(c.ImageTuning)
 	}
 
 	// Deep copy GameProcesses slice
@@ -2295,6 +2611,7 @@ func (c *Config) RecordKnownMonitors(monitors []Monitor) {
 	if c.KnownMonitors == nil {
 		c.KnownMonitors = make(map[string]string)
 	}
+	c.ImageTuning = normalizePersistedImageTuning(c.ImageTuning)
 
 	nameCounts := make(map[string]int, len(monitors))
 	for _, m := range monitors {
@@ -2345,4 +2662,197 @@ func (c *Config) GetKnownMonitors() map[string]string {
 		out[k] = v
 	}
 	return out
+}
+
+// MaxPersistedImageTunings bounds durable per-image tuning entries in Config JSON.
+const MaxPersistedImageTunings = 2048
+
+func normalizeTuningOptions(opts provider.TuningOptions) provider.TuningOptions {
+	if opts.Anchor == 0 {
+		opts.Anchor = provider.AnchorAuto
+	}
+	return opts
+}
+
+func isDefaultTuningOptions(opts provider.TuningOptions) bool {
+	return normalizeTuningOptions(opts) == provider.TuningOptions{Anchor: provider.AnchorAuto}
+}
+
+func mergeMissingTuningMap(img *provider.Image, src map[string]provider.TuningOptions) {
+	if img == nil || len(src) == 0 {
+		return
+	}
+	for resKey, opts := range src {
+		if resKey == "" || isDefaultTuningOptions(opts) {
+			continue
+		}
+		if img.Tuning == nil {
+			img.Tuning = make(map[string]provider.TuningOptions)
+		}
+		if existing, exists := img.Tuning[resKey]; !exists || isDefaultTuningOptions(existing) {
+			img.Tuning[resKey] = normalizeTuningOptions(opts)
+		}
+	}
+}
+
+func cloneImageTuningMap(src map[string]map[string]provider.TuningOptions) map[string]map[string]provider.TuningOptions {
+	if len(src) == 0 {
+		return make(map[string]map[string]provider.TuningOptions)
+	}
+	out := make(map[string]map[string]provider.TuningOptions, len(src))
+	for id, resMap := range src {
+		if len(resMap) == 0 {
+			continue
+		}
+		inner := make(map[string]provider.TuningOptions, len(resMap))
+		for resKey, opts := range resMap {
+			inner[resKey] = normalizeTuningOptions(opts)
+		}
+		out[id] = inner
+	}
+	return out
+}
+
+func normalizePersistedImageTuning(raw map[string]map[string]provider.TuningOptions) map[string]map[string]provider.TuningOptions {
+	out := make(map[string]map[string]provider.TuningOptions)
+	for rawID, resMap := range raw {
+		canonID := canonicalWallpaperID(strings.TrimSpace(rawID))
+		if canonID == "" || len(resMap) == 0 {
+			continue
+		}
+		for resKey, opts := range resMap {
+			rk := strings.TrimSpace(resKey)
+			if rk == "" || isDefaultTuningOptions(opts) {
+				continue
+			}
+			if out[canonID] == nil {
+				out[canonID] = make(map[string]provider.TuningOptions)
+			}
+			out[canonID][rk] = normalizeTuningOptions(opts)
+		}
+	}
+	trimImageTuningCap(out, "")
+	return out
+}
+
+func trimImageTuningCap(m map[string]map[string]provider.TuningOptions, keepID string) {
+	if len(m) <= MaxPersistedImageTunings {
+		return
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		if k != keepID {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for len(m) > MaxPersistedImageTunings && len(keys) > 0 {
+		delete(m, keys[0])
+		keys = keys[1:]
+	}
+}
+
+// GetImageTuning returns a defensive copy of persisted per-resolution TuningOptions for canonicalWallpaperID(id).
+func (c *Config) GetImageTuning(id string) map[string]provider.TuningOptions {
+	if c == nil {
+		return nil
+	}
+	canonID := canonicalWallpaperID(strings.TrimSpace(id))
+	if canonID == "" {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	resMap := c.ImageTuning[canonID]
+	if len(resMap) == 0 {
+		return nil
+	}
+	out := make(map[string]provider.TuningOptions, len(resMap))
+	for k, v := range resMap {
+		out[k] = normalizeTuningOptions(v)
+	}
+	return out
+}
+
+// SetImageTuning persists (or clears when default) per-resolution TuningOptions under canonicalWallpaperID(id).
+func (c *Config) SetImageTuning(id, resKey string, opts provider.TuningOptions) {
+	if c == nil {
+		return
+	}
+	canonID := canonicalWallpaperID(strings.TrimSpace(id))
+	rk := strings.TrimSpace(resKey)
+	if canonID == "" || rk == "" {
+		return
+	}
+	normOpts := normalizeTuningOptions(opts)
+	isDefault := isDefaultTuningOptions(normOpts)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if isDefault {
+		resMap, exists := c.ImageTuning[canonID]
+		if !exists {
+			return
+		}
+		if _, hasRes := resMap[rk]; !hasRes {
+			return
+		}
+		delete(resMap, rk)
+		if len(resMap) == 0 {
+			delete(c.ImageTuning, canonID)
+		}
+		c.save()
+		return
+	}
+
+	if c.ImageTuning == nil {
+		c.ImageTuning = make(map[string]map[string]provider.TuningOptions)
+	}
+	if existing, ok := c.ImageTuning[canonID][rk]; ok && existing == normOpts {
+		return
+	}
+	if c.ImageTuning[canonID] == nil {
+		c.ImageTuning[canonID] = make(map[string]provider.TuningOptions)
+	}
+	c.ImageTuning[canonID][rk] = normOpts
+	trimImageTuningCap(c.ImageTuning, canonID)
+	c.save()
+}
+
+// SeedImageTunings merges harvested store tunings into durable Config.ImageTuning (without overwriting
+// existing durable entries), saving at most once and returning a defensive copy of the merged map.
+func (c *Config) SeedImageTunings(harvested map[string]map[string]provider.TuningOptions) map[string]map[string]provider.TuningOptions {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ImageTuning == nil {
+		c.ImageTuning = make(map[string]map[string]provider.TuningOptions)
+	}
+	dirty := false
+	for rawID, resMap := range harvested {
+		canonID := canonicalWallpaperID(strings.TrimSpace(rawID))
+		if canonID == "" || len(resMap) == 0 {
+			continue
+		}
+		for resKey, opts := range resMap {
+			rk := strings.TrimSpace(resKey)
+			if rk == "" || isDefaultTuningOptions(opts) {
+				continue
+			}
+			if _, exists := c.ImageTuning[canonID][rk]; !exists {
+				if c.ImageTuning[canonID] == nil {
+					c.ImageTuning[canonID] = make(map[string]provider.TuningOptions)
+				}
+				c.ImageTuning[canonID][rk] = normalizeTuningOptions(opts)
+				dirty = true
+			}
+		}
+	}
+	if dirty {
+		trimImageTuningCap(c.ImageTuning, "")
+		c.save()
+	}
+	return cloneImageTuningMap(c.ImageTuning)
 }

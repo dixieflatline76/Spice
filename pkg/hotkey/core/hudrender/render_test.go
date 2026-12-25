@@ -1,0 +1,120 @@
+package hudrender
+
+import (
+	"image"
+	"image/color"
+	"sync"
+	"testing"
+
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/minimap"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func sampleHUDViewModel(dark bool, anchor int, idleFrac float64) native.HUDViewModel {
+	monitors := []native.MonitorSnapshot{
+		{ID: 0, Primary: true, Bounds: image.Rect(0, 0, 1728, 1117)},
+		{ID: 1, Primary: false, Bounds: image.Rect(1728, 0, 5168, 1440)},
+	}
+	return native.HUDViewModel{
+		Visible:        true,
+		DarkTheme:      dark,
+		SpawnMonitorID: 0,
+		TargetID:       1,
+		Monitors:       monitors,
+		MiniMapRects: minimap.Normalize([]minimap.DisplayBounds{
+			{ID: 0, Rect: monitors[0].Bounds},
+			{ID: 1, Rect: monitors[1].Bounds},
+		}, MiniMapWidth, MiniMapHeight, 3),
+		GridLabels:   keymap.DefaultGridLabels(),
+		ActiveAnchor: anchor,
+		FrameActive:  true,
+		Paused:       true,
+		Favorited:    true,
+		IdleFraction: idleFrac,
+	}
+}
+
+func TestPaletteColorsMatchSpiceTheme(t *testing.T) {
+	dark := PaletteForTheme(true)
+	light := PaletteForTheme(false)
+
+	// Both themes use Spice Warm Amber (#FF9800) accent and Chili Red (#DC3C28) heart
+	assert.Equal(t, color.NRGBA{R: 0xFF, G: 0x98, B: 0x00, A: 255}, dark.Accent)
+	assert.Equal(t, color.NRGBA{R: 0xFF, G: 0x98, B: 0x00, A: 255}, light.Accent)
+	assert.Equal(t, color.NRGBA{R: 0xDC, G: 0x3C, B: 0x28, A: 255}, dark.HeartActive)
+	assert.Equal(t, color.NRGBA{R: 0xDC, G: 0x3C, B: 0x28, A: 255}, light.HeartActive)
+
+	// Dark vs Light surfaces differ cleanly
+	assert.Less(t, dark.Surface.R, uint8(60))
+	assert.Greater(t, light.Surface.R, uint8(220))
+}
+
+func TestRenderPill_ScalesAndRoundedCornersAndThemes(t *testing.T) {
+	for _, scale := range []float64{1.0, 1.5, 2.0} {
+		vm := sampleHUDViewModel(true, keymap.AnchorTopLeft, 1.0)
+		img := RenderPill(vm, scale)
+		require.NotNil(t, img)
+		assert.Equal(t, int(float64(PillLogicalWidth)*scale+0.5), img.Bounds().Dx())
+		assert.Equal(t, int(float64(PillLogicalHeight)*scale+0.5), img.Bounds().Dy())
+
+		// Outer corner (0,0) must be fully transparent (rounded corner clipping)
+		assert.Equal(t, uint8(0), img.RGBAAt(0, 0).A)
+		// Center pixel must be opaque/translucent surface
+		mid := img.RGBAAt(img.Bounds().Dx()/2, img.Bounds().Dy()/2)
+		assert.Greater(t, mid.A, uint8(200))
+	}
+
+	// Non-positive scale defaults cleanly to 1.0
+	imgDefault := RenderPill(sampleHUDViewModel(false, keymap.AnchorAuto, 0.5), 0)
+	assert.Equal(t, PillLogicalWidth, imgDefault.Bounds().Dx())
+	assert.Equal(t, PillLogicalHeight, imgDefault.Bounds().Dy())
+}
+
+func TestRenderPill_AnchorHighlightAndCountdownBarAndNonLatinSafety(t *testing.T) {
+	vmTL := sampleHUDViewModel(true, keymap.AnchorTopLeft, 1.0)
+	vmBR := sampleHUDViewModel(true, keymap.AnchorBottomRight, 0.0)
+	vmAll := sampleHUDViewModel(true, keymap.AnchorAuto, 0.5)
+	vmAll.TargetID = -1
+	vmAll.OutOfRangeBump = true
+	vmAll.GridLabels = [9]string{"あ", "い", "う", "え", "お", "か", "き", "く", "け"}
+
+	imgTL := RenderPill(vmTL, 1.0)
+	imgBR := RenderPill(vmBR, 1.0)
+	imgAll := RenderPill(vmAll, 1.0)
+
+	// TL vs BR renders different highlighted cells
+	assert.NotEqual(t, imgTL.Pix, imgBR.Pix)
+	// All-displays + Auto + OutOfRangeBump + CJK labels renders cleanly without panicking
+	assert.NotEqual(t, imgTL.Pix, imgAll.Pix)
+
+	// Countdown bar at IdleFraction=1.0 has Spice Warm Amber near the right end, whereas IdleFraction=0.0 does not
+	barY := PillLogicalHeight - 3
+	rightBarX := PillLogicalWidth - 24
+	pixFull := imgTL.RGBAAt(rightBarX, barY)
+	pixZero := imgBR.RGBAAt(rightBarX, barY)
+	assert.Greater(t, pixFull.R, uint8(200), "full countdown bar should show Warm Amber on right")
+	assert.Less(t, pixZero.R, uint8(100), "zero countdown bar should not show Warm Amber on right")
+}
+
+func TestRenderPill_ConcurrentCachedFontFaces_ThreadSafe(t *testing.T) {
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			scale := 1.0
+			if id%2 == 1 {
+				scale = 2.0
+			}
+			vm := sampleHUDViewModel(id%3 == 0, keymap.AnchorMiddleCenter, 0.75)
+			for i := 0; i < 15; i++ {
+				img := RenderPill(vm, scale)
+				require.NotNil(t, img)
+			}
+		}(g)
+	}
+	wg.Wait()
+}

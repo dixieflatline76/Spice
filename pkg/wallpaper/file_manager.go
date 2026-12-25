@@ -7,6 +7,7 @@ import (
 	_ "image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +84,8 @@ func (fm *FileManager) validateID(id string) error {
 	return nil
 }
 
+var masterProbeExts = []string{".jpg", ".jpeg", ".png", ".webp"}
+
 // GetMasterPath returns the absolute path for the Master (Raw) image.
 // Master images are stored directly in the root directory.
 func (fm *FileManager) GetMasterPath(id string, ext string) (string, error) {
@@ -93,6 +96,26 @@ func (fm *FileManager) GetMasterPath(id string, ext string) (string, error) {
 		return "", fmt.Errorf("invalid extension")
 	}
 	return filepath.Join(fm.rootDir, id+ext), nil
+}
+
+// ResolveMasterPath locates an existing raw Master image file in rootDir for id
+// across known upstream formats (.jpg, .jpeg, .png, .webp). Never infer a Master's
+// extension from img.FilePath or DerivativePaths, which point to .png derivatives.
+func (fm *FileManager) ResolveMasterPath(id string, statFn ...func(string) (os.FileInfo, error)) (string, error) {
+	if err := fm.validateID(id); err != nil {
+		return "", err
+	}
+	stat := os.Stat
+	if len(statFn) > 0 && statFn[0] != nil {
+		stat = statFn[0]
+	}
+	for _, ext := range masterProbeExts {
+		candidate := filepath.Join(fm.rootDir, id+ext)
+		if info, err := stat(candidate); err == nil && (info == nil || !info.IsDir()) {
+			return candidate, nil
+		}
+	}
+	return "", os.ErrNotExist
 }
 
 // GetDerivativePath returns the path for a processed image based on the type.
@@ -231,9 +254,34 @@ func (fm *FileManager) DeepDelete(id string) error {
 	return fm.DeepDeleteBatch([]string{id})
 }
 
+// OrphanInFlightGrace is the safety margin subtracted from live orphan-sweep cutoffs
+// so Masters that finished downloading seconds before a sweep and are mid-FitImage
+// (not yet committed to ImageStore.Add) are never deleted in flight.
+const OrphanInFlightGrace = 5 * time.Minute
+
+func isManagedWallpaperAssetExt(lowerExt string) bool {
+	return lowerExt == ".jpg" || lowerExt == ".jpeg" || lowerExt == ".png" || lowerExt == ".webp"
+}
+
+func shouldSkipOrphanDelete(info os.FileInfo, id string, cutoff time.Time, isKnown func(string) bool) bool {
+	if !cutoff.IsZero() && info != nil && !info.ModTime().Before(cutoff) {
+		return true
+	}
+	return isKnown != nil && isKnown(id)
+}
+
 // CleanupOrphans removes files from the root directory and subdirectories
 // that are NOT present in the knownIDs map.
 func (fm *FileManager) CleanupOrphans(knownIDs map[string]bool) {
+	fm.CleanupOrphansLive(time.Time{}, func(id string) bool {
+		return knownIDs[id]
+	})
+}
+
+// CleanupOrphansLive removes orphaned Master and Derivative files while querying live store
+// membership (isKnown) and preserving any files created/modified at or after cutoff so concurrent
+// background downloads are never deleted mid-flight.
+func (fm *FileManager) CleanupOrphansLive(cutoff time.Time, isKnown func(id string) bool) {
 	log.Print("FileManager: Starting orphan cleanup...")
 	deletedCount := 0
 
@@ -250,19 +298,21 @@ func (fm *FileManager) CleanupOrphans(knownIDs map[string]bool) {
 			}
 			name := entry.Name()
 			ext := filepath.Ext(name)
-			lowerExt := strings.ToLower(ext)
-
-			if lowerExt != ".jpg" && lowerExt != ".jpeg" && lowerExt != ".png" {
+			if !isManagedWallpaperAssetExt(strings.ToLower(ext)) {
 				continue
 			}
 
 			id := strings.TrimSuffix(name, ext)
+			info, _ := entry.Info()
+			if shouldSkipOrphanDelete(info, id, cutoff, isKnown) {
+				continue
+			}
 
-			if !knownIDs[id] {
-				fullPath := filepath.Join(fm.rootDir, name)
-				time.Sleep(50 * time.Millisecond) // Pacer
-				if err := os.Remove(fullPath); err == nil {
-					deletedCount++
+			fullPath := filepath.Join(fm.rootDir, name)
+			if err := os.Remove(fullPath); err == nil {
+				deletedCount++
+				if deletedCount%32 == 0 {
+					runtime.Gosched()
 				}
 			}
 		}
@@ -274,27 +324,24 @@ func (fm *FileManager) CleanupOrphans(knownIDs map[string]bool) {
 		if fm.closing.Load() {
 			return filepath.SkipAll
 		}
-		if err != nil {
+		if err != nil || info.IsDir() {
 			return nil
 		}
-		if !info.IsDir() {
-			name := info.Name()
-			trimmed := stripSpiceTmpSuffix(name)
-			ext := filepath.Ext(trimmed)
-			lowerExt := strings.ToLower(ext)
+		trimmed := stripSpiceTmpSuffix(info.Name())
+		ext := filepath.Ext(trimmed)
+		if !isManagedWallpaperAssetExt(strings.ToLower(ext)) {
+			return nil
+		}
 
-			if lowerExt != ".jpg" && lowerExt != ".jpeg" && lowerExt != ".png" {
-				return nil
-			}
+		id := strings.TrimSuffix(trimmed, ext)
+		if shouldSkipOrphanDelete(info, id, cutoff, isKnown) {
+			return nil
+		}
 
-			id := strings.TrimSuffix(trimmed, ext)
-
-			if !knownIDs[id] {
-				// Orphan
-				time.Sleep(50 * time.Millisecond) // Pacer
-				if err := os.Remove(path); err == nil {
-					deletedCount++
-				}
+		if err := os.Remove(path); err == nil {
+			deletedCount++
+			if deletedCount%32 == 0 {
+				runtime.Gosched()
 			}
 		}
 		return nil
@@ -393,13 +440,20 @@ func (fm *FileManager) AsyncDeepDeleteBatch(ids []string) {
 
 // AsyncCleanupOrphans launches CleanupOrphans in a tracked background goroutine.
 func (fm *FileManager) AsyncCleanupOrphans(knownIDs map[string]bool) {
+	fm.AsyncCleanupOrphansLive(time.Time{}, func(id string) bool {
+		return knownIDs[id]
+	})
+}
+
+// AsyncCleanupOrphansLive launches CleanupOrphansLive in a tracked background goroutine.
+func (fm *FileManager) AsyncCleanupOrphansLive(cutoff time.Time, isKnown func(id string) bool) {
 	if fm.closing.Load() {
 		return
 	}
 	fm.wg.Add(1)
 	go func() {
 		defer fm.wg.Done()
-		fm.CleanupOrphans(knownIDs)
+		fm.CleanupOrphansLive(cutoff, isKnown)
 	}()
 }
 

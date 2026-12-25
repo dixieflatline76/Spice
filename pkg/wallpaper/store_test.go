@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,7 +276,7 @@ func TestStoreSync_IncompatibleTagsPreserved(t *testing.T) {
 	img1 := provider.Image{
 		ID:              "img1",
 		ProcessingFlags: imgFlags,
-		DerivativePaths: map[string]string{"3440x1440": "/path/to/derivative.jpg"},
+		DerivativePaths: map[string]string{"3440x1440": "/path/to/derivative.png"},
 	}
 	// Create master so it survives validation check
 	master1, _ := fm.GetMasterPath("img1", ".jpg")
@@ -300,7 +302,7 @@ func TestStoreSync_IncompatibleTagsPreserved(t *testing.T) {
 	assert.Equal(t, 1, store.Count())
 	got, _ := store.Get(0)
 	assert.NotEmpty(t, got.DerivativePaths, "DerivativePaths should be preserved when flags match")
-	assert.Equal(t, "/path/to/derivative.jpg", got.DerivativePaths["3440x1440"])
+	assert.Equal(t, "/path/to/derivative.png", got.DerivativePaths["3440x1440"])
 }
 
 func TestGetKnownIDs(t *testing.T) {
@@ -585,7 +587,7 @@ func TestNightlyGroomingSimulation(t *testing.T) {
 		ID:              "MetMuseum_12345",
 		SourceQueryID:   "qA",
 		ProcessingFlags: img1Flags,
-		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "MetMuseum_12345_3440x1440.jpg")},
+		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "MetMuseum_12345_3440x1440.png")},
 	}
 	createMasterFile(t, fm, img1.ID)
 
@@ -599,7 +601,7 @@ func TestNightlyGroomingSimulation(t *testing.T) {
 		ID:              "Rijks_67890",
 		SourceQueryID:   "qA",
 		ProcessingFlags: img2Flags,
-		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "Rijks_67890_3440x1440.jpg")},
+		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "Rijks_67890_3440x1440.png")},
 	}
 	createMasterFile(t, fm, img2.ID)
 
@@ -614,7 +616,7 @@ func TestNightlyGroomingSimulation(t *testing.T) {
 		ID:              "Cleveland_11111",
 		SourceQueryID:   "qA",
 		ProcessingFlags: img3Flags,
-		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "Cleveland_11111_3440x1440.jpg")},
+		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "Cleveland_11111_3440x1440.png")},
 	}
 	createMasterFile(t, fm, img3.ID)
 
@@ -627,7 +629,7 @@ func TestNightlyGroomingSimulation(t *testing.T) {
 		ID:              "Artic_22222",
 		SourceQueryID:   "qB",
 		ProcessingFlags: img4Flags,
-		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "Artic_22222_3440x1440.jpg")},
+		DerivativePaths: map[string]string{"3440x1440": filepath.Join(tmpDir, "fitted", "Artic_22222_3440x1440.png")},
 	}
 	createMasterFile(t, fm, img4.ID)
 
@@ -751,7 +753,7 @@ func TestNightlyGroomingSimulation(t *testing.T) {
 		// we actually test the cache limit pruning path.
 		for i, img := range store.List() {
 			img.DerivativePaths = map[string]string{
-				"3440x1440": filepath.Join(tmpDir, "fitted", fmt.Sprintf("img%d_3440x1440.jpg", i)),
+				"3440x1440": filepath.Join(tmpDir, "fitted", fmt.Sprintf("img%d_3440x1440.png", i)),
 			}
 			store.replace(img)
 		}
@@ -783,7 +785,7 @@ func TestNightlyGrooming_RegressionGuard_IncompleteFlags(t *testing.T) {
 	img := provider.Image{
 		ID:              "Regression_001",
 		ProcessingFlags: fullFlags,
-		DerivativePaths: map[string]string{"3440x1440": "/path/to/derivative.jpg"},
+		DerivativePaths: map[string]string{"3440x1440": "/path/to/derivative.png"},
 	}
 	createMasterFile(t, fm, img.ID)
 	store.Add(img)
@@ -802,7 +804,7 @@ func TestNightlyGrooming_RegressionGuard_IncompleteFlags(t *testing.T) {
 	img2 := provider.Image{
 		ID:              "Regression_002",
 		ProcessingFlags: fullFlags2,
-		DerivativePaths: map[string]string{"3440x1440": "/path/to/derivative.jpg"},
+		DerivativePaths: map[string]string{"3440x1440": "/path/to/derivative.png"},
 	}
 	createMasterFile(t, fm, img2.ID)
 	store.Add(img2)
@@ -1272,7 +1274,7 @@ func TestNightlyCycle_ProcessImageJobDoesNotClobber(t *testing.T) {
 			Height:        3000,
 			FilePath:      filepath.Join(tmpDir, id+".jpg"),
 			DerivativePaths: map[string]string{
-				"3440x1440": filepath.Join(tmpDir, "fitted", id+"_3440x1440.jpg"),
+				"3440x1440": filepath.Join(tmpDir, "fitted", id+"_3440x1440.png"),
 			},
 			ProcessingFlags: copyFlags(flags),
 		}
@@ -2549,8 +2551,8 @@ func TestStoreSync_ScopedFramingFlagsPreserveProbedUnframedFullBleedDerivatives(
 		return true
 	})
 
-	fullBleedPath := filepath.Join(tmpDir, "fitted", "3440x1440", "Wallhaven_4K.jpg")
-	framedPath := filepath.Join(tmpDir, "fitted", "3440x1440", "MetMuseum_Framed.jpg")
+	fullBleedPath := filepath.Join(tmpDir, "fitted", "3440x1440", "Wallhaven_4K.png")
+	framedPath := filepath.Join(tmpDir, "fitted", "3440x1440", "MetMuseum_Framed.png")
 	require.NoError(t, os.MkdirAll(filepath.Dir(fullBleedPath), 0755))
 	require.NoError(t, os.WriteFile(fullBleedPath, []byte("full-bleed-4k"), 0644))
 	require.NoError(t, os.WriteFile(framedPath, []byte("framed-3d"), 0644))
@@ -2624,3 +2626,116 @@ func TestStoreSync_ScopedFramingFlagsPreserveProbedUnframedFullBleedDerivatives(
 	require.True(t, ok)
 	assert.Empty(t, gotWHAfterCropChange.DerivativePaths, "Changing SmartFit crop mode must still invalidate full-bleed crops")
 }
+
+func TestCloneImage_DeepCopiesTags(t *testing.T) {
+	src := provider.Image{
+		ID:          "Wallhaven_tags1",
+		Description: "Neon street in the rain",
+		Tags:        []string{"cyberpunk", "rain"},
+	}
+
+	cloned := cloneImage(src)
+	assert.Equal(t, src.Description, cloned.Description)
+	assert.Equal(t, src.Tags, cloned.Tags)
+
+	cloned.Tags[0] = "mutated"
+	assert.Equal(t, "cyberpunk", src.Tags[0], "cloneImage must deep-copy Tags slice")
+}
+
+func TestStore_ConcurrentSaveCacheRetryAndCorruptLoadPreservesEmptyState(t *testing.T) {
+	// 1. renameCacheWithRetry succeeds after transient sharing violation and fails after exhausting retries
+	attempts := 0
+	err := renameCacheWithRetry("src.tmp", "dst.json", func(_, _ string) error {
+		attempts++
+		if attempts < 3 {
+			return os.ErrPermission
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 3, attempts)
+
+	failAttempts := 0
+	errFail := renameCacheWithRetry("src.tmp", "dst.json", func(_, _ string) error {
+		failAttempts++
+		return os.ErrPermission
+	})
+	require.ErrorIs(t, errFail, os.ErrPermission)
+	assert.Equal(t, 4, failAttempts)
+
+	// 2. Concurrent SaveCache calls never collide on a shared .tmp file or corrupt JSON
+	tmpDir := t.TempDir()
+	cachePath := filepath.Join(tmpDir, "image_cache_map.json")
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+	store.SetFileManager(fm, cachePath)
+	for i := 0; i < 20; i++ {
+		id := filepath.Base(tmpDir) + "_" + string(rune('A'+i))
+		master := filepath.Join(tmpDir, id+".jpg")
+		require.NoError(t, os.WriteFile(master, []byte("master"), 0644))
+		store.Add(provider.Image{ID: id, Provider: "Wallhaven", FilePath: master})
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 12; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			store.SaveCache()
+		}()
+	}
+	wg.Wait()
+
+	reloaded := NewImageStore()
+	reloaded.SetFileManager(fm, cachePath)
+	require.NoError(t, reloaded.LoadCache())
+	assert.Equal(t, 20, len(reloaded.List()))
+
+	entries, err := os.ReadDir(tmpDir)
+	require.NoError(t, err)
+	for _, e := range entries {
+		assert.False(t, strings.HasSuffix(e.Name(), ".tmp"), "no leftover temp cache files: %s", e.Name())
+	}
+
+	// 3. Corrupt JSON leaves destination store cleanly untouched rather than half-populated
+	corruptPath := filepath.Join(tmpDir, "corrupt_cache.json")
+	require.NoError(t, os.WriteFile(corruptPath, []byte(`[{"ID":"partial"}, INVALID`), 0644))
+	corruptStore := NewImageStore()
+	corruptStore.SetFileManager(fm, corruptPath)
+	require.Error(t, corruptStore.LoadCache())
+	assert.Empty(t, corruptStore.List())
+
+	// 4. saveCacheInternal edge paths: missing parent dir, directory collision on rename, and encodeAndCloseJSON errors
+	missingDirStore := NewImageStore()
+	missingDirStore.SetFileManager(fm, filepath.Join(tmpDir, "missing_parent_dir", "cache.json"))
+	missingDirStore.SaveCache()
+
+	dirTarget := filepath.Join(tmpDir, "dir_as_cache_target.json")
+	require.NoError(t, os.MkdirAll(dirTarget, 0755))
+	dirCollideStore := NewImageStore()
+	dirCollideStore.SetFileManager(fm, dirTarget)
+	dirCollideStore.SaveCache()
+
+	closedTmp, err := os.CreateTemp(tmpDir, "closed.*.tmp")
+	require.NoError(t, err)
+	closedName := closedTmp.Name()
+	require.NoError(t, closedTmp.Close())
+	assert.Error(t, encodeAndCloseJSON(closedTmp, []string{"x"}))
+	_ = os.Remove(closedName)
+	assert.Error(t, encodeAndCloseJSON(&closeFailWriter{}, []string{"ok"}))
+
+	writeCacheAtomically(filepath.Join(tmpDir, "enc_fail.json"), nil, func(dir, _ string) (namedWriteCloser, error) {
+		return &closeFailWriter{name: filepath.Join(dir, "enc_fail.tmp")}, nil
+	}, os.Rename)
+}
+
+type closeFailWriter struct {
+	name string
+}
+
+func (c closeFailWriter) Name() string              { return c.name }
+func (closeFailWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (closeFailWriter) Close() error                { return os.ErrClosed }

@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2/test"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -156,14 +159,31 @@ type countingOS struct {
 func (c *countingOS) TransformToForeground() { c.fg.Add(1) }
 func (c *countingOS) TransformToBackground() { c.bg.Add(1) }
 
+type stubPrefsCloseListenerPlugin struct {
+	closedCalls atomic.Int32
+}
+
+func (s *stubPrefsCloseListenerPlugin) ID() string                         { return "StubClose" }
+func (s *stubPrefsCloseListenerPlugin) Name() string                       { return "StubClose" }
+func (s *stubPrefsCloseListenerPlugin) Init(ui.PluginManager)              {}
+func (s *stubPrefsCloseListenerPlugin) Activate()                          {}
+func (s *stubPrefsCloseListenerPlugin) Deactivate()                        {}
+func (s *stubPrefsCloseListenerPlugin) CreateTrayMenu() *schema.MenuSchema { return nil }
+func (s *stubPrefsCloseListenerPlugin) CreatePrefsSchema(setting.SettingsManager) *schema.TabsSchema {
+	return nil
+}
+func (s *stubPrefsCloseListenerPlugin) OnPreferencesClosed() { s.closedCalls.Add(1) }
+
 func TestSpiceApp_WindowLifecycleDelegation(t *testing.T) {
 	app := test.NewApp()
 	defer app.Quit()
 
 	cos := &countingOS{}
+	closePlugin := &stubPrefsCloseListenerPlugin{}
 	sa := &SpiceApp{
-		App: app,
-		os:  cos,
+		App:     app,
+		os:      cos,
+		plugins: []ui.Plugin{closePlugin},
 	}
 
 	// Override delay on the lazily created tracker for fast deterministic testing.
@@ -177,10 +197,17 @@ func TestSpiceApp_WindowLifecycleDelegation(t *testing.T) {
 	sa.ensureBackgroundIfIdle()
 	assert.Equal(t, int32(2), cos.bg.Load())
 
+	// Non-prefs window close does not notify PreferencesCloseListener
+	sa.beginForegroundWindow("about")
+	sa.endForegroundWindow("about")
+	assert.Equal(t, int32(0), closePlugin.closedCalls.Load())
+
+	// Prefs window close notifies PreferencesCloseListener
 	sa.beginForegroundWindow("prefs")
-	assert.Equal(t, int32(1), cos.fg.Load())
+	assert.Equal(t, int32(2), cos.fg.Load())
 	sa.endForegroundWindow("prefs")
-	assert.Equal(t, int32(3), cos.bg.Load())
+	assert.Equal(t, int32(1), closePlugin.closedCalls.Load())
+	assert.Equal(t, int32(4), cos.bg.Load())
 
 	// Nil SpiceApp safety.
 	var nilApp *SpiceApp

@@ -1,8 +1,14 @@
 package rijksmuseum
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"github.com/dixieflatline76/Spice/v3/pkg/curation"
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 )
 
 func TestExtractTitle(t *testing.T) {
@@ -134,6 +140,128 @@ func TestObjectURLRegex(t *testing.T) {
 			if len(matches) > 0 {
 				t.Errorf("expected no match for %q, got %v", tt.url, matches)
 			}
+		}
+	}
+}
+
+type rijksRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f rijksRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFetchCuratedAndResolveObject_PopulatesTitleArtistYear(t *testing.T) {
+	p := &Provider{
+		poolCache: make(map[string]*provider.Image),
+	}
+
+	// 1. fetchCurated populates Title, Artist, Year, and skips empty ImageURL
+	entry := &curation.CollectionEntry{
+		Type: "curated",
+		Items: []curation.PreResolvedItem{
+			{ID: "skip-empty", Title: "Missing URL", ImageURL: ""},
+			{
+				ID:          "200107928",
+				AccessionID: "SK-C-5",
+				Title:       "The Night Watch",
+				Artist:      "Rembrandt van Rijn",
+				Year:        "1642",
+				ImageURL:    "https://iiif.micr.io/test/full/max/0/default.jpg",
+			},
+		},
+	}
+	imgs, err := p.fetchCurated(entry, 1)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(imgs) != 1 {
+		t.Fatalf("expected 1 image, got %d", len(imgs))
+	}
+	if imgs[0].Title != "The Night Watch" || imgs[0].Artist != "Rembrandt van Rijn" || imgs[0].Year != "1642" {
+		t.Errorf("expected Title/Artist/Year populated, got %+v", imgs[0])
+	}
+	if imgs[0].Attribution != "Rembrandt van Rijn - The Night Watch" {
+		t.Errorf("unexpected Attribution: %q", imgs[0].Attribution)
+	}
+	// Empty items and out-of-range page return nil, nil
+	if emptyImgs, err := p.fetchCurated(&curation.CollectionEntry{}, 1); err != nil || emptyImgs != nil {
+		t.Errorf("expected nil, nil for empty curated entry")
+	}
+	if outImgs, err := p.fetchCurated(entry, 99); err != nil || outImgs != nil {
+		t.Errorf("expected nil, nil for out-of-range page")
+	}
+
+	// 2. resolveObjectToImage populates Title and Artist (and covers cache hit + missing links)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/ld+json")
+		switch r.URL.Path {
+		case "/200107928":
+			_, _ = w.Write([]byte(`{
+				"identified_by": [
+					{"type": "Name", "content": "The Milkmaid", "language": [{"id": "http://vocab.getty.edu/aat/300388277"}]},
+					{"type": "Identifier", "content": "SK-A-2344", "classified_as": [{"id": "http://vocab.getty.edu/aat/300312355"}]}
+				],
+				"produced_by": {
+					"referred_to_by": [{"content": "Johannes Vermeer", "classified_as": [{"id": "http://vocab.getty.edu/aat/300435416"}], "language": [{"id": "http://vocab.getty.edu/aat/300388277"}]}]
+				},
+				"shows": [{"id": "https://id.rijksmuseum.nl/vi-1"}]
+			}`))
+		case "/vi-1":
+			_, _ = w.Write([]byte(`{"digitally_shown_by": [{"id": "https://id.rijksmuseum.nl/dig-1"}]}`))
+		case "/dig-1":
+			_, _ = w.Write([]byte(`{"access_point": [{"id": "https://iiif.micr.io/milkmaid/full/max/0/default.jpg"}]}`))
+		case "/no-shows":
+			_, _ = w.Write([]byte(`{"identified_by": [{"type": "Name", "content": "No Visual"}]}`))
+		case "/no-dig":
+			_, _ = w.Write([]byte(`{"shows": [{"id": "https://id.rijksmuseum.nl/vi-empty"}]}`))
+		case "/vi-empty":
+			_, _ = w.Write([]byte(`{"digitally_shown_by": []}`))
+		case "/no-access":
+			_, _ = w.Write([]byte(`{"shows": [{"id": "https://id.rijksmuseum.nl/vi-no-acc"}]}`))
+		case "/vi-no-acc":
+			_, _ = w.Write([]byte(`{"digitally_shown_by": [{"id": "https://id.rijksmuseum.nl/dig-empty"}]}`))
+		case "/dig-empty":
+			_, _ = w.Write([]byte(`{"access_point": [{"id": ""}]}`))
+		case "/vi-err":
+			_, _ = w.Write([]byte(`{"shows": [{"id": "https://id.rijksmuseum.nl/status-500"}]}`))
+		case "/dig-err":
+			_, _ = w.Write([]byte(`{"shows": [{"id": "https://id.rijksmuseum.nl/vi-dig-err"}]}`))
+		case "/vi-dig-err":
+			_, _ = w.Write([]byte(`{"digitally_shown_by": [{"id": "https://id.rijksmuseum.nl/status-500"}]}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	p.client = &http.Client{
+		Transport: rijksRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u, _ := req.URL.Parse(ts.URL + req.URL.RequestURI())
+			req.URL = u
+			return http.DefaultTransport.RoundTrip(req)
+		}),
+	}
+
+	resolved, err := p.resolveObjectToImage(context.Background(), "200107928")
+	if err != nil || resolved == nil {
+		t.Fatalf("expected resolved image, got err=%v", err)
+	}
+	if resolved.Title != "The Milkmaid" || resolved.Artist != "Johannes Vermeer" {
+		t.Errorf("expected Title/Artist populated, got %+v", resolved)
+	}
+	// Cache hit
+	cached, err := p.resolveObjectToImage(context.Background(), "200107928")
+	if err != nil || cached != resolved {
+		t.Errorf("expected cached pointer on repeat resolve")
+	}
+	// Missing links & upstream errors
+	for _, id := range []string{"no-shows", "no-dig", "no-access"} {
+		res, err := p.resolveObjectToImage(context.Background(), id)
+		if err != nil || res != nil {
+			t.Errorf("expected nil, nil for %s, got %+v, %v", id, res, err)
+		}
+	}
+	for _, id := range []string{"status-500", "vi-err", "dig-err"} {
+		if _, err := p.resolveObjectToImage(context.Background(), id); err == nil {
+			t.Errorf("expected error for %s", id)
 		}
 	}
 }

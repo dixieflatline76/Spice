@@ -27,6 +27,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/dixieflatline76/Spice/v3/util/log"
 	pigo "github.com/esimov/pigo/core"
@@ -92,14 +93,17 @@ type Plugin struct {
 	dryFetchStreak           int         // Consecutive untargeted triggers where UsableCount failed to grow
 	lastTriggerTime          time.Time   // Anti-loop cooldown state
 	starvationReset          atomic.Bool // Lock-free backoff reset from CancelFetchContext / onQueryEnabled
+	inFlightQueries          sync.Map    // Deduplicates concurrent per-query fetches (queryID -> struct{})
 
 	// Monitors (Actor Model)
-	Monitors            map[int]*MonitorController
-	monMu               sync.RWMutex   // Protects the Monitors map itself
-	shownMu             sync.Mutex     // Protects shownImages
-	shownImages         map[int]string // Monitor ID -> image ID currently on screen (cross-monitor de-dup)
-	activeTrayMonitorID atomic.Int64   // Monitor under the cursor (per-screen tray platforms only)
-	lastMissResync      atomic.Int64   // UnixNano of the last cursor-miss-triggered SyncMonitors
+	Monitors              map[int]*MonitorController
+	monMu                 sync.RWMutex                            // Protects the Monitors map itself
+	shownMu               sync.Mutex                              // Protects shownImages
+	shownImages           map[int]string                          // Monitor ID -> image ID currently on screen (cross-monitor de-dup)
+	activeTrayMonitorID   atomic.Int64                            // Monitor under the cursor (per-screen tray platforms only)
+	lastMissResync        atomic.Int64                            // UnixNano of the last cursor-miss-triggered SyncMonitors
+	onMonitorCountChanged atomic.Pointer[func(int)]               // Async notification when connected display count changes
+	activeSettingsMgr     atomic.Pointer[setting.SettingsManager] // Live open Preferences SettingsManager for async RefreshUI
 
 	// Internal State
 	enrichmentSignal chan int // Signal for lazy enrichment worker
@@ -226,7 +230,12 @@ func getPlugin() *Plugin {
 // ("LocalFolder_favorite_images_ArtInstituteChicago_64729") are recognized as
 // the same underlying image for multi-monitor deduplication and back-to-back rotation.
 func canonicalWallpaperID(id string) string {
-	return strings.TrimPrefix(id, LocalFolderProviderID+"_"+FavoritesCollection+"_")
+	trimmed := strings.TrimPrefix(id, LocalFolderProviderID+"_"+FavoritesCollection+"_")
+	trimmed = strings.TrimPrefix(trimmed, "Favorites_")
+	if trimmed == "" {
+		return id
+	}
+	return trimmed
 }
 
 // monitor is already showing imageID. An empty imageID clears monitorID's
@@ -252,6 +261,22 @@ func (wp *Plugin) claimImage(monitorID int, imageID string, force bool) bool {
 	}
 	wp.shownImages[monitorID] = imageID
 	return true
+}
+
+// isImageShownOnAnyMonitor reports whether imageID is currently displayed on any connected monitor.
+func (wp *Plugin) isImageShownOnAnyMonitor(imageID string) bool {
+	if wp == nil || imageID == "" {
+		return false
+	}
+	canonTarget := canonicalWallpaperID(imageID)
+	wp.shownMu.Lock()
+	defer wp.shownMu.Unlock()
+	for _, shown := range wp.shownImages {
+		if shown != "" && canonicalWallpaperID(shown) == canonTarget {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseImage forgets the image recorded for monitorID so other monitors may
@@ -532,11 +557,13 @@ func (wp *Plugin) Activate() {
 
 	// Reconcile favorite flags against live data to prevent ghost favorites
 	wp.reconcileFavorites()
+	wp.reconcileImageTuning()
 
 	// Perform an initial scan to catch and delete any stranded/orphaned files
-	// caused by file-locking errors or crashes during the previous session.
+	// caused by file-locking errors or crashes during the previous session,
+	// querying live store membership and preserving any recent/in-flight downloads.
 	if wp.fm != nil {
-		wp.fm.AsyncCleanupOrphans(wp.store.GetKnownIDs())
+		wp.fm.AsyncCleanupOrphansLive(time.Now().Add(-OrphanInFlightGrace), wp.store.Exists)
 	}
 
 	// Initialize Monitors (Actors)
@@ -547,6 +574,7 @@ func (wp *Plugin) Activate() {
 	}
 
 	wp.monMu.Lock()
+	prevMonitorCount := len(wp.Monitors)
 	// Stop existing monitors if re-activating
 	for _, mc := range wp.Monitors {
 		mc.Stop()
@@ -572,6 +600,11 @@ func (wp *Plugin) Activate() {
 		}
 		mc.OnFetchRequest = func() {
 			go wp.RequestFetch() // Defensive: ensure never called under mc.mu
+		}
+		mc.OnNotifyUser = func(title, message string) {
+			if wp.manager != nil {
+				go wp.manager.NotifyUser(title, message)
+			}
 		}
 		mc.IsGateSuppressed = wp.IsGateSuppressed
 		mc.ClaimImage = wp.claimImage
@@ -599,7 +632,9 @@ func (wp *Plugin) Activate() {
 			}
 		}
 	}
+	newMonitorCount := len(wp.Monitors)
 	wp.monMu.Unlock()
+	wp.notifyMonitorCountChanged(prevMonitorCount, newMonitorCount)
 	wp.focusModeActive.Store(false)
 	wp.asyncPrewarmFocusModeWallpapers()
 
@@ -692,6 +727,7 @@ func (wp *Plugin) Deactivate() {
 	}
 
 	// Stop Monitors
+	wp.setActiveSettingsManager(nil)
 	wp.monMu.Lock() // Write lock needed for map modification if we were to delete, but here just stopping
 	for _, mc := range wp.Monitors {
 		mc.Stop()
@@ -916,6 +952,79 @@ func (wp *Plugin) SetTargetedShortcutsDisabled(disabled bool) {
 	wp.cfg.SetTargetedShortcutsDisabled(disabled)
 }
 
+func (wp *Plugin) IsPowerHUDEnabled() bool               { return wp.cfg.IsPowerHUDEnabled() }
+func (wp *Plugin) SetPowerHUDEnabled(enabled bool)       { wp.cfg.SetPowerHUDEnabled(enabled) }
+func (wp *Plugin) GetPowerHUDTimeoutSeconds() float64    { return wp.cfg.GetPowerHUDTimeoutSeconds() }
+func (wp *Plugin) SetPowerHUDTimeoutSeconds(sec float64) { wp.cfg.SetPowerHUDTimeoutSeconds(sec) }
+func (wp *Plugin) GetStage2TriggerPreset() string        { return wp.cfg.GetStage2TriggerPreset() }
+func (wp *Plugin) SetStage2TriggerPreset(preset string)  { wp.cfg.SetStage2TriggerPreset(preset) }
+func (wp *Plugin) IsTier1ActionEnabled(id string) bool   { return wp.cfg.IsTier1ActionEnabled(id) }
+func (wp *Plugin) SetTier1ActionEnabled(id string, enabled bool) {
+	wp.cfg.SetTier1ActionEnabled(id, enabled)
+}
+func (wp *Plugin) GetTier1DisabledActions() []string { return wp.cfg.GetTier1DisabledActions() }
+
+// GetMonitorCount returns the number of currently active display controllers.
+func (wp *Plugin) GetMonitorCount() int {
+	if wp == nil {
+		return 0
+	}
+	wp.monMu.RLock()
+	n := len(wp.Monitors)
+	wp.monMu.RUnlock()
+	return n
+}
+
+// SetOnMonitorCountChanged registers an optional callback invoked asynchronously when Activate or
+// SyncMonitors detects a change in connected display count (e.g., 0 -> 1, 1 -> 2, or 2 -> 1).
+func (wp *Plugin) SetOnMonitorCountChanged(fn func(int)) {
+	if wp == nil {
+		return
+	}
+	if fn == nil {
+		wp.onMonitorCountChanged.Store(nil)
+		return
+	}
+	f := fn
+	wp.onMonitorCountChanged.Store(&f)
+}
+
+func (wp *Plugin) notifyMonitorCountChanged(prevCount, newCount int) {
+	if wp == nil || newCount == prevCount {
+		return
+	}
+	if cb := wp.onMonitorCountChanged.Load(); cb != nil && *cb != nil {
+		fn := *cb
+		go fn(newCount)
+	}
+}
+
+// OnPreferencesClosed implements ui.PreferencesCloseListener, releasing any closed Preferences SettingsManager reference.
+func (wp *Plugin) OnPreferencesClosed() {
+	wp.setActiveSettingsManager(nil)
+}
+
+func (wp *Plugin) setActiveSettingsManager(sm setting.SettingsManager) {
+	if wp == nil {
+		return
+	}
+	if sm == nil {
+		wp.activeSettingsMgr.Store(nil)
+		return
+	}
+	s := sm
+	wp.activeSettingsMgr.Store(&s)
+}
+
+func (wp *Plugin) refreshActivePrefsUI() {
+	if wp == nil {
+		return
+	}
+	if p := wp.activeSettingsMgr.Load(); p != nil && *p != nil {
+		(*p).RefreshUI()
+	}
+}
+
 // resetTimer asynchronously triggers a ticker reset if a background loop is running.
 func (wp *Plugin) resetTimer() {
 	if wp.resetTimerCh != nil {
@@ -1033,6 +1142,202 @@ func (wp *Plugin) SetTuningOptions(monitorID int, opts provider.TuningOptions) {
 	if ok {
 		mc.TuningChan <- opts
 	}
+}
+
+// ApplyTuningOptionsAndWait dispatches tuning options to monitorID and waits for the actor
+// to finish processing (including early error/skip paths) without mutating callbacks.
+func (wp *Plugin) ApplyTuningOptionsAndWait(ctx context.Context, monitorID int, opts provider.TuningOptions) bool {
+	log.Debugf("ApplyTuningOptionsAndWait called for monitor %d, tuning %v", monitorID, opts)
+	wp.monMu.RLock()
+	mc, ok := wp.Monitors[monitorID]
+	wp.monMu.RUnlock()
+	if !ok {
+		return false
+	}
+	return mc.ApplyTuningAndWait(ctx, opts)
+}
+
+// SetCropAnchor dispatches a crop-anchor command to monitorID (or -1 for all displays)
+// through the serialized MonitorController command channel.
+func (wp *Plugin) SetCropAnchor(monitorID int, anchor provider.CropAnchor) {
+	if wp == nil || wp.IsFocusModeActive() {
+		return
+	}
+	if anchor < provider.AnchorAuto || anchor > provider.AnchorBottomRight {
+		return
+	}
+	wp.dispatch(monitorID, Command(anchor))
+}
+
+// DispatchToggleVirtualFrame dispatches a serialized frame command to monitorID
+// (or -1 to converge all displays uniformly: ON if any display is unframed, OFF if all are framed)
+// so rapid crop+frame toggles never race across channels.
+func (wp *Plugin) DispatchToggleVirtualFrame(monitorID int) {
+	if wp == nil || !wp.IsFrameToggleShortcutAllowed() || wp.IsFocusModeActive() {
+		return
+	}
+	if wp.cfg != nil && wp.cfg.GetSmartFitMode() == SmartFitOff {
+		if wp.manager != nil {
+			wp.manager.NotifyUser(i18n.T("Virtual Museum Frame"), i18n.T("Enable Smart Fit to use Virtual Framing"))
+		}
+		return
+	}
+	if monitorID == -1 {
+		wp.monMu.RLock()
+		controllers := make([]*MonitorController, 0, len(wp.Monitors))
+		for _, mc := range wp.Monitors {
+			if mc != nil {
+				controllers = append(controllers, mc)
+			}
+		}
+		wp.monMu.RUnlock()
+
+		sort.Slice(controllers, func(i, j int) bool {
+			return controllers[i].ID < controllers[j].ID
+		})
+
+		type monFrameSnap struct {
+			id         int
+			imgW, imgH int
+			monW, monH int
+			framed     bool
+		}
+		snaps := make([]monFrameSnap, 0, len(controllers))
+		anyUnframed := false
+		for _, mc := range controllers {
+			// Extract strictly scalar values and map lookups BEFORE releasing mc.mu.RLock()
+			// (provider.Image contains reference maps mutated in place by reprocessWithTuning).
+			mc.mu.RLock()
+			imgID := mc.State.CurrentImage.ID
+			imgW, imgH := mc.State.CurrentImage.Width, mc.State.CurrentImage.Height
+			monW, monH := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
+			var opts provider.TuningOptions
+			var autoFramed bool
+			if imgID != "" && monW > 0 && monH > 0 {
+				resKey := fmt.Sprintf("%dx%d", monW, monH)
+				opts = mc.State.CurrentImage.GetTuning(resKey)
+				autoFramed = mc.State.CurrentImage.ProcessingFlags["VirtualFramed:"+resKey]
+			}
+			mc.mu.RUnlock()
+
+			if imgID == "" || monW <= 0 || monH <= 0 {
+				continue
+			}
+			framed := opts.FrameOverride == provider.FrameOverrideForceOn ||
+				(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
+			if !framed {
+				anyUnframed = true
+			}
+			snaps = append(snaps, monFrameSnap{
+				id: mc.ID, imgW: imgW, imgH: imgH, monW: monW, monH: monH, framed: framed,
+			})
+		}
+
+		if len(snaps) == 0 || anyUnframed {
+			wp.dispatch(-1, CmdFrameOn)
+			return
+		}
+
+		// Turning OFF across all displays: emit at most ONE combined refusal notification for locked monitors.
+		if wp.imgProcessor != nil && wp.manager != nil {
+			var lockedLabels []string
+			for _, s := range snaps {
+				if wp.imgProcessor.CheckCompatibility(s.imgW, s.imgH, s.monW, s.monH) != nil {
+					lockedLabels = append(lockedLabels, fmt.Sprintf("%d", s.id+1))
+				}
+			}
+			if len(lockedLabels) > 0 {
+				wp.manager.NotifyUser(
+					i18n.T("Virtual Museum Frame"),
+					i18n.Tf("Display {{.ID}}: Frame Required (Aspect Ratio)", map[string]any{"ID": strings.Join(lockedLabels, ", ")}),
+				)
+			}
+		}
+		wp.dispatch(-1, CmdFrameOff)
+		return
+	}
+	wp.dispatch(monitorID, CmdToggleFrame)
+}
+
+// EvictTuningCaches dispatches CmdEvictTuningCache to all monitors so decoded master buffers
+// are released immediately when the quick bar closes.
+func (wp *Plugin) EvictTuningCaches() {
+	if wp != nil {
+		wp.dispatch(-1, CmdEvictTuningCache)
+	}
+}
+
+// HUDMonitorSnapshot is a lock-free snapshot of one monitor's state for the Power Shortcuts HUD.
+type HUDMonitorSnapshot struct {
+	ID           int
+	Name         string
+	Primary      bool
+	Bounds       image.Rectangle
+	Paused       bool
+	Favorited    bool
+	ActiveAnchor provider.CropAnchor
+	FrameActive  bool
+	LockFrame    bool
+}
+
+// SnapshotHUDMonitors snapshots all connected monitors sorted by ID under wp.monMu -> mc.mu.
+func (wp *Plugin) SnapshotHUDMonitors() []HUDMonitorSnapshot {
+	if wp == nil {
+		return nil
+	}
+	wp.monMu.RLock()
+	controllers := make([]*MonitorController, 0, len(wp.Monitors))
+	for _, mc := range wp.Monitors {
+		if mc != nil {
+			controllers = append(controllers, mc)
+		}
+	}
+	wp.monMu.RUnlock()
+
+	sort.Slice(controllers, func(i, j int) bool {
+		return controllers[i].ID < controllers[j].ID
+	})
+
+	snaps := make([]HUDMonitorSnapshot, 0, len(controllers))
+	for _, mc := range controllers {
+		mc.mu.RLock()
+		mon := mc.Monitor
+		paused := mc.State.Paused
+		imgID := mc.State.CurrentImage.ID
+		imgW, imgH := mc.State.CurrentImage.Width, mc.State.CurrentImage.Height
+		favorited := mc.State.CurrentImage.IsFavorited
+		monW, monH := mon.Rect.Dx(), mon.Rect.Dy()
+		resKey := fmt.Sprintf("%dx%d", monW, monH)
+		opts := mc.State.CurrentImage.GetTuning(resKey)
+		autoFramed := mc.State.CurrentImage.ProcessingFlags["VirtualFramed:"+resKey]
+		mc.mu.RUnlock()
+
+		frameActive := opts.FrameOverride == provider.FrameOverrideForceOn ||
+			(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
+		lockFrame := false
+		if frameActive && wp.imgProcessor != nil && imgID != "" && monW > 0 && monH > 0 {
+			if err := wp.imgProcessor.CheckCompatibility(imgW, imgH, monW, monH); err != nil {
+				lockFrame = true
+			}
+		}
+
+		bounds := mon.Bounds
+		if bounds.Empty() {
+			bounds = mon.Rect
+		}
+		snaps = append(snaps, HUDMonitorSnapshot{
+			ID:           mc.ID,
+			Name:         mon.Name,
+			Primary:      mon.Primary,
+			Bounds:       bounds,
+			Paused:       paused,
+			Favorited:    favorited,
+			ActiveAnchor: opts.Anchor,
+			FrameActive:  frameActive,
+			LockFrame:    lockFrame,
+		})
+	}
+	return snaps
 }
 
 func (wp *Plugin) TriggerOpenSettings() {
@@ -1184,6 +1489,74 @@ func (wp *Plugin) reconcileFavorites() {
 	}
 }
 
+// reconcileImageTuning seeds existing store tuning into durable Config.ImageTuning
+// and synchronizes canonical source/Favorites siblings so framing or cropping one
+// never leaves the other displaying a stale unframed derivative.
+func (wp *Plugin) reconcileImageTuning() {
+	if wp == nil || wp.store == nil || wp.cfg == nil {
+		return
+	}
+	images := wp.store.List()
+	harvested := make(map[string]map[string]provider.TuningOptions)
+	for _, img := range images {
+		if len(img.Tuning) == 0 {
+			continue
+		}
+		canonID := canonicalWallpaperID(img.ID)
+		if canonID == "" {
+			continue
+		}
+		for resKey, opts := range img.Tuning {
+			if isDefaultTuningOptions(opts) {
+				continue
+			}
+			if harvested[canonID] == nil {
+				harvested[canonID] = make(map[string]provider.TuningOptions)
+			}
+			harvested[canonID][resKey] = normalizeTuningOptions(opts)
+		}
+	}
+
+	merged := wp.cfg.SeedImageTunings(harvested)
+	if len(merged) == 0 {
+		return
+	}
+
+	var staleIDs []string
+	for _, img := range images {
+		canonID := canonicalWallpaperID(img.ID)
+		canonResMap, ok := merged[canonID]
+		if !ok || len(canonResMap) == 0 {
+			continue
+		}
+		needsInvalidate := false
+		for resKey, wantOpts := range canonResMap {
+			curOpts := normalizeTuningOptions(img.GetTuning(resKey))
+			if curOpts != wantOpts {
+				wp.store.SetTuningOptions(img.ID, resKey, wantOpts)
+				if img.DerivativePaths[resKey] != "" {
+					needsInvalidate = true
+				}
+				continue
+			}
+			if img.DerivativePaths[resKey] != "" {
+				isFramed := img.ProcessingFlags["VirtualFramed:"+resKey]
+				if (wantOpts.FrameOverride == provider.FrameOverrideForceOn && !isFramed) ||
+					(wantOpts.FrameOverride == provider.FrameOverrideForceOff && isFramed) {
+					needsInvalidate = true
+				}
+			}
+		}
+		if needsInvalidate {
+			wp.store.ClearDerivatives(img.ID)
+			staleIDs = append(staleIDs, img.ID)
+		}
+	}
+	if len(staleIDs) > 0 && wp.fm != nil {
+		_ = wp.fm.DeleteDerivativesBatch(staleIDs)
+	}
+}
+
 func (wp *Plugin) SetSmartFit(enabled bool) {
 	wp.fitImageFlag.Set(enabled)
 }
@@ -1265,6 +1638,7 @@ func (wp *Plugin) SyncMonitors(force bool) {
 	wp.monMu.Lock()
 	defer wp.monMu.Unlock()
 
+	prevCount := len(wp.Monitors)
 	policy := NewDefaultSyncPolicy()
 	actions := policy.Evaluate(current, wp.Monitors, force)
 
@@ -1352,6 +1726,8 @@ func (wp *Plugin) SyncMonitors(force bool) {
 			wp.manager.RebuildTrayMenu()
 		}
 	}
+
+	wp.notifyMonitorCountChanged(prevCount, len(wp.Monitors))
 }
 
 // retireMonitorLocked stops mc, removes it from wp.Monitors and releases its
@@ -1381,6 +1757,11 @@ func (wp *Plugin) createMonitorControllerLocked(m Monitor, force bool) {
 	}
 	mc.OnFetchRequest = func() {
 		go wp.RequestFetch() // Defensive: ensure never called under mc.mu
+	}
+	mc.OnNotifyUser = func(title, message string) {
+		if wp.manager != nil {
+			go wp.manager.NotifyUser(title, message)
+		}
 	}
 	mc.IsGateSuppressed = wp.IsGateSuppressed
 	mc.ClaimImage = wp.claimImage
@@ -1661,9 +2042,9 @@ func (wp *Plugin) onQueryDisabled(queryID string) {
 }
 
 func (wp *Plugin) onQueryEnabled(queryID string) {
-	log.Debugf("[Plugin] Query %s enabled. Triggering immediate fetch...", queryID)
+	log.Debugf("[Plugin] Query %s enabled. Triggering targeted single-query fetch...", queryID)
 	wp.starvationReset.Store(true)
-	go wp.RequestFetch()
+	go wp.FetchQueryByID(queryID)
 }
 
 func (wp *Plugin) ResetFavorites() {
@@ -1691,6 +2072,13 @@ func (wp *Plugin) wireStoreCompatibilityCheck(imgStore *ImageStore) {
 		}
 		return wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, resW, resH) == nil
 	})
+	imgStore.SetRotationBalanceModeFunc(func() RotationBalanceMode {
+		if wp.cfg == nil {
+			return RotationBalanceSource
+		}
+		return wp.cfg.GetRotationBalanceMode()
+	})
+	imgStore.SetOnScreenIDFunc(wp.isImageShownOnAnyMonitor)
 }
 
 func (wp *Plugin) providerTypeMap() map[string]provider.ProviderType {

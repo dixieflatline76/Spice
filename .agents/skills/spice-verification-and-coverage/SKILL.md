@@ -12,11 +12,25 @@ Never declare a code task complete based on targeted `go test` or `go build` inv
 
 ---
 
-## 1. Zero Post-Verification Edits Rule
+## 1. Zero Post-Verification Edits & Test Hygiene Rules
 
-- Run `gofmt -w` on modified `.go` files **before** running the verification suite — **never** run `gofmt -w` or edit any file after the suite passes.
-- If **any** file is modified or formatted after verification, re-run the verification suite from step 1.
-- Never place temporary `.go` scripts inside the repository tree (e.g., `<repo>/scratch/`), because `make lint`, `make security`, and `make test` scan `./...`. Store all scratch code and coverage profiles in `<artifactDir>/scratch/`.
+- **Format Only Modified `.go` Files First**: Run `gofmt -w <exact_modified_go_files>` **before** running the verification suite — **never** pass whole directories (`gofmt -w pkg/wallpaper/ ui/`), which normalizes CRLF to LF on untouched files, and **never** run `gofmt -w` or edit any `.go` file after the suite passes. If **any** code file changes after verification, re-run the suite from step 1.
+- **Never Place Scratch Code in the Repo**: Never place temporary `.go` scripts inside the repository tree (e.g., `<repo>/scratch/`), because `make lint`, `make security`, and `make test` scan `./...`. Store all scratch code and coverage profiles in `<artifactDir>/scratch/`.
+- **3-Pass Adversarial + Falsification Review Protocol (`>= 2 of 3` Confirmation Gate)**: Apply this protocol both during pre-verification self-review **and** whenever asked to review another agent's or PR's `git diff`. Never report raw Pass-1 hunches as confirmed bugs, and never engage in "critique theater" — if every candidate fails falsification, explicitly report **`0 bugs found`** rather than proposing speculative edits to battle-tested engine code:
+  - **Pass 1 — Hostile Discovery Scan**: Audit `git diff` line-by-line for candidate hypotheses across:
+    1. **Hexagonal & Open/Closed Architecture Violations**: Zero Fyne/`ui` imports in `pkg/ui/schema/`, `pkg/wallpaper/`, `pkg/wallpaper/providers/`, `pkg/hotkey/core/`, or `pkg/hotkey/native/`; zero `switch providerID` or provider-specific query/URL/API-key branching in `pkg/wallpaper/`, `pkg/api/`, or `ui/` (must be polymorphic capability interfaces in `pkg/provider/provider.go`); zero clamping, parsing, or business logic inside `ui/ui.go` or `ui_builder.go` (must live on `*Config` in `pkg/wallpaper/config.go` and deep-copy in `c.save()`); zero immediate `Config` writes outside `ApplyFunc` on staged widgets.
+    2. **Cross-Platform & Build-Tag Safety**: No platform-breaking imports, untagged OS syscalls, or `filepath.Base` on cross-OS paths; cross-check `lite`, `msstore`/`appstore`, and `CGO_ENABLED=0 GOOS=linux go vet` on touched cross-OS packages; explicitly report if non-host native code (e.g. `*_darwin.*`/`.m` edited on Windows) still requires native compilation on the target OS.
+    3. **Shallow-Copy Map/Slice Races**: Struct copies like `img := mc.State.CurrentImage` share reference `map`/`slice` pointers (`Tuning`, `ProcessingFlags`, `DerivativePaths`) — never read them after `Unlock()`/`RUnlock()`.
+    4. **Main-Thread vs. Worker Lock Inversions & Cold-Boot Lifecycle Symmetry**: Never allow a UI/main-thread entry point (`StartListeners`, Fyne callbacks) to acquire the same `sync.Mutex` held by a background worker calling `dispatch_sync(main_queue)`. Trace cold boot (`cmd/spice/main.go` -> `SpiceApp.Start()` -> `Plugin.Activate()`) alongside runtime reload paths (`SyncMonitors`), and confirm every `SetOn*` hook registered on start/enable is cleared (`SetOn*(nil)`) on stop/disable.
+    5. **Real Concurrency & CI-Safe Timers in Tests**: Ensure `-race` tests actually run reader and writer goroutines concurrently, and use `>= 200ms–250ms` for real-clock passive TTL tests so `-race` CI jitter cannot flake.
+  - **Pass 2 — Falsification & Blast-Radius Audit (Attempt to Disprove Each Candidate & Proposed Fix)**: Whenever Pass 1 identifies 1+ candidate issues, run an explicit falsification pass before reporting or patching:
+    1. **Mandatory Full-Package Symbol Grep**: Grep **every** reader, writer, and unit test of any implicated field, atomic flag, channel, or helper (e.g., `starvationReset`, `fetchingInProgress`, `CancelFetchContext`, `MonitorController`, `ImageStore`) across the repo. Never propose modifying a shared engine primitive based on reading only one caller.
+    2. **Spec & Responsibility Boundary Check**: Re-read the approved plan artifact and sibling commands/tools to verify the behavior isn't intentional by design.
+    3. **Runtime Semantics Verification**: Verify actual Go runtime/OS behavior (e.g., parked `select` `selectDone` atomic handoff vs. pre-buffered `select` randomization, sequential vs. parallel callers, channel buffer sizes) instead of assuming worst-case races without checking.
+  - **Pass 3 — Concrete Reproducer & `>= 2 of 3` Verdict**: Re-evaluate each surviving candidate from a clean third angle (construct an exact reachable step-by-step reproducer `input/timing -> corrupted state or wrong result`, and for claims implicating untouched core engine files, optionally run an independent `research` subagent second opinion). **An issue counts as a real bug only if it survives at least 2 of the 3 passes — including zero blast-radius regressions on all grepped callers and a concrete reachable failure path.**
+- **No "Hand-Cranked" Timer/TTL Tests, `time.Sleep` Barriers, or Synthetic Copy-Paste UI Schemas**: Never test a cache TTL or timeout by calling `evict()` manually in a unit test — verify passive expiry against the live actor/service loop using an injected `Clock` or `>= 200ms` TTL override (e.g., testing that a **paused** monitor self-evicts its cache with zero subsequent commands). Synchronize burst/coalescing tests with deterministic channel barriers or sentinel commands rather than fixed `time.Sleep(...)` calls. In `./ui` tests, always invoke the real production builder (`CreatePrefsSchema` / `rebuildPreferencesContent`) rather than re-typing a synthetic `schema.PanelSchema` copy inside `*_test.go`.
+- **User Documentation Sync (`docs/user_guide.md` & `README.md`)**: Whenever adding, modifying, or removing any user-facing shortcut, Preferences setting, default value, or OS permission requirement, update [`docs/user_guide.md`](../../../docs/user_guide.md) (and [`README.md`](../../../README.md) when top-level features, shortcuts, or defaults change) and run `git grep -i "<old_term>" -- README.md docs/` so zero stale values or tables remain.
+- **Never Push Unasked**: **Never** run `git push`, push tags, or trigger remote releases/workflows unless the user explicitly instructs you to push.
 
 ---
 
@@ -28,11 +42,14 @@ Execute these checks sequentially (do **not** run multiple `golangci-lint` invoc
    ```powershell
    make check-i18n
    ```
-2. **Full-Repository Lint (`golangci-lint`)**:
+2. **Full-Repository Lint Across Build Tags (`golangci-lint`)**:
    ```powershell
    gofmt -l <modified_go_files>
    go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m ./...
+   go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m --build-tags=lite ./...
+   go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m --build-tags=msstore ./...
    ```
+   *(On macOS, substitute `--build-tags=appstore` for `--build-tags=msstore`. When cross-OS packages like `pkg/hotkey/` are touched on Windows, also run `$env:CGO_ENABLED="0"; $env:GOOS="linux"; go vet ./pkg/hotkey/...` and clear `CGO_ENABLED`/`GOOS` afterward.)*
 3. **Security Static Analysis (`gosec`)**:
    ```powershell
    make security
@@ -53,9 +70,10 @@ Execute these checks sequentially (do **not** run multiple `golangci-lint` invoc
    - **On Windows**:
      ```powershell
      make build-win-amd64
-     make build-msix
+     make build-win-lite-dev
+     make build-msix-dev
      ```
-     *(Or `make build-msix-dev` when local test-cert signing is configured.)*
+     *(Use `make build-msix` for production unsigned Store MSIX or `make build-msix-dev` for local signed sideload testing. Note: if `make build-win-amd64` fails with `open bin/Spice.exe: Access is denied`, `bin/Spice.exe` is currently running in the user's system tray — ask the user to quit the running tray app rather than modifying `makefile`.)*
    - **On macOS**:
      ```bash
      SKIP_EXTENSION_BUILD=1 make build-darwin-arm64
@@ -68,7 +86,7 @@ Execute these checks sequentially (do **not** run multiple `golangci-lint` invoc
 
 Before finishing any feature, refactor, or bug fix:
 
-1. **Measure Statement Coverage** (writing the profile outside the repo tree):
+1. **Measure Statement Coverage on ALL Modified Packages (Including `./ui`)** (writing profiles outside the repo tree):
    ```powershell
    $cov = "<artifactDir>/scratch/coverage.out"
    $env:HTTP_PROXY="http://127.0.0.1:1"
@@ -78,5 +96,5 @@ Before finishing any feature, refactor, or bug fix:
    go tool cover -func="$cov"
    ```
 2. **Enforce the `90%` Threshold**:
-   - **New & Modified Logic (`>= 90%` Patch Coverage)**: Every newly added or modified non-OS-syscall Go file and function must achieve **`>= 90%` statement coverage**. Keep Win32/WinRT COM and Darwin Objective-C CGO wrappers thin so all decision, state, and orchestration logic resides in pure, hermetic, `>= 90%`-tested Go functions.
+   - **New & Modified Logic (`>= 90.0%` Per-Function AND Per-File Gate)**: Every newly added or modified non-OS-syscall Go file **and every individual newly added or modified function** must achieve **`>= 90.0%` statement coverage**. **Never** eyeball package `total:` lines alone — filter `go tool cover -func` for every touched function name and fail your own check if **any** individual function row is `< 90.0%`. Keep Win32/WinRT COM and Darwin Objective-C CGO wrappers thin so all decision, state, and orchestration logic resides in pure, hermetic, `>= 90%`-tested Go functions.
    - **Package Non-Regression**: Never allow a package at or above `90%` coverage (e.g., `pkg/ui/setting`, `pkg/wallpaper/providers/favorites`) to drop below **`90.0%`**, and never regress package-level statement coverage on legacy packages (`pkg/wallpaper`, `ui`, providers) below their pre-change baseline.

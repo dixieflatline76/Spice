@@ -161,9 +161,19 @@ func TestFetchNewImages_LitePolicyEnforcesCapsAndRestoresOnFull(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		submitter.mu.Lock()
-		defer submitter.mu.Unlock()
-		// Expect: m1 (1) + lf1 (1) + wh-pub (1) + wk1 (1) + wk2 (1) = 5 jobs
-		return len(submitter.jobs) == 5
+		jobCount := len(submitter.jobs)
+		submitter.mu.Unlock()
+		if jobCount != 5 {
+			return false
+		}
+		// Ensure all Phase 1 fetchFromProvider goroutines have released inFlightQueries
+		// before Phase 2 resets provider mocks and re-fetches the same query IDs.
+		inFlight := false
+		wp.inFlightQueries.Range(func(_, _ any) bool {
+			inFlight = true
+			return false
+		})
+		return !inFlight
 	}, 3*time.Second, 20*time.Millisecond)
 
 	// Note m1 had TargetMonitors=["unplugged-mon"], which would be dormant in Full,

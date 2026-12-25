@@ -300,11 +300,11 @@ func TestFavCrossCutting_IsFavoritedDoesNotAffectPruning(t *testing.T) {
 		Provider:        "Wallhaven",
 		IsFavorited:     false,
 		SourceQueryID:   "wallhaven_query_1",
-		DerivativePaths: map[string]string{"3440x1440": filepath.Join(fittedDir, "wh.jpg")},
+		DerivativePaths: map[string]string{"3440x1440": filepath.Join(fittedDir, "wh.png")},
 		ProcessingFlags: map[string]bool{"SmartFit": true},
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "Wallhaven_xyz.jpg"), []byte("fake"), 0644))
-	require.NoError(t, os.WriteFile(filepath.Join(fittedDir, "wh.jpg"), []byte("fake"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(fittedDir, "wh.png"), []byte("fake"), 0644))
 	store.Add(unfavImg)
 
 	// Favorited image with active query
@@ -313,11 +313,11 @@ func TestFavCrossCutting_IsFavoritedDoesNotAffectPruning(t *testing.T) {
 		Provider:        "Wallhaven",
 		IsFavorited:     true,
 		SourceQueryID:   "wallhaven_query_1",
-		DerivativePaths: map[string]string{"3440x1440": filepath.Join(fittedDir, "wh2.jpg")},
+		DerivativePaths: map[string]string{"3440x1440": filepath.Join(fittedDir, "wh2.png")},
 		ProcessingFlags: map[string]bool{"SmartFit": true},
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "Wallhaven_abc.jpg"), []byte("fake"), 0644))
-	require.NoError(t, os.WriteFile(filepath.Join(fittedDir, "wh2.jpg"), []byte("fake"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(fittedDir, "wh2.png"), []byte("fake"), 0644))
 	store.Add(favImg)
 
 	activeQueries := map[string]bool{

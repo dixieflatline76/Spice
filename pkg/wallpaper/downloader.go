@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -314,6 +315,14 @@ func (wp *Plugin) refreshJobMetadataFromStore(img *provider.Image, inFlight prob
 				}
 			}
 		}
+		if canonStore, ok := wp.store.(interface {
+			GetCanonicalTuning(id string) map[string]provider.TuningOptions
+		}); ok {
+			mergeMissingTuningMap(img, canonStore.GetCanonicalTuning(img.ID))
+		}
+	}
+	if wp.cfg != nil && img.ID != "" {
+		mergeMissingTuningMap(img, wp.cfg.GetImageTuning(img.ID))
 	}
 
 	if inFlight.width > 0 && inFlight.height > 0 {
@@ -654,7 +663,10 @@ func (wp *Plugin) ensureDerivative(ctx context.Context, img provider.Image, mast
 		return map[string]string{"primary": masterPath}, nil
 	}
 
-	ext := filepath.Ext(masterPath)
+	ext := strings.ToLower(filepath.Ext(masterPath))
+	if ext == "" {
+		ext = DerivativeExt
+	}
 	resolutions, hasTargetFilter := wp.getResolutionsForQuery(img.SourceQueryID)
 	if hasTargetFilter && len(resolutions) == 0 {
 		return nil, errTargetMonitorOffline
@@ -694,8 +706,13 @@ func (wp *Plugin) preserveReusedDerivativeFlags(img *provider.Image, reusedPaths
 		if resKey == "primary" || path == "" {
 			continue
 		}
-		if existing.DerivativePaths[resKey] == path && existing.ProcessingFlags["VirtualFramed:"+resKey] {
-			img.ProcessingFlags["VirtualFramed:"+resKey] = true
+		if existing.DerivativePaths[resKey] == path {
+			if existing.ProcessingFlags["VirtualFramed:"+resKey] {
+				img.ProcessingFlags["VirtualFramed:"+resKey] = true
+			}
+			if existing.ProcessingFlags["VirtualMatted:"+resKey] {
+				img.ProcessingFlags["VirtualMatted:"+resKey] = true
+			}
 		}
 	}
 }
@@ -915,7 +932,7 @@ func saveImageAtomic(ctx context.Context, img image.Image, targetPath string) er
 
 	format, err := imaging.FormatFromFilename(targetPath)
 	if err != nil {
-		format = imaging.JPEG
+		format = imaging.PNG
 	}
 
 	f, err := os.CreateTemp(filepath.Dir(targetPath), filepath.Base(targetPath)+".*.spice_tmp")
@@ -925,7 +942,10 @@ func saveImageAtomic(ctx context.Context, img image.Image, targetPath string) er
 	tmpPath := f.Name()
 
 	var encodeOpts []imaging.EncodeOption
-	if format == imaging.JPEG {
+	switch format {
+	case imaging.PNG:
+		encodeOpts = append(encodeOpts, imaging.PNGCompressionLevel(png.BestSpeed))
+	case imaging.JPEG:
 		encodeOpts = append(encodeOpts, imaging.JPEGQuality(95))
 	}
 

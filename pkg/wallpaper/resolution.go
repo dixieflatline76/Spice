@@ -111,10 +111,10 @@ func GetUniqueResolutions(monitors []Monitor) []Resolution {
 }
 
 // GetDerivativePath returns the calculated path for a specific resolution.
-// Format: .../fitted/{Width}x{Height}/{ID}.jpg
+// Format: .../fitted/{Width}x{Height}/{ID}.png
 func (wp *Plugin) GetDerivativePath(id string, w, h int) string {
 	resolutionDir := fmt.Sprintf("%dx%d", w, h)
-	filename := id + ".jpg"
+	filename := id + DerivativeExt
 
 	// Using FittedRootDir from const.go
 	return filepath.Join(wp.fm.GetDownloadDir(), FittedRootDir, resolutionDir, filename)

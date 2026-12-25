@@ -738,7 +738,7 @@ func TestShowTuneImagePopup_AndMonitorControllerChannelLifecycle(t *testing.T) {
 	require.NoError(t, imaging.Save(createNoisyImage(800, 640), artMaster))
 	derivDir := filepath.Join(tmpDir, FittedRootDir, QualityDir, StandardDir, "688x288")
 	require.NoError(t, os.MkdirAll(derivDir, 0755))
-	artDeriv := filepath.Join(derivDir, artID+".jpg")
+	artDeriv := filepath.Join(derivDir, artID+DerivativeExt)
 	require.NoError(t, imaging.Save(createNoisyImage(688, 288), artDeriv))
 
 	flags := cfg.BuildProcessingFlags()
@@ -894,4 +894,216 @@ func TestShowTuneImagePopup_AndMonitorControllerChannelLifecycle(t *testing.T) {
 		actWP.pauseChangeCallback(true)
 	}
 	actWP.Deactivate()
+}
+
+func TestTuneImagePopup_MissingMasterCompletesImmediatelyAndConcurrentMapReadIsRaceFree(t *testing.T) {
+	tmpDir := t.TempDir()
+	fm := NewFileManager(tmpDir)
+	require.NoError(t, fm.EnsureDirs())
+
+	ResetConfig()
+	cfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
+	cfg.SetSmartFit(true)
+	cfg.SetSmartFitMode(SmartFitNormal)
+	cfg.SetVirtualFramingMode(FramingBalanced)
+
+	mon := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "dev-0", Rect: image.Rect(0, 0, 688, 288), Bounds: image.Rect(0, 0, 688, 288), Primary: true}
+	recOS := newRecordingOS([]Monitor{mon})
+	proc := NewVirtualFramer(NewSmartImageProcessor(recOS, cfg, nil), cfg)
+
+	store := NewImageStore()
+	store.SetAsyncSave(false)
+	store.SetFileManager(fm, filepath.Join(tmpDir, "cache.json"))
+
+	baseMgr := new(MockPluginManager)
+	baseMgr.On("RebuildTrayMenu").Return().Maybe()
+	spyMgr := &tunePopupSpyManager{MockPluginManager: baseMgr}
+
+	wp := &Plugin{
+		cfg:          cfg,
+		os:           recOS,
+		fm:           fm,
+		store:        store,
+		imgProcessor: proc,
+		manager:      spyMgr,
+		Monitors:     make(map[int]*MonitorController),
+	}
+
+	// Unknown monitor returns false immediately
+	assert.False(t, wp.ApplyTuningOptionsAndWait(context.Background(), 99, provider.TuningOptions{}))
+
+	// Nil / inert / stopped / cancelled ApplyTuningAndWait guards
+	var nilMC *MonitorController
+	assert.False(t, nilMC.ApplyTuningAndWait(context.Background(), provider.TuningOptions{}))
+	inertMC := NewMonitorController(8, mon, store, fm, recOS, cfg, proc)
+	var nilCtx context.Context
+	assert.False(t, inertMC.ApplyTuningAndWait(nilCtx, provider.TuningOptions{}))
+
+	fullTuneMC := NewMonitorController(9, mon, store, fm, recOS, cfg, proc)
+	fullTuneStop := make(chan struct{})
+	fullTuneMC.mu.Lock()
+	fullTuneMC.isRunning = true
+	fullTuneMC.actorDone = fullTuneStop
+	fullTuneMC.mu.Unlock()
+	for i := 0; i < cap(fullTuneMC.tuningReqChan); i++ {
+		fullTuneMC.tuningReqChan <- tuningRequest{}
+	}
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	assert.False(t, fullTuneMC.ApplyTuningAndWait(canceledCtx, provider.TuningOptions{}))
+	close(fullTuneStop)
+	assert.False(t, fullTuneMC.ApplyTuningAndWait(context.Background(), provider.TuningOptions{}))
+
+	closedReqMC := NewMonitorController(12, mon, store, fm, recOS, cfg, proc)
+	go closedReqMC.Run(context.Background())
+	close(closedReqMC.tuningReqChan)
+
+	waitCancelMC := NewMonitorController(10, mon, store, fm, recOS, cfg, proc)
+	waitCancelMC.mu.Lock()
+	waitCancelMC.isRunning = true
+	waitCancelMC.actorDone = make(chan struct{})
+	waitCancelMC.mu.Unlock()
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer shortCancel()
+	assert.False(t, waitCancelMC.ApplyTuningAndWait(shortCtx, provider.TuningOptions{}))
+
+	waitStopMC := NewMonitorController(11, mon, store, fm, recOS, cfg, proc)
+	waitStopCh := make(chan struct{})
+	waitStopMC.mu.Lock()
+	waitStopMC.isRunning = true
+	waitStopMC.actorDone = waitStopCh
+	waitStopMC.mu.Unlock()
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		close(waitStopCh)
+	}()
+	assert.False(t, waitStopMC.ApplyTuningAndWait(context.Background(), provider.TuningOptions{}))
+
+	// Live actor: missing Master file must unblock Tune Image popup in <500ms (never hang 10s!),
+	// request fetch self-heal, and never hijack mc.OnWallpaperChanged!
+	mc := NewMonitorController(0, mon, store, fm, recOS, cfg, proc)
+	var fetchReqs sync.WaitGroup
+	fetchReqs.Add(1)
+	var fetchFired bool
+	var fetchMu sync.Mutex
+	mc.OnFetchRequest = func() {
+		fetchMu.Lock()
+		if !fetchFired {
+			fetchFired = true
+			fetchReqs.Done()
+		}
+		fetchMu.Unlock()
+	}
+	sentinelCalled := false
+	sentinelCb := func(provider.Image, int) { sentinelCalled = true }
+	mc.OnWallpaperChanged = sentinelCb
+	mc.Start()
+	defer mc.Stop()
+	wp.Monitors[0] = mc
+
+	missingID := "Wallhaven_missing_master"
+	derivDir := filepath.Join(tmpDir, FittedRootDir, QualityDir, StandardDir, "688x288")
+	require.NoError(t, os.MkdirAll(derivDir, 0755))
+	derivPath := filepath.Join(derivDir, missingID+".jpg")
+	require.NoError(t, imaging.Save(createNoisyImage(688, 288), derivPath))
+
+	missingImg := provider.Image{
+		ID:              missingID,
+		Provider:        "Wallhaven",
+		Width:           1200,
+		Height:          500,
+		FilePath:        derivPath,
+		DerivativePaths: map[string]string{"688x288": derivPath},
+		ProcessingFlags: map[string]bool{"VirtualFramed:688x288": true, "VirtualMatted:688x288": true},
+	}
+	require.True(t, store.Add(missingImg))
+	mc.mu.Lock()
+	mc.State.CurrentID = missingID
+	mc.State.CurrentImage = missingImg
+	mc.mu.Unlock()
+
+	wp.showTuneImagePopup(0)
+	require.Equal(t, 1, spyMgr.calls)
+	assert.Equal(t, provider.MattingOverrideOn, spyMgr.lastEffectiveOpts.Matting)
+
+	applyStart := time.Now()
+	doneCh := make(chan struct{}, 1)
+	spyMgr.lastOnApply(provider.TuningOptions{Anchor: provider.AnchorBottomCenter, FrameOverride: provider.FrameOverrideForceOn, FrameSize: 0.85}, func() {
+		doneCh <- struct{}{}
+	})
+	select {
+	case <-doneCh:
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("Tune Image popup hung when Master file was missing!")
+	}
+	assert.Less(t, time.Since(applyStart), 1500*time.Millisecond)
+	fetchReqs.Wait()
+	assert.False(t, sentinelCalled, "OnWallpaperChanged must not fire on failed tuning")
+	spyMgr.lastOnClose()
+
+	// ApplyTuningOptionsAndWait must return false when Master file is missing (so macOS darwin
+	// never enters the 4000ms NSWorkspace throttle sleep on an unapplied/failed tuning attempt),
+	// and also false when FocusMode is active.
+	assert.False(t, wp.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{
+		Anchor: provider.AnchorTopLeft,
+	}), "ApplyTuningOptionsAndWait must return false when Master file is missing")
+
+	mc.mu.Lock()
+	mc.State.FocusMode = true
+	mc.mu.Unlock()
+	assert.False(t, wp.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{
+		Anchor: provider.AnchorTopLeft,
+	}), "ApplyTuningOptionsAndWait must return false when FocusMode is active")
+	mc.mu.Lock()
+	mc.State.FocusMode = false
+	mc.mu.Unlock()
+
+	// Concurrent reader (showTuneImagePopup) vs writer (reprocessWithTuning) map race test under -race
+	liveID := "Wallhaven_race_tune"
+	liveMaster, err := fm.GetMasterPath(liveID, ".jpg")
+	require.NoError(t, err)
+	require.NoError(t, imaging.Save(createNoisyImage(800, 360), liveMaster))
+	liveDeriv := filepath.Join(derivDir, liveID+".jpg")
+	require.NoError(t, imaging.Save(createNoisyImage(688, 288), liveDeriv))
+	liveImg := provider.Image{
+		ID:              liveID,
+		Provider:        "Wallhaven",
+		Width:           800,
+		Height:          360,
+		FilePath:        liveDeriv,
+		DerivativePaths: map[string]string{"688x288": liveDeriv},
+		ProcessingFlags: cfg.BuildProcessingFlags(),
+	}
+	require.True(t, store.Add(liveImg))
+	mc.mu.Lock()
+	mc.State.CurrentID = liveID
+	mc.State.CurrentImage = liveImg
+	mc.mu.Unlock()
+
+	assert.True(t, wp.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{
+		Anchor:        provider.AnchorMiddleCenter,
+		FrameOverride: provider.FrameOverrideForceOn,
+		FrameSize:     0.82,
+	}), "ApplyTuningOptionsAndWait must return true when Master file is present and applied")
+
+	var raceWG sync.WaitGroup
+	raceWG.Add(2)
+	go func() {
+		defer raceWG.Done()
+		for i := 0; i < 10; i++ {
+			anchor := anchorValues[i%len(anchorValues)]
+			_ = wp.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{
+				Anchor:        anchor,
+				FrameOverride: provider.FrameOverrideForceOn,
+				FrameSize:     0.82,
+			})
+		}
+	}()
+	go func() {
+		defer raceWG.Done()
+		for i := 0; i < 20; i++ {
+			wp.showTuneImagePopup(0)
+		}
+	}()
+	raceWG.Wait()
 }

@@ -163,6 +163,9 @@ func (p *Provider) fetchCurated(entry *curation.CollectionEntry, page int) ([]pr
 			Path:        item.ImageURL,
 			ViewURL:     BuildObjectURL(item.AccessionID),
 			Attribution: fmt.Sprintf("%s - %s", item.Artist, item.Title),
+			Title:       item.Title,
+			Artist:      item.Artist,
+			Year:        item.Year,
 			Provider:    p.ID(),
 		})
 	}
@@ -389,6 +392,8 @@ func (p *Provider) resolveObjectToImage(ctx context.Context, objectID string) (*
 		Path:        imageURL,
 		ViewURL:     BuildObjectURL(objectNumber),
 		Attribution: attribution,
+		Title:       title,
+		Artist:      artist,
 		Provider:    p.ID(),
 	}
 

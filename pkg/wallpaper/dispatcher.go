@@ -2,15 +2,151 @@ package wallpaper
 
 import (
 	"context"
-	"golang.org/x/time/rate"
 	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 )
 
+const maxPendingJobsPerProvider = 256
+
+type providerFairQueue struct {
+	slots  chan struct{}
+	notify chan struct{}
+	mu     sync.Mutex
+	queues map[string][]DownloadJob
+	rr     []string
+}
+
+func newProviderFairQueue(capacity int) *providerFairQueue {
+	if capacity <= 0 {
+		capacity = maxPendingJobsPerProvider
+	}
+	return &providerFairQueue{
+		slots:  make(chan struct{}, capacity),
+		notify: make(chan struct{}, 1),
+		queues: make(map[string][]DownloadJob),
+	}
+}
+
+func (pq *providerFairQueue) enqueue(dCtx context.Context, job DownloadJob) bool {
+	if dCtx.Err() != nil || (job.Ctx != nil && job.Ctx.Err() != nil) {
+		return false
+	}
+	var jobDone <-chan struct{}
+	if job.Ctx != nil {
+		jobDone = job.Ctx.Done()
+	}
+	select {
+	case pq.slots <- struct{}{}:
+	case <-dCtx.Done():
+		return false
+	case <-jobDone:
+		return false
+	}
+
+	qid := job.Image.SourceQueryID
+	pq.mu.Lock()
+	if len(pq.queues[qid]) == 0 {
+		pq.rr = append(pq.rr, qid)
+	}
+	pq.queues[qid] = append(pq.queues[qid], job)
+	pq.mu.Unlock()
+
+	select {
+	case pq.notify <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (pq *providerFairQueue) dequeue(dCtx context.Context) (DownloadJob, bool) {
+	for {
+		select {
+		case <-dCtx.Done():
+			return DownloadJob{}, false
+		case <-pq.notify:
+		}
+
+		pq.mu.Lock()
+		if len(pq.rr) == 0 {
+			pq.mu.Unlock()
+			continue
+		}
+		qid := pq.rr[0]
+		pq.rr = pq.rr[1:]
+		qSlice := pq.queues[qid]
+		job := qSlice[0]
+		qSlice[0] = DownloadJob{}
+		if len(qSlice) == 1 {
+			delete(pq.queues, qid)
+		} else {
+			pq.queues[qid] = qSlice[1:]
+			pq.rr = append(pq.rr, qid)
+		}
+		hasMore := len(pq.rr) > 0
+		pq.mu.Unlock()
+
+		<-pq.slots
+		if hasMore {
+			select {
+			case pq.notify <- struct{}{}:
+			default:
+			}
+		}
+		return job, true
+	}
+}
+
+func (pq *providerFairQueue) drain() {
+	pq.mu.Lock()
+	drained := 0
+	for _, qSlice := range pq.queues {
+		drained += len(qSlice)
+	}
+	if drained > 0 {
+		pq.queues = make(map[string][]DownloadJob)
+		pq.rr = pq.rr[:0]
+	}
+	pq.mu.Unlock()
+
+	for i := 0; i < drained; i++ {
+		<-pq.slots
+	}
+}
+
+func waitLimiter(dCtx, jobCtx context.Context, lim *rate.Limiter) bool {
+	if lim == nil {
+		return true
+	}
+	res := lim.Reserve()
+	delay := res.Delay()
+	if delay <= 0 {
+		return dCtx.Err() == nil && (jobCtx == nil || jobCtx.Err() == nil)
+	}
+	var jobDone <-chan struct{}
+	if jobCtx != nil {
+		jobDone = jobCtx.Done()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-dCtx.Done():
+		res.Cancel()
+		return false
+	case <-jobDone:
+		res.Cancel()
+		return false
+	}
+}
+
 // Dispatcher manages heterogeneous jobs from different providers and natively
 // prevents Head-Of-Line blocking starvation by pumping jobs through individual
-// rate-limited goroutines before releasing them to the generic worker pool.
+// rate-limited goroutines with intra-provider per-query round-robin fairness.
 type Dispatcher struct {
 	ctx           context.Context
 	globalJobChan chan<- DownloadJob
@@ -20,7 +156,7 @@ type Dispatcher struct {
 	throttleCheckFunc  func(provider.ImageProvider) bool
 
 	mu        sync.Mutex
-	providers map[string]chan DownloadJob
+	providers map[string]*providerFairQueue
 	wg        *sync.WaitGroup
 }
 
@@ -37,7 +173,7 @@ func NewDispatcher(
 		globalJobChan:      outChan,
 		apiLimiterFunc:     apiLim,
 		processLimiterFunc: procLim,
-		providers:          make(map[string]chan DownloadJob),
+		providers:          make(map[string]*providerFairQueue),
 		wg:                 wg,
 	}
 }
@@ -63,16 +199,20 @@ func (d *Dispatcher) isProviderThrottled(pr provider.ImageProvider) bool {
 	return fn != nil && fn(pr)
 }
 
-// Submit enqueues a job into its provider-specific pump.
+// Submit enqueues a job into its provider-specific fair queue.
 func (d *Dispatcher) Submit(job DownloadJob) bool {
 	if job.Provider == nil {
 		// No provider rules, dump straight into global pool
+		var jobDone <-chan struct{}
+		if job.Ctx != nil {
+			jobDone = job.Ctx.Done()
+		}
 		select {
 		case d.globalJobChan <- job:
 			return true
 		case <-d.ctx.Done():
 			return false
-		case <-job.Ctx.Done():
+		case <-jobDone:
 			return false
 		}
 	}
@@ -80,89 +220,71 @@ func (d *Dispatcher) Submit(job DownloadJob) bool {
 	providerID := job.Provider.ID()
 
 	d.mu.Lock()
-	ch, exists := d.providers[providerID]
+	pq, exists := d.providers[providerID]
 	if !exists {
-		// Create buffer large enough for a typical query page (usually ~100 jobs)
-		ch = make(chan DownloadJob, 200)
-		d.providers[providerID] = ch
+		pq = newProviderFairQueue(maxPendingJobsPerProvider)
+		d.providers[providerID] = pq
 		d.wg.Add(1)
-		go d.pump(job.Provider, ch)
+		go d.pump(job.Provider, pq)
 	}
 	d.mu.Unlock()
 
-	// Push job to the isolated provider-specific queue
-	select {
-	case ch <- job:
-		return true
-	case <-d.ctx.Done():
-		return false
-	case <-job.Ctx.Done():
-		return false
-	}
+	return pq.enqueue(d.ctx, job)
 }
 
-// pump manages pacing for exactly ONE provider
-func (d *Dispatcher) pump(pr provider.ImageProvider, inChan <-chan DownloadJob) {
+// pump manages pacing and per-query round-robin fairness for exactly ONE provider.
+func (d *Dispatcher) pump(pr provider.ImageProvider, pq *providerFairQueue) {
 	defer d.wg.Done()
 
-	var apiLimiter *rate.Limiter
+	var limiters []*rate.Limiter
 	if d.apiLimiterFunc != nil {
-		apiLimiter = d.apiLimiterFunc(pr)
+		if lim := d.apiLimiterFunc(pr); lim != nil {
+			limiters = append(limiters, lim)
+		}
 	}
-
-	var processLimiter *rate.Limiter
 	if d.processLimiterFunc != nil {
-		processLimiter = d.processLimiterFunc(pr)
+		if lim := d.processLimiterFunc(pr); lim != nil {
+			limiters = append(limiters, lim)
+		}
 	}
 
 	for {
+		job, ok := pq.dequeue(d.ctx)
+		if !ok {
+			return
+		}
+		if job.Ctx != nil && job.Ctx.Err() != nil {
+			continue
+		}
+		if d.isProviderThrottled(pr) {
+			pq.drain()
+			continue
+		}
+
+		aborted := false
+		for _, lim := range limiters {
+			if !waitLimiter(d.ctx, job.Ctx, lim) {
+				if d.ctx.Err() != nil {
+					return
+				}
+				aborted = true
+				break
+			}
+			if d.isProviderThrottled(pr) {
+				pq.drain()
+				aborted = true
+				break
+			}
+		}
+		if aborted {
+			continue
+		}
+
+		// Job is perfectly paced. Ready for instant generic execution.
 		select {
+		case d.globalJobChan <- job:
 		case <-d.ctx.Done():
 			return
-		case job := <-inChan:
-			// Ensure context is still alive
-			if job.Ctx != nil && job.Ctx.Err() != nil {
-				continue
-			}
-
-			// Short-circuit queued jobs immediately if the provider entered cooldown
-			if d.isProviderThrottled(pr) {
-				continue
-			}
-
-			// Natively pace the job emission into the downstream queue.
-			// This completely isolates any cooldown periods to this specific goroutine.
-			if apiLimiter != nil {
-				if job.Ctx != nil {
-					_ = apiLimiter.Wait(job.Ctx)
-				} else {
-					_ = apiLimiter.Wait(d.ctx)
-				}
-			}
-
-			// Ensure context wasn't cancelled or provider throttled during the first wait
-			if (job.Ctx != nil && job.Ctx.Err() != nil) || d.isProviderThrottled(pr) {
-				continue
-			}
-
-			if processLimiter != nil {
-				if job.Ctx != nil {
-					_ = processLimiter.Wait(job.Ctx)
-				} else {
-					_ = processLimiter.Wait(d.ctx)
-				}
-			}
-
-			if (job.Ctx != nil && job.Ctx.Err() != nil) || d.isProviderThrottled(pr) {
-				continue
-			}
-
-			// Job is perfectly paced. Ready for instant generic execution.
-			select {
-			case d.globalJobChan <- job:
-			case <-d.ctx.Done():
-				return
-			}
 		}
 	}
 }
