@@ -1179,9 +1179,17 @@ func TestRequestFetch_ProgressiveBackoffOnDryStarvation(t *testing.T) {
 		wp.lastTriggerTime = past
 		return past
 	}
+	hasInFlightQuery := func() bool {
+		busy := false
+		wp.inFlightQueries.Range(func(_, _ any) bool {
+			busy = true
+			return false
+		})
+		return busy
+	}
 	waitFetchCount := func(expected int32) {
 		require.Eventually(t, func() bool {
-			return fetchRuns.Load() == expected && !wp.fetchingInProgress.Value()
+			return fetchRuns.Load() == expected && !wp.fetchingInProgress.Value() && !hasInFlightQuery()
 		}, 2*time.Second, 5*time.Millisecond)
 	}
 
@@ -1254,15 +1262,20 @@ func TestRequestFetch_ProgressiveBackoffOnDryStarvation(t *testing.T) {
 	waitFetchCount(6)
 	assert.True(t, wp.lastTriggerTime.After(t2s), "CancelFetchContext must reset dry-source backoff immediately")
 
-	// Recovery B: onQueryEnabled() also resets dry-source backoff immediately!
+	// Recovery B: onQueryEnabled() runs single-query FetchQueryByID AND sets starvationReset so the
+	// next untargeted RequestFetch immediately bypasses the 60m dry-source backoff!
 	rewindLastTrigger(2 * time.Second)
 	wp.onQueryEnabled("q_dry")
 	waitFetchCount(7)
-
-	// Escalate streak once more, then verify Recovery C: UsableCount growing resets dry-source backoff!
-	t65s := rewindLastTrigger(65 * time.Second)
+	t2sAfterEnable := rewindLastTrigger(2 * time.Second)
 	wp.RequestFetch()
 	waitFetchCount(8)
+	assert.True(t, wp.lastTriggerTime.After(t2sAfterEnable), "onQueryEnabled must reset dry-source backoff for next RequestFetch")
+
+	// Escalate streak once more (streak 0 -> 1 -> 5m cooldown), then verify Recovery C: UsableCount growing resets dry-source backoff!
+	t65s := rewindLastTrigger(65 * time.Second)
+	wp.RequestFetch()
+	waitFetchCount(9)
 	assert.True(t, wp.lastTriggerTime.After(t65s))
 
 	// Usable image arrives (UsableCount 10 -> 11) and user views another wallpaper
@@ -1275,7 +1288,7 @@ func TestRequestFetch_ProgressiveBackoffOnDryStarvation(t *testing.T) {
 
 	t20s := rewindLastTrigger(20 * time.Second) // < 5m backoff, proving streak reset when UsableCount grew!
 	wp.RequestFetch()
-	waitFetchCount(9)
+	waitFetchCount(10)
 	assert.True(t, wp.lastTriggerTime.After(t20s), "Growing UsableCount must clear dry-source backoff")
 
 	// Burst debounce (<15s with unchanged SeenCount) still protects against simultaneous multi-monitor triggers
@@ -1286,6 +1299,6 @@ func TestRequestFetch_ProgressiveBackoffOnDryStarvation(t *testing.T) {
 	})
 	t5s := rewindLastTrigger(5 * time.Second)
 	wp.RequestFetch()
-	assert.Equal(t, int32(9), fetchRuns.Load(), "Simultaneous multi-monitor burst (<15s, same SeenCount) must still debounce")
+	assert.Equal(t, int32(10), fetchRuns.Load(), "Simultaneous multi-monitor burst (<15s, same SeenCount) must still debounce")
 	assert.Equal(t, t5s, wp.lastTriggerTime)
 }
