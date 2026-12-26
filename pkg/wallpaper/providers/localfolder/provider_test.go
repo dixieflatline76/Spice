@@ -106,8 +106,9 @@ func TestFetchImages(t *testing.T) {
 				"product_url": "https://www.clevelandart.org/art/1942.1065",
 				"title":       "Romaine Lacaux",
 				"artist":      "Pierre-Auguste Renoir",
-				"year":        "1864",
-				"description": "Oil on canvas.",
+				"year":            "1864",
+				"description":     "Oil on canvas.",
+				"source_provider": "ClevelandMuseum",
 			},
 		}
 		_ = json.NewEncoder(w).Encode(resp)
@@ -128,6 +129,8 @@ func TestFetchImages(t *testing.T) {
 	assert.Equal(t, "Pierre-Auguste Renoir", images[0].Artist)
 	assert.Equal(t, "1864", images[0].Year)
 	assert.Equal(t, "Oil on canvas.", images[0].Description)
+	assert.Equal(t, "ClevelandMuseum", images[0].SourceProvider)
+	assert.Equal(t, "ClevelandMuseum", images[0].EffectiveProvider())
 	assert.Equal(t, "https://www.clevelandart.org/art/1942.1065", images[0].ViewURL)
 }
 

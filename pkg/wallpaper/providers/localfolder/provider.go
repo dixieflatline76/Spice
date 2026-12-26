@@ -151,14 +151,15 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 	}
 
 	var respData []struct {
-		ID          string `json:"id"`
-		URL         string `json:"url"`
-		Attribution string `json:"attribution"`
-		ProductURL  string `json:"product_url"`
-		Title       string `json:"title"`
-		Artist      string `json:"artist"`
-		Year        string `json:"year"`
-		Description string `json:"description"`
+		ID             string `json:"id"`
+		URL            string `json:"url"`
+		Attribution    string `json:"attribution"`
+		ProductURL     string `json:"product_url"`
+		Title          string `json:"title"`
+		Artist         string `json:"artist"`
+		Year           string `json:"year"`
+		Description    string `json:"description"`
+		SourceProvider string `json:"source_provider"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
 		return nil, err
@@ -167,16 +168,17 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 	images := make([]provider.Image, len(respData))
 	for i, d := range respData {
 		images[i] = provider.Image{
-			ID:            fmt.Sprintf("LocalFolder_%s_%s", collectionID, d.ID),
-			Path:          d.URL,
-			Attribution:   d.Attribution,
-			ViewURL:       d.ProductURL,
-			Title:         d.Title,
-			Artist:        d.Artist,
-			Year:          d.Year,
-			Description:   d.Description,
-			Provider:      ProviderName,
-			SourceQueryID: wallpaper.GenerateQueryID(wallpaper.LocalFolderProviderID + ":" + folderPath),
+			ID:             fmt.Sprintf("LocalFolder_%s_%s", collectionID, d.ID),
+			Path:           d.URL,
+			Attribution:    d.Attribution,
+			ViewURL:        d.ProductURL,
+			Title:          d.Title,
+			Artist:         d.Artist,
+			Year:           d.Year,
+			Description:    d.Description,
+			SourceProvider: d.SourceProvider,
+			Provider:       ProviderName,
+			SourceQueryID:  wallpaper.GenerateQueryID(wallpaper.LocalFolderProviderID + ":" + folderPath),
 		}
 	}
 	return images, nil

@@ -2073,7 +2073,7 @@ func (wp *Plugin) wireStoreCompatibilityCheck(imgStore *ImageStore) {
 		if img.GetTuning(resKey).FrameOverride != provider.FrameOverrideInherit {
 			return true
 		}
-		return wp.isCompatibleWithMonitor(img.Provider, img.Width, img.Height, resW, resH) == nil
+		return wp.isCompatibleWithMonitor(effectiveFramingProviderID(img.EffectiveProvider(), img.ID), img.Width, img.Height, resW, resH) == nil
 	})
 	imgStore.SetRotationBalanceModeFunc(func() RotationBalanceMode {
 		if wp.cfg == nil {

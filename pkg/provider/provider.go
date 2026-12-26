@@ -137,6 +137,7 @@ type Image struct {
 	Description      string                   `json:",omitempty"`
 	Tags             []string                 `json:",omitempty"`
 	Provider         string                   // Source provider name
+	SourceProvider   string                   `json:"source_provider,omitempty"` // Original provider provenance when re-served from LocalFolder or Favorites
 	FileType         string                   // Content type (e.g., "image/jpeg")
 	DownloadLocation string                   // URL to trigger download event (Unsplash requirement)
 	ProcessingFlags  map[string]bool          // Flags indicating how the image was processed (e.g. "SmartFit", "FaceCrop")
@@ -147,6 +148,15 @@ type Image struct {
 	Tuning           map[string]TuningOptions `json:",omitempty"` // Per-resolution tuning overrides (key = "WxH", e.g. "3440x1440")
 	IsFavorited      bool                     // Flag to protect image from cache pruning
 	Seen             bool                     // Flag for pagination/history logic
+}
+
+// EffectiveProvider returns SourceProvider when present (preserving museum/source
+// provenance for artworks saved into Favorites or LocalFolder), falling back to Provider.
+func (img Image) EffectiveProvider() string {
+	if img.SourceProvider != "" {
+		return img.SourceProvider
+	}
+	return img.Provider
 }
 
 // GetTuning returns the tuning options for a specific resolution key.
@@ -205,7 +215,10 @@ func (img *Image) MergeExistingMetadata(existing Image) {
 		}
 	}
 
-	// Preserve enriched curatorial description and subject tags when incoming omits them
+	// Preserve enriched curatorial description, provenance, and subject tags when incoming omits them
+	if img.SourceProvider == "" && existing.SourceProvider != "" {
+		img.SourceProvider = existing.SourceProvider
+	}
 	if img.Description == "" && existing.Description != "" {
 		img.Description = existing.Description
 	}

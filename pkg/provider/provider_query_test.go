@@ -65,4 +65,16 @@ func TestSearchAndExclusionProviderInterfaceEmbedding(t *testing.T) {
 		WikimediaMode: "search",
 	}
 	assert.Equal(t, "waterfall", req.Query)
+
+	// EffectiveProvider and MergeExistingMetadata provenance preservation
+	direct := Image{ID: "ClevelandMuseum_1", Provider: "ClevelandMuseum"}
+	assert.Equal(t, "ClevelandMuseum", direct.EffectiveProvider())
+
+	wrapped := Image{ID: "LocalFolder_abc_1", Provider: "LocalFolder", SourceProvider: "LouvreFuture"}
+	assert.Equal(t, "LouvreFuture", wrapped.EffectiveProvider())
+
+	incoming := Image{ID: "LocalFolder_abc_1", Provider: "LocalFolder"}
+	incoming.MergeExistingMetadata(wrapped)
+	assert.Equal(t, "LouvreFuture", incoming.SourceProvider)
+	assert.Equal(t, "LouvreFuture", incoming.EffectiveProvider())
 }

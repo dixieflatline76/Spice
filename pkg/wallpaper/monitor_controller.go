@@ -1582,7 +1582,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) bo
 	virtualMatted := false
 	ctx = context.WithValue(ctx, provider.VirtualFramedKey, &virtualFramed)
 	ctx = context.WithValue(ctx, provider.VirtualMattedKey, &virtualMatted)
-	ctx = context.WithValue(ctx, provider.ProviderIDKey, effectiveFramingProviderID(img.Provider, img.ID))
+	ctx = context.WithValue(ctx, provider.ProviderIDKey, effectiveFramingProviderID(img.EffectiveProvider(), img.ID))
 
 	processedImg, err := mc.processor.FitImage(ctx, srcImg, width, height, opts)
 	if err != nil {

@@ -223,12 +223,13 @@ func TestLocalHandler_RichSidecarMetadataAndLegacyCompat(t *testing.T) {
 		"description": "Renoir Paintings (AI Added)",
 		"files": map[string]interface{}{
 			"ClevelandMuseum_135428.jpg": map[string]interface{}{
-				"attribution": "Pierre-Auguste Renoir - Romaine Lacaux",
-				"product_url": "https://www.clevelandart.org/art/1942.1065",
-				"title":       "Romaine Lacaux",
-				"artist":      "Pierre-Auguste Renoir",
-				"year":        "1864",
-				"description": "Oil on canvas portrait of Romaine Lacaux.",
+				"attribution":     "Pierre-Auguste Renoir - Romaine Lacaux",
+				"product_url":     "https://www.clevelandart.org/art/1942.1065",
+				"title":           "Romaine Lacaux",
+				"artist":          "Pierre-Auguste Renoir",
+				"year":            "1864",
+				"description":     "Oil on canvas portrait of Romaine Lacaux.",
+				"source_provider": "ClevelandMuseum",
 			},
 			"legacy_string.jpg": "https://example.org/legacy",
 			"partial_meta.png": map[string]interface{}{
@@ -264,6 +265,7 @@ func TestLocalHandler_RichSidecarMetadataAndLegacyCompat(t *testing.T) {
 	assert.Equal(t, "Pierre-Auguste Renoir", rich.Artist)
 	assert.Equal(t, "1864", rich.Year)
 	assert.Equal(t, "Oil on canvas portrait of Romaine Lacaux.", rich.Description)
+	assert.Equal(t, "ClevelandMuseum", rich.SourceProvider)
 
 	legacy := byID["LocalFolder_renoir_col_legacy_string"]
 	assert.Equal(t, "https://example.org/legacy", legacy.ProductURL)

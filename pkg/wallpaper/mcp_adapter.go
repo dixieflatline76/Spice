@@ -707,6 +707,15 @@ func (wp *Plugin) registeredSearchProviders() []provider.SearchQueryProvider {
 	return out
 }
 
+func (wp *Plugin) registeredSearchCatalogPool() []provider.CatalogSearchProvider {
+	persisted := wp.registeredSearchProviders()
+	pool := make([]provider.CatalogSearchProvider, 0, len(persisted))
+	for _, p := range persisted {
+		pool = append(pool, p)
+	}
+	return pool
+}
+
 func (wp *Plugin) resolveProviderFilterAlias(raw string) string {
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	if norm == "" {
@@ -729,47 +738,51 @@ const (
 	maxAutoSearchProbes        = 3
 )
 
-func (wp *Plugin) selectMCPCatalogProviders(rawProvider string, buildReq provider.QueryBuildRequest, exclude []string, persistedOnly bool) ([]provider.CatalogSearchProvider, error) {
-	var allSearch []provider.CatalogSearchProvider
-	if persistedOnly {
-		persisted := wp.registeredSearchProviders()
-		allSearch = make([]provider.CatalogSearchProvider, 0, len(persisted))
-		for _, sp := range persisted {
-			allSearch = append(allSearch, sp)
-		}
-	} else {
-		allSearch = wp.registeredCatalogSearchProviders()
-	}
-	if len(allSearch) == 0 {
-		return nil, fmt.Errorf("no search providers are initialized")
+type catalogRouteResult struct {
+	ranked          []provider.CatalogSearchProvider
+	isExplicitOrURL bool
+}
+
+func (wp *Plugin) routeCatalogSearch(
+	toolName string,
+	rawProvider string,
+	buildReq provider.QueryBuildRequest,
+	exclude []string,
+	pool []provider.CatalogSearchProvider,
+) (catalogRouteResult, error) {
+	if len(pool) == 0 {
+		return catalogRouteResult{}, fmt.Errorf("no search providers are initialized")
 	}
 
 	rawProv := strings.TrimSpace(rawProvider)
 	if rawProv != "" && !strings.EqualFold(rawProv, "auto") {
 		var matched provider.CatalogSearchProvider
-		for _, sp := range allSearch {
+		for _, sp := range pool {
 			if matchesCatalogProviderAlias(sp, rawProv) {
 				matched = sp
 				break
 			}
 		}
 		if matched == nil {
-			slugs := make([]string, 0, len(allSearch))
-			for _, sp := range allSearch {
+			slugs := make([]string, 0, len(pool))
+			for _, sp := range pool {
 				slugs = append(slugs, catalogProviderPrimarySlug(sp))
 			}
 			sort.Strings(slugs)
-			return nil, fmt.Errorf("add_wallpaper_query supports auto or %s (got %q); use manage_wallpaper_query to enable/disable or pin existing museum, Google Photos, or Local Folder collections", strings.Join(slugs, ", "), rawProv)
+			return catalogRouteResult{}, fmt.Errorf("%s supports auto or %s (got %q); use manage_wallpaper_query to enable/disable or pin existing museum, Google Photos, or Local Folder collections", toolName, strings.Join(slugs, ", "), rawProv)
 		}
 		if len(exclude) > 0 {
 			if _, ok := matched.(provider.ExclusionQueryProvider); !ok {
-				return nil, fmt.Errorf("%s does not support negative exclusion filters (exclude); omit provider (auto) to route automatically to an exclusion-capable source", wp.GetProviderTitle(matched.ID()))
+				return catalogRouteResult{}, fmt.Errorf("%s does not support negative exclusion filters (exclude); omit provider (auto) to route automatically to an exclusion-capable source", wp.GetProviderTitle(matched.ID()))
 			}
 		}
 		if ready, reason := matched.IsSearchReady(); !ready {
-			return nil, errors.New(reason)
+			return catalogRouteResult{}, errors.New(reason)
 		}
-		return []provider.CatalogSearchProvider{matched}, nil
+		return catalogRouteResult{
+			ranked:          []provider.CatalogSearchProvider{matched},
+			isExplicitOrURL: true,
+		}, nil
 	}
 
 	q := strings.TrimSpace(buildReq.Query)
@@ -777,36 +790,39 @@ func (wp *Plugin) selectMCPCatalogProviders(rawProvider string, buildReq provide
 	if strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://") {
 		u, err := url.Parse(q)
 		if err != nil || strings.TrimSpace(u.Host) == "" {
-			return nil, fmt.Errorf("invalid URL %q", q)
+			return catalogRouteResult{}, fmt.Errorf("invalid URL %q", q)
 		}
 		var matched provider.CatalogSearchProvider
-		for _, sp := range allSearch {
+		for _, sp := range pool {
 			if sp.MatchesQueryURL(q) {
 				matched = sp
 				break
 			}
 		}
 		if matched == nil {
-			slugs := make([]string, 0, len(allSearch))
-			for _, sp := range allSearch {
+			slugs := make([]string, 0, len(pool))
+			for _, sp := range pool {
 				slugs = append(slugs, catalogProviderPrimarySlug(sp))
 			}
 			sort.Strings(slugs)
-			return nil, fmt.Errorf("unsupported URL host %q (supported search providers: %s)", u.Host, strings.Join(slugs, ", "))
+			return catalogRouteResult{}, fmt.Errorf("unsupported URL host %q (supported search providers: %s)", u.Host, strings.Join(slugs, ", "))
 		}
 		if len(exclude) > 0 {
 			if _, ok := matched.(provider.ExclusionQueryProvider); !ok {
-				return nil, fmt.Errorf("%s does not support negative exclusion filters (exclude); omit the URL or use an exclusion-capable source", wp.GetProviderTitle(matched.ID()))
+				return catalogRouteResult{}, fmt.Errorf("%s does not support negative exclusion filters (exclude); omit the URL or use an exclusion-capable source", wp.GetProviderTitle(matched.ID()))
 			}
 		}
 		if ready, reason := matched.IsSearchReady(); !ready {
-			return nil, errors.New(reason)
+			return catalogRouteResult{}, errors.New(reason)
 		}
-		return []provider.CatalogSearchProvider{matched}, nil
+		return catalogRouteResult{
+			ranked:          []provider.CatalogSearchProvider{matched},
+			isExplicitOrURL: true,
+		}, nil
 	}
 
-	candidates := make([]provider.CatalogSearchProvider, 0, len(allSearch))
-	for _, sp := range allSearch {
+	candidates := make([]provider.CatalogSearchProvider, 0, len(pool))
+	for _, sp := range pool {
 		if len(exclude) > 0 {
 			if _, ok := sp.(provider.ExclusionQueryProvider); !ok {
 				continue
@@ -819,9 +835,9 @@ func (wp *Plugin) selectMCPCatalogProviders(rawProvider string, buildReq provide
 	}
 	if len(candidates) == 0 {
 		if len(exclude) > 0 {
-			return nil, fmt.Errorf("no ready search provider supports exclusion filters")
+			return catalogRouteResult{}, fmt.Errorf("no ready search provider supports exclusion filters")
 		}
-		return nil, fmt.Errorf("no search providers are ready")
+		return catalogRouteResult{}, fmt.Errorf("no search providers are ready")
 	}
 
 	if buildReq.Style == provider.QueryStyleAuto {
@@ -838,7 +854,7 @@ func (wp *Plugin) selectMCPCatalogProviders(rawProvider string, buildReq provide
 			}
 		}
 		if nativeBest != nil {
-			return []provider.CatalogSearchProvider{nativeBest}, nil
+			return catalogRouteResult{ranked: []provider.CatalogSearchProvider{nativeBest}}, nil
 		}
 	}
 
@@ -854,7 +870,7 @@ func (wp *Plugin) selectMCPCatalogProviders(rawProvider string, buildReq provide
 		}
 	}
 	if len(scored) == 0 {
-		return nil, fmt.Errorf("no ready search provider supports style %q", buildReq.Style)
+		return catalogRouteResult{}, fmt.Errorf("no ready search provider supports style %q", buildReq.Style)
 	}
 
 	sort.Slice(scored, func(i, j int) bool {
@@ -873,7 +889,7 @@ func (wp *Plugin) selectMCPCatalogProviders(rawProvider string, buildReq provide
 			tier = append(tier, sp)
 		}
 	}
-	return tier, nil
+	return catalogRouteResult{ranked: tier}, nil
 }
 
 func (wp *Plugin) resolveMCPDisplayTargets(displays []int) ([]string, error) {
@@ -1096,6 +1112,19 @@ func resolutionFloorForMonitors(monitors []Monitor) (int, int) {
 	return minW, minH
 }
 
+func namespaceCatalogImages(sp provider.CatalogSearchProvider, images []provider.Image) []provider.Image {
+	if sp == nil || sp.Type() == provider.TypePersonal || len(images) == 0 {
+		return images
+	}
+	prefix := sp.ID() + "_"
+	for i := range images {
+		if strings.TrimSpace(images[i].ID) != "" && !strings.HasPrefix(images[i].ID, prefix) {
+			images[i].ID = prefix + images[i].ID
+		}
+	}
+	return images
+}
+
 func (wp *Plugin) hasCompatiblePreflightCandidate(providerID string, images []provider.Image, targetMonitors []Monitor) bool {
 	if len(images) == 0 {
 		return false
@@ -1148,6 +1177,7 @@ func (wp *Plugin) preflightMCPSearchQuery(sp provider.CatalogSearchProvider, par
 		return fmt.Errorf("%s search check failed (%v); query was not saved", wp.GetProviderTitle(sp.ID()), err)
 	}
 	wp.recordProviderSuccess(sp)
+	images = namespaceCatalogImages(sp, images)
 
 	if len(images) == 0 {
 		if minW > 0 && minH > 0 {
@@ -1247,7 +1277,7 @@ func (wp *Plugin) fetchOneShotCandidates(ctx context.Context, sp provider.Catalo
 		}
 		return nil, fmt.Errorf("%s returned 0 matching wallpapers — try 1-2 broader keywords or fewer exclusions", wp.GetProviderTitle(sp.ID()))
 	}
-	return images, nil
+	return namespaceCatalogImages(sp, images), nil
 }
 
 func (wp *Plugin) persistOneShotImage(candID string, processed provider.Image) {
@@ -1377,10 +1407,11 @@ func (wp *Plugin) ShowWallpaperNow(ctx context.Context, in api.MCPShowWallpaperR
 		WikimediaMode: in.WikimediaMode,
 	}
 
-	candidates, err := wp.selectMCPCatalogProviders(in.Provider, buildReq, exclude, false)
+	route, err := wp.routeCatalogSearch("show_wallpaper_now", in.Provider, buildReq, exclude, wp.registeredCatalogSearchProviders())
 	if err != nil {
 		return api.MCPShowWallpaperResult{}, err
 	}
+	candidates := route.ranked
 
 	mergedDisplays, err := mergeMCPDisplays(in.Display, in.Displays)
 	if err != nil {
@@ -1501,46 +1532,6 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 	}
 	wantActive := in.Active == nil || *in.Active
 
-	// Check whether this request targets museum CatalogSearchProvider(s) to materialize into
-	// a LocalFolder pack (<Title> (AI Added)) rather than persisting a museum live query.
-	rawProv := strings.TrimSpace(in.Provider)
-	explicitMuseum, isExplicitMuseum := wp.matchCatalogOnlyProvider(rawProv, in.Query)
-	lowerQ := strings.ToLower(strings.TrimSpace(in.Query))
-	isHTTP := strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://")
-	isAutoClassicArt := (rawProv == "" || strings.EqualFold(rawProv, "auto")) &&
-		style == provider.QueryStyleClassicArt &&
-		len(exclude) == 0 &&
-		strings.TrimSpace(in.WikimediaMode) == "" &&
-		!isHTTP &&
-		len(wp.registeredCatalogOnlySearchProviders()) > 0
-
-	if isExplicitMuseum || isAutoClassicArt {
-		if isExplicitMuseum && len(exclude) > 0 {
-			return api.MCPQueryInfo{}, fmt.Errorf("%s does not support negative exclusion filters (exclude); omit provider (auto) to route automatically to an exclusion-capable source", wp.GetProviderTitle(explicitMuseum.ID()))
-		}
-		packQuery, alreadyExisted, packErr := wp.CurateArtCollection(ArtPackRequest{
-			Provider:          in.Provider,
-			Query:             in.Query,
-			Description:       in.Description,
-			BadgeSuffix:       "(AI Added)",
-			TargetMonitorKeys: targetKeys,
-			TargetMonitorsSet: in.Displays != nil,
-			WantActive:        wantActive,
-			ShowWhenReady:     in.ShowWhenReady,
-		})
-		if packErr == nil {
-			info := wp.buildMCPQueryInfo(packQuery, wp.connectedDisplayKeyMap())
-			info.AlreadyExisted = alreadyExisted
-			info.ShowWhenReady = in.ShowWhenReady && wantActive && !wp.IsFocusModeActive()
-			info.StatusNote = mcpQueryStatusNote(wantActive, info.ShowWhenReady, alreadyExisted)
-			return info, nil
-		}
-		if isExplicitMuseum || !errors.Is(packErr, errNoMuseumArtMatches) {
-			return api.MCPQueryInfo{}, packErr
-		}
-		// Auto classic_art returned 0 museum hits -> fall through seamlessly to Wikimedia Commons.
-	}
-
 	buildReq := provider.QueryBuildRequest{
 		Query:         in.Query,
 		Style:         style,
@@ -1553,13 +1544,50 @@ func (wp *Plugin) AddWallpaperQuery(in api.MCPAddQueryRequest) (api.MCPQueryInfo
 		WikimediaMode: in.WikimediaMode,
 	}
 
-	candidates, err := wp.selectMCPCatalogProviders(in.Provider, buildReq, exclude, true)
+	route, err := wp.routeCatalogSearch("add_wallpaper_query", in.Provider, buildReq, exclude, wp.registeredCatalogSearchProviders())
 	if err != nil {
 		return api.MCPQueryInfo{}, err
 	}
-	sp := candidates[0]
+
+	var catalogOnly []provider.CatalogSearchProvider
+	for _, cand := range route.ranked {
+		if _, isPersisted := cand.(provider.SearchQueryProvider); !isPersisted {
+			catalogOnly = append(catalogOnly, cand)
+		}
+	}
+
+	if len(catalogOnly) > 0 && (route.isExplicitOrURL || strings.TrimSpace(in.WikimediaMode) == "") {
+		packQuery, alreadyExisted, packErr := wp.curateArtCollectionWithProviders(ArtPackRequest{
+			Provider:          in.Provider,
+			Query:             in.Query,
+			Description:       in.Description,
+			BadgeSuffix:       "(AI Added)",
+			TargetMonitorKeys: targetKeys,
+			TargetMonitorsSet: in.Displays != nil,
+			WantActive:        wantActive,
+			ShowWhenReady:     in.ShowWhenReady,
+		}, catalogOnly, route.isExplicitOrURL)
+		if packErr == nil {
+			info := wp.buildMCPQueryInfo(packQuery, wp.connectedDisplayKeyMap())
+			info.AlreadyExisted = alreadyExisted
+			info.ShowWhenReady = in.ShowWhenReady && wantActive && !wp.IsFocusModeActive()
+			info.StatusNote = mcpQueryStatusNote(wantActive, info.ShowWhenReady, alreadyExisted)
+			return info, nil
+		}
+		if route.isExplicitOrURL || !errors.Is(packErr, errNoMuseumArtMatches) {
+			return api.MCPQueryInfo{}, packErr
+		}
+	}
+
+	persistedRoute, err := wp.routeCatalogSearch("add_wallpaper_query", in.Provider, buildReq, exclude, wp.registeredSearchCatalogPool())
+	if err != nil {
+		return api.MCPQueryInfo{}, err
+	}
+	sp := persistedRoute.ranked[0]
 	providerID := sp.ID()
 
+	lowerQ := strings.ToLower(strings.TrimSpace(in.Query))
+	isHTTP := strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://")
 	targetedMonitors := wp.targetedMonitorsForKeys(targetKeys)
 
 	if strings.TrimSpace(buildReq.Orientation) == "" && !isHTTP {

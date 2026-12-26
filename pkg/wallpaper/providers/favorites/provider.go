@@ -528,6 +528,9 @@ func (p *Provider) updateFavoriteMetadata(favDir, filename string, img provider.
 	if strings.TrimSpace(img.Description) != "" {
 		entry["description"] = img.Description
 	}
+	if srcProv := strings.TrimSpace(img.EffectiveProvider()); srcProv != "" && srcProv != ProviderName {
+		entry["source_provider"] = srcProv
+	}
 	filesMeta[filename] = entry
 	meta["files"] = filesMeta
 
@@ -648,14 +651,15 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 	}
 
 	var respData []struct {
-		ID          string `json:"id"`
-		URL         string `json:"url"`
-		Attribution string `json:"attribution"`
-		ProductURL  string `json:"product_url"`
-		Title       string `json:"title"`
-		Artist      string `json:"artist"`
-		Year        string `json:"year"`
-		Description string `json:"description"`
+		ID             string `json:"id"`
+		URL            string `json:"url"`
+		Attribution    string `json:"attribution"`
+		ProductURL     string `json:"product_url"`
+		Title          string `json:"title"`
+		Artist         string `json:"artist"`
+		Year           string `json:"year"`
+		Description    string `json:"description"`
+		SourceProvider string `json:"source_provider"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
 		return nil, err
@@ -664,17 +668,18 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 	images := make([]provider.Image, len(respData))
 	for i, d := range respData {
 		images[i] = provider.Image{
-			ID:            d.ID,
-			Path:          d.URL, // Map local API 'url' to 'Path' (download)
-			Attribution:   d.Attribution,
-			ViewURL:       d.ProductURL, // Map local API 'product_url' to 'ViewURL'
-			Title:         d.Title,
-			Artist:        d.Artist,
-			Year:          d.Year,
-			Description:   d.Description,
-			Provider:      ProviderName,
-			SourceQueryID: wallpaper.FavoritesQueryID,
-			IsFavorited:   true, // Images from the Favorites provider are, by definition, favorites
+			ID:             d.ID,
+			Path:           d.URL, // Map local API 'url' to 'Path' (download)
+			Attribution:    d.Attribution,
+			ViewURL:        d.ProductURL, // Map local API 'product_url' to 'ViewURL'
+			Title:          d.Title,
+			Artist:         d.Artist,
+			Year:           d.Year,
+			Description:    d.Description,
+			SourceProvider: d.SourceProvider,
+			Provider:       ProviderName,
+			SourceQueryID:  wallpaper.FavoritesQueryID,
+			IsFavorited:    true, // Images from the Favorites provider are, by definition, favorites
 		}
 	}
 	return images, nil

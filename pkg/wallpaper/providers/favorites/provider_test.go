@@ -594,17 +594,20 @@ func TestMigrateOldFavoritesAndFallbacks(t *testing.T) {
 	// Exercise corrupted metadata.json self-healing in updateFavoriteMetadata
 	require.NoError(t, os.WriteFile(filepath.Join(newFavDir, "metadata.json"), []byte("{not-valid-json"), 0644))
 	require.NoError(t, p.updateFavoriteMetadata(newFavDir, "migrated_1.jpg", provider.Image{
-		Attribution: "Artist",
-		ViewURL:     "https://example.org",
-		Title:       "Romaine Lacaux",
-		Artist:      "Pierre-Auguste Renoir",
-		Year:        "1864",
-		Description: "Oil on canvas.",
+		Provider:       "LocalFolder",
+		SourceProvider: "ClevelandMuseum",
+		Attribution:    "Artist",
+		ViewURL:        "https://example.org",
+		Title:          "Romaine Lacaux",
+		Artist:         "Pierre-Auguste Renoir",
+		Year:           "1864",
+		Description:    "Oil on canvas.",
 	}))
 
 	// Verify rich metadata persisted into metadata.json
 	rawMeta, err := os.ReadFile(filepath.Join(newFavDir, "metadata.json"))
 	require.NoError(t, err)
+	assert.Contains(t, string(rawMeta), `"source_provider": "ClevelandMuseum"`)
 	assert.Contains(t, string(rawMeta), `"title": "Romaine Lacaux"`)
 	assert.Contains(t, string(rawMeta), `"artist": "Pierre-Auguste Renoir"`)
 	assert.Contains(t, string(rawMeta), `"year": "1864"`)

@@ -11,9 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -34,6 +34,7 @@ const (
 var (
 	aiCollectionsRootMu       sync.RWMutex
 	aiCollectionsRootOverride string
+	aiCollectionNonceSeq      atomic.Uint64
 	errNoMuseumArtMatches     = errors.New("no compatible museum artworks found")
 )
 
@@ -185,13 +186,44 @@ func buildAICollectionSlug(rawProvider, rawQuery string) string {
 	return prefix + "_" + hashPart
 }
 
+func newUniqueAICollectionDirName(packKey string) string {
+	return fmt.Sprintf("%s-%08x%x", packKey, time.Now().UnixNano()&0xffffffff, aiCollectionNonceSeq.Add(1))
+}
+
+func matchesAICollectionPackKey(dirPath, packKey string) bool {
+	if !IsManagedAICollectionPath(dirPath) {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(filepath.Clean(dirPath)))
+	if idx := strings.IndexByte(base, '-'); idx > 0 {
+		base = base[:idx]
+	}
+	return base == strings.ToLower(packKey)
+}
+
+func (wp *Plugin) findExistingAICollection(packKey string) (ImageQuery, bool) {
+	if wp == nil || wp.cfg == nil {
+		return ImageQuery{}, false
+	}
+	for _, q := range wp.cfg.GetLocalFolderQueries() {
+		if matchesAICollectionPackKey(q.URL, packKey) {
+			return q, true
+		}
+	}
+	return ImageQuery{}, false
+}
+
 func sanitizeArtworkFilename(providerID, artID, ext string) string {
+	trimmed := strings.TrimSpace(artID)
+	if pfx := strings.TrimSpace(providerID) + "_"; len(pfx) > 1 && strings.HasPrefix(strings.ToLower(trimmed), strings.ToLower(pfx)) {
+		trimmed = trimmed[len(pfx):]
+	}
 	cleanID := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
 			return r
 		}
 		return '_'
-	}, strings.TrimSpace(artID))
+	}, trimmed)
 	cleanID = strings.Trim(cleanID, "._")
 	if cleanID == "" {
 		cleanID = "artwork"
@@ -249,10 +281,13 @@ func writeLocalFolderMetadataAtomic(dir, collectionDesc string, filesMeta map[st
 	return nil
 }
 
-func buildLocalMetadataEntry(img provider.Image) map[string]string {
+func buildLocalMetadataEntry(providerID string, img provider.Image) map[string]string {
 	entry := map[string]string{
 		"attribution": img.Attribution,
 		"product_url": img.ViewURL,
+	}
+	if strings.TrimSpace(providerID) != "" {
+		entry["source_provider"] = providerID
 	}
 	if strings.TrimSpace(img.Title) != "" {
 		entry["title"] = img.Title
@@ -278,71 +313,6 @@ func (wp *Plugin) registeredCatalogOnlySearchProviders() []provider.CatalogSearc
 		}
 	}
 	return out
-}
-
-func (wp *Plugin) matchCatalogOnlyProvider(rawProvider, rawQuery string) (provider.CatalogSearchProvider, bool) {
-	catalogOnly := wp.registeredCatalogOnlySearchProviders()
-	if len(catalogOnly) == 0 {
-		return nil, false
-	}
-	rawProv := strings.TrimSpace(rawProvider)
-	if rawProv != "" && !strings.EqualFold(rawProv, "auto") {
-		for _, sp := range catalogOnly {
-			if matchesCatalogProviderAlias(sp, rawProv) {
-				return sp, true
-			}
-		}
-		return nil, false
-	}
-	q := strings.TrimSpace(rawQuery)
-	lowerQ := strings.ToLower(q)
-	if strings.HasPrefix(lowerQ, "http://") || strings.HasPrefix(lowerQ, "https://") {
-		for _, sp := range catalogOnly {
-			if sp.MatchesQueryURL(q) {
-				return sp, true
-			}
-		}
-	}
-	return nil, false
-}
-
-func (wp *Plugin) resolveArtPackProviders(rawProvider, rawQuery string) ([]provider.CatalogSearchProvider, bool, error) {
-	if explicit, matched := wp.matchCatalogOnlyProvider(rawProvider, rawQuery); matched {
-		if ready, reason := explicit.IsSearchReady(); !ready {
-			return nil, true, errors.New(reason)
-		}
-		if wp.isProviderThrottled(explicit) {
-			return nil, true, fmt.Errorf("%s is currently rate-limited or cooling down; collection was not saved — try again shortly", wp.GetProviderTitle(explicit.ID()))
-		}
-		return []provider.CatalogSearchProvider{explicit}, true, nil
-	}
-
-	catalogOnly := wp.registeredCatalogOnlySearchProviders()
-	ranked := make([]provider.CatalogSearchProvider, 0, len(catalogOnly))
-	for _, sp := range catalogOnly {
-		if sp.SupportsQueryStyle(provider.QueryStyleClassicArt) <= 0 {
-			continue
-		}
-		if ready, _ := sp.IsSearchReady(); !ready {
-			continue
-		}
-		if wp.isProviderThrottled(sp) {
-			continue
-		}
-		ranked = append(ranked, sp)
-	}
-	sort.Slice(ranked, func(i, j int) bool {
-		si := ranked[i].SupportsQueryStyle(provider.QueryStyleClassicArt)
-		sj := ranked[j].SupportsQueryStyle(provider.QueryStyleClassicArt)
-		if si != sj {
-			return si > sj
-		}
-		return strings.ToLower(ranked[i].ID()) < strings.ToLower(ranked[j].ID())
-	})
-	if len(ranked) == 0 {
-		return nil, false, errNoMuseumArtMatches
-	}
-	return ranked, false, nil
 }
 
 func interleaveArtPackCandidates(perProvider [][]artPackCandidate) []artPackCandidate {
@@ -421,7 +391,7 @@ func (wp *Plugin) downloadArtPackItem(ctx context.Context, folderDir string, can
 		_ = os.Remove(tmpPath)
 		return "", nil, err
 	}
-	return finalName, buildLocalMetadataEntry(cand.img), nil
+	return finalName, buildLocalMetadataEntry(cand.sp.ID(), cand.img), nil
 }
 
 func (wp *Plugin) resetQueryPage(queryID string) {
@@ -488,27 +458,50 @@ func (wp *Plugin) onAICollectionRemoved(queryID, dirPath string) {
 }
 
 // CurateArtCollection searches museum CatalogSearchProvider(s), materializes display-compatible
-// raw Master artworks + metadata.json into <AppDir>/ai_collections/<slug>/, registers a LocalFolder
-// query, and hydrates remaining artworks asynchronously.
+// raw Master artworks + metadata.json into <AppDir>/ai_collections/<slug>-<nonce>/, registers a
+// LocalFolder query, and hydrates remaining artworks asynchronously.
 func (wp *Plugin) CurateArtCollection(req ArtPackRequest) (ImageQuery, bool, error) {
 	if strings.TrimSpace(req.Query) == "" {
 		return ImageQuery{}, false, fmt.Errorf("query cannot be empty")
 	}
-
-	providers, isExplicit, err := wp.resolveArtPackProviders(req.Provider, req.Query)
+	route, err := wp.routeCatalogSearch(
+		"curate_art_collection",
+		req.Provider,
+		provider.QueryBuildRequest{
+			Query:       req.Query,
+			Style:       provider.QueryStyleClassicArt,
+			Description: req.Description,
+		},
+		nil,
+		wp.registeredCatalogOnlySearchProviders(),
+	)
 	if err != nil {
 		return ImageQuery{}, false, err
 	}
+	return wp.curateArtCollectionWithProviders(req, route.ranked, route.isExplicitOrURL)
+}
 
-	slug := buildAICollectionSlug(req.Provider, req.Query)
-	folderDir := filepath.Join(AICollectionsRootDir(), slug)
-	cleanPath := filepath.Clean(folderDir)
-	if abs, absErr := filepath.Abs(cleanPath); absErr == nil {
-		cleanPath = abs
+func (wp *Plugin) curateArtCollectionWithProviders(req ArtPackRequest, candidateProviders []provider.CatalogSearchProvider, isExplicit bool) (ImageQuery, bool, error) {
+	providers := make([]provider.CatalogSearchProvider, 0, len(candidateProviders))
+	var throttledExplicit provider.CatalogSearchProvider
+	for _, sp := range candidateProviders {
+		if wp.isProviderThrottled(sp) {
+			if isExplicit && throttledExplicit == nil {
+				throttledExplicit = sp
+			}
+			continue
+		}
+		providers = append(providers, sp)
 	}
-	candidateID := GenerateQueryID(LocalFolderProviderID + ":" + cleanPath)
+	if len(providers) == 0 {
+		if isExplicit && throttledExplicit != nil {
+			return ImageQuery{}, false, fmt.Errorf("%s is currently rate-limited or cooling down; collection was not saved — try again shortly", wp.GetProviderTitle(throttledExplicit.ID()))
+		}
+		return ImageQuery{}, false, errNoMuseumArtMatches
+	}
 
-	if existing, exists := wp.cfg.GetQuery(candidateID); exists {
+	packKey := buildAICollectionSlug(req.Provider, req.Query)
+	if existing, exists := wp.findExistingAICollection(packKey); exists {
 		if req.TargetMonitorsSet {
 			if err := wp.cfg.SetQueryTargetMonitors(existing.ID, req.TargetMonitorKeys); err != nil {
 				return ImageQuery{}, false, err
@@ -530,6 +523,12 @@ func (wp *Plugin) CurateArtCollection(req ArtPackRequest) (ImageQuery, bool, err
 		wp.refreshActivePrefsUI()
 		updated, _ := wp.cfg.GetQuery(existing.ID)
 		return updated, true, nil
+	}
+
+	folderDir := filepath.Join(AICollectionsRootDir(), newUniqueAICollectionDirName(packKey))
+	cleanPath := filepath.Clean(folderDir)
+	if abs, absErr := filepath.Abs(cleanPath); absErr == nil {
+		cleanPath = abs
 	}
 
 	targetedMonitors := wp.targetedMonitorsForKeys(req.TargetMonitorKeys)

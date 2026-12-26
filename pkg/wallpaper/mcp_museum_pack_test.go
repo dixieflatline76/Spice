@@ -675,7 +675,7 @@ func TestCurateArtCollection_BranchAndErrorCoverage(t *testing.T) {
 	_ = lockFile.Close()
 	_ = os.RemoveAll(lockDir)
 
-	// 5. resolveArtPackProviders: 0-score, not-ready, throttled, tie-breaker sort, and none-available
+	// 5. Unified router + curateArtCollectionWithProviders: 0-score, not-ready, throttled, tie-breaker sort, and none-available
 	mZero := newCatalogMuseumProvider("ZeroArt", "Zero", "zero", "zero.org", 0, nil)
 	mNotReady := newCatalogMuseumProvider("NotReadyArt", "NotReady", "notready", "nr.org", 120, nil)
 	mNotReady.ready = false
@@ -690,21 +690,33 @@ func TestCurateArtCollection_BranchAndErrorCoverage(t *testing.T) {
 		"TieMuseumA":   mTieA,
 	}
 	wp.providerCooldowns.RecordHTTPFailure("ThrottledArt", http.StatusTooManyRequests, "60", DefaultTuningConfig())
-	ranked, isExp, err := wp.resolveArtPackProviders("auto", "Monet")
+	route, err := wp.routeCatalogSearch("curate_art_collection", "auto", provider.QueryBuildRequest{Query: "Monet", Style: provider.QueryStyleClassicArt}, nil, wp.registeredCatalogOnlySearchProviders())
 	require.NoError(t, err)
-	assert.False(t, isExp)
-	require.Len(t, ranked, 2)
-	assert.Equal(t, "TieMuseumA", ranked[0].ID(), "Equal scores must tie-break lexicographically by ID")
-	assert.Equal(t, "TieMuseumB", ranked[1].ID())
+	assert.False(t, route.isExplicitOrURL)
+	require.Len(t, route.ranked, 3)
+	assert.Equal(t, "ThrottledArt", route.ranked[0].ID())
+	assert.Equal(t, "TieMuseumA", route.ranked[1].ID(), "Equal scores must tie-break lexicographically by ID")
+	assert.Equal(t, "TieMuseumB", route.ranked[2].ID())
 
-	// Non-matching explicit provider in matchCatalogOnlyProvider
-	_, matched := wp.matchCatalogOnlyProvider("nonexistent_museum", "Monet")
-	assert.False(t, matched)
+	// Non-matching explicit provider in routeCatalogSearch
+	_, err = wp.routeCatalogSearch("curate_art_collection", "nonexistent_museum", provider.QueryBuildRequest{Query: "Monet", Style: provider.QueryStyleClassicArt}, nil, wp.registeredCatalogOnlySearchProviders())
+	assert.ErrorContains(t, err, "curate_art_collection supports auto or")
 
-	// All museums ineligible -> errNoMuseumArtMatches
+	// All museums ineligible -> error
 	wp.providers = map[string]provider.ImageProvider{"ZeroArt": mZero}
-	_, _, err = wp.resolveArtPackProviders("auto", "Monet")
+	_, err = wp.routeCatalogSearch("curate_art_collection", "auto", provider.QueryBuildRequest{Query: "Monet", Style: provider.QueryStyleClassicArt}, nil, wp.registeredCatalogOnlySearchProviders())
+	assert.Error(t, err)
+
+	// Throttled-only candidates in curateArtCollectionWithProviders -> errNoMuseumArtMatches on auto
+	_, _, err = wp.curateArtCollectionWithProviders(ArtPackRequest{Query: "Monet"}, []provider.CatalogSearchProvider{mThrottled}, false)
 	assert.ErrorIs(t, err, errNoMuseumArtMatches)
+
+	// sanitizeArtworkFilename strips already-namespaced provider prefix & nil receiver guard
+	assert.Equal(t, "ClevelandMuseum_135428.jpg", sanitizeArtworkFilename("ClevelandMuseum", "ClevelandMuseum_135428", ".jpg"))
+	var nilWP *Plugin
+	_, foundNil := nilWP.findExistingAICollection("renoir_12345678")
+	assert.False(t, foundNil)
+	assert.False(t, matchesAICollectionPackKey(t.TempDir(), "renoir_12345678"))
 
 	// interleaveArtPackCandidates duplicate skipping
 	dupList := interleaveArtPackCandidates([][]artPackCandidate{
@@ -838,4 +850,192 @@ func TestCurateArtCollection_BranchAndErrorCoverage(t *testing.T) {
 	})
 	restoreBlocker()
 	assert.Error(t, err)
+}
+
+func TestMuseumBoundaryFixes_NamespacingProvenanceDisjointReAddAndRouter(t *testing.T) {
+	aiRoot := filepath.Join(t.TempDir(), AICollectionsDirName)
+	restoreRoot := SetAICollectionsRootDirForTest(aiRoot)
+	defer restoreRoot()
+
+	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "mon-uw", Rect: image.Rect(0, 0, 688, 288), Primary: true}
+	wp, store, cfg, _, _, srv := newOneShotTestHarness(t, []Monitor{mon0})
+	wp.ctx, wp.cancel = context.WithCancel(context.Background())
+	defer wp.cancel()
+	wp.queryPages = make(map[string]*util.SafeCounter)
+	wp.queryContexts = make(map[string]context.Context)
+	wp.queryCancelFuncs = make(map[string]context.CancelFunc)
+	wp.fetchingInProgress = util.NewSafeBool()
+	wp.gateSuppressed = util.NewSafeBool()
+	wp.interrupt = util.NewSafeBool()
+	cfg.SetAICollectionRemovedCallback(wp.onAICollectionRemoved)
+
+	cma := newCatalogMuseumProvider("ClevelandMuseum", "Cleveland Museum", "cleveland", "clevelandart.org", 120,
+		func(_ context.Context, _ string, _ int) ([]provider.Image, error) {
+			return []provider.Image{
+				{ID: "135428", Path: srv.URL + "/wide.jpg", Title: "Blocked Painting", Width: 1200, Height: 500},
+				{ID: "194210", Path: srv.URL + "/wide.jpg", Title: "Allowed Painting", Width: 1200, Height: 500},
+			}, nil
+		})
+	smk := newCatalogMuseumProvider("StatensMuseumForKunst", "SMK", "smk", "open.smk.dk", 110, nil)
+	aic := newCatalogMuseumProvider("ArtInstituteChicago", "AIC", "artic", "artic.edu", 108, nil)
+	wh := newOneShotSearchProvider("Wallhaven", "Wallhaven", "wallhaven", map[provider.QueryStyle]int{provider.QueryStyleDigitalArt: 100}, nil)
+	px := newOneShotSearchProvider("Pexels", "Pexels", "pexels", map[provider.QueryStyle]int{provider.QueryStylePhoto: 100}, nil)
+	wm := newOneShotSearchProvider("Wikimedia", "Wikimedia", "wikimedia", map[provider.QueryStyle]int{provider.QueryStyleClassicArt: 100}, nil)
+
+	wp.providers = map[string]provider.ImageProvider{
+		"ClevelandMuseum":       cma,
+		"StatensMuseumForKunst": smk,
+		"ArtInstituteChicago":   aic,
+		"Wallhaven":             wh,
+		"Pexels":                px,
+		"Wikimedia":             wm,
+		LocalFolderProviderID:   newTestLocalFolderStub(),
+	}
+
+	// 1. ShowWallpaperNow prefixes raw museum IDs and skips blocked ClevelandMuseum_135428
+	cfg.AddToAvoidSet("ClevelandMuseum_135428")
+	res, err := wp.ShowWallpaperNow(context.Background(), api.MCPShowWallpaperRequest{
+		Provider: "cleveland",
+		Query:    "Renoir",
+		Display:  1,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Displays, 1)
+	assert.Equal(t, "ClevelandMuseum_194210", res.Displays[0].WallpaperID)
+	_, storedOK := store.GetByID("ClevelandMuseum_194210")
+	assert.True(t, storedOK)
+	assert.Equal(t, []provider.Image(nil), namespaceCatalogImages(nil, nil))
+
+	// 2. Data-driven SourceProvider provenance (Open/Closed: works for ANY future museum without hardcoded tables!)
+	cfg.SetMuseumFraming("FutureLouvreMuseum", true)
+	squareFromPack := &provider.Image{
+		ID:             "LocalFolder_abc_1",
+		Provider:       LocalFolderProviderID,
+		SourceProvider: "FutureLouvreMuseum",
+		Width:          688,
+		Height:         688, // 1:1 square on 21.5:9 (688x288): rejected by Balanced unless FutureLouvreMuseum Always Frame applies!
+	}
+	assert.NoError(t, wp.checkImageCompatibility(squareFromPack), "Structured SourceProvider must honor per-museum Always Frame without hardcoded lists")
+	assert.NoError(t, wp.checkImageCompatibility(&provider.Image{ID: "unknown_dims"}))
+	assert.Error(t, wp.checkImageCompatibility(&provider.Image{
+		ID:              "pretagged",
+		Provider:        LocalFolderProviderID,
+		Width:           688,
+		Height:          688,
+		ProcessingFlags: map[string]bool{"incompatible:688x288": true},
+	}))
+	offlineQID, err := cfg.AddLocalFolderQuery("Offline Scoped", t.TempDir(), false)
+	require.NoError(t, err)
+	require.NoError(t, cfg.SetQueryTargetMonitors(offlineQID, []string{"offline-display-key"}))
+	assert.ErrorIs(t, wp.checkImageCompatibility(&provider.Image{ID: "scoped_offline", SourceQueryID: offlineQID, Width: 1920, Height: 1080}), errTargetMonitorOffline)
+
+	fallbackOS := new(MockOS)
+	fallbackOS.On("GetMonitors").Return([]Monitor{{ID: 0, Rect: image.Rect(0, 0, 0, 0)}}, nil)
+	fallbackOS.On("GetDesktopDimension").Return(688, 288, nil)
+	fallbackWP := &Plugin{cfg: cfg, os: fallbackOS, imgProcessor: wp.imgProcessor}
+	assert.NoError(t, fallbackWP.checkImageCompatibility(squareFromPack))
+
+	// Verify end-to-end generateMissingDerivatives framing/matting provenance + edge guards
+	assert.Error(t, wp.generateMissingDerivatives(context.Background(), *squareFromPack, filepath.Join(t.TempDir(), "missing.jpg"), "fitted", ".jpg", []Resolution{{Width: 688, Height: 288}}, map[string]string{}))
+	squareMaster := filepath.Join(t.TempDir(), "square_master.jpg")
+	require.NoError(t, saveImageAtomic(context.Background(), createNoisyImage(688, 688), squareMaster))
+	squareMatted := *squareFromPack
+	squareMatted.ProcessingFlags = make(map[string]bool)
+	squareMatted.Tuning = map[string]provider.TuningOptions{
+		"688x288": {Matting: provider.MattingOverrideOn},
+	}
+	derivPaths := make(map[string]string)
+	resList := []Resolution{{Width: 688, Height: 288}, {Width: 1200, Height: 1200}}
+	require.NoError(t, wp.generateMissingDerivatives(context.Background(), squareMatted, squareMaster, "fitted_louvre", ".jpg", resList, derivPaths))
+	assert.Contains(t, derivPaths, "688x288")
+	assert.True(t, squareMatted.ProcessingFlags["VirtualFramed:688x288"])
+	assert.True(t, squareMatted.ProcessingFlags["VirtualMatted:688x288"])
+	assert.True(t, squareMatted.ProcessingFlags["incompatible:1200x1200"])
+	// Second pass with empty map picks up existing derivative from disk; pre-populated map skips immediately
+	derivPathsExisting := make(map[string]string)
+	require.NoError(t, wp.generateMissingDerivatives(context.Background(), squareMatted, squareMaster, "fitted_louvre", ".jpg", []Resolution{{Width: 688, Height: 288}}, derivPathsExisting))
+	assert.Contains(t, derivPathsExisting, "688x288")
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	assert.ErrorIs(t, wp.generateMissingDerivatives(canceledCtx, squareMatted, squareMaster, "fitted_louvre", ".jpg", resList, derivPathsExisting), context.Canceled)
+	// MkdirAll failure when derivative parent is blocked by a file
+	blockerRel := "blocked_deriv_dir"
+	require.NoError(t, os.WriteFile(filepath.Join(wp.fm.GetDownloadDir(), blockerRel), []byte("x"), 0644))
+	assert.Error(t, wp.generateMissingDerivatives(context.Background(), squareMatted, squareMaster, blockerRel, ".jpg", []Resolution{{Width: 688, Height: 288}}, map[string]string{}))
+
+	var framed bool
+	fitCtx := context.WithValue(context.Background(), provider.VirtualFramedKey, &framed)
+	fitCtx = context.WithValue(fitCtx, provider.ProviderIDKey, effectiveFramingProviderID(squareFromPack.EffectiveProvider(), squareFromPack.ID))
+	_, err = wp.imgProcessor.FitImage(fitCtx, createNoisyImage(640, 360), 688, 288, provider.TuningOptions{})
+	require.NoError(t, err)
+	assert.True(t, framed, "16:9 artwork with SourceProvider=FutureLouvreMuseum must honor Always Frame")
+
+	// 3.Unified router diagnostics for show_wallpaper_now & add_wallpaper_query
+	_, err = wp.ShowWallpaperNow(context.Background(), api.MCPShowWallpaperRequest{
+		Provider: "metmuseum",
+		Query:    "Monet",
+		Display:  1,
+	})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "show_wallpaper_now supports auto or artic, cleveland, pexels, smk, wallhaven, wikimedia")
+
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Provider: "metmuseum", Query: "Monet"})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "add_wallpaper_query supports auto or artic, cleveland, pexels, smk, wallhaven, wikimedia")
+
+	_, err = wp.AddWallpaperQuery(api.MCPAddQueryRequest{Query: "https://www.metmuseum.org/art/collection/search/436535"})
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "artic, cleveland, pexels, smk, wallhaven, wikimedia")
+
+	// 4. Delete + immediate re-add uses disjoint unique folder paths (zero shared-path race, zero extra locks!)
+	blockHydrate := make(chan struct{})
+	hydrateEntered := make(chan struct{}, 1)
+	var hydrateOnce sync.Once
+	wideJPG := makeTestJPEGBytes(t, 1200, 500)
+	slowSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow.jpg" {
+			hydrateOnce.Do(func() { hydrateEntered <- struct{}{} })
+			select {
+			case <-blockHydrate:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = w.Write(wideJPG)
+	}))
+	defer slowSrv.Close()
+	wp.httpClient = slowSrv.Client()
+	cma.artFetchFn = func(_ context.Context, _ string, _ int) ([]provider.Image, error) {
+		return []provider.Image{
+			{ID: "fast1", Path: slowSrv.URL + "/fast.jpg", Title: "First", Width: 1200, Height: 500},
+			{ID: "slow2", Path: slowSrv.URL + "/slow.jpg", Title: "Second", Width: 1200, Height: 500},
+		}, nil
+	}
+
+	q1, _, err := wp.CurateArtCollection(ArtPackRequest{Query: "Renoir", Description: "Renoir", BadgeSuffix: "(AI Added)", WantActive: true})
+	require.NoError(t, err)
+	<-hydrateEntered
+
+	// Remove q1 while hydration is mid-flight, then immediately re-add "Renoir"
+	require.NoError(t, cfg.RemoveLocalFolderQuery(q1.ID))
+	q2, existed, err := wp.CurateArtCollection(ArtPackRequest{Query: "Renoir", Description: "Renoir", BadgeSuffix: "(AI Added)", WantActive: true})
+	close(blockHydrate)
+	require.NoError(t, err)
+	assert.False(t, existed)
+	assert.NotEqual(t, q1.URL, q2.URL, "Re-created pack must get a fresh disjoint directory path")
+	assert.NotEqual(t, q1.ID, q2.ID)
+
+	// Old folder is cleaned up asynchronously; new folder & metadata.json (with source_provider) remain untouched!
+	require.Eventually(t, func() bool {
+		_, statErr := os.Stat(q1.URL)
+		return os.IsNotExist(statErr)
+	}, 3*time.Second, 20*time.Millisecond)
+	require.Eventually(t, func() bool {
+		_, busy := wp.aiPackWorkers.Load(q2.ID)
+		return !busy
+	}, 5*time.Second, 20*time.Millisecond)
+
+	metaBytes, err := os.ReadFile(filepath.Join(q2.URL, "metadata.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(metaBytes), `"source_provider": "ClevelandMuseum"`)
 }

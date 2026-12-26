@@ -85,28 +85,31 @@ type artworkVisualStats struct {
 	hash             uint32
 }
 
-// effectiveFramingProviderID extracts the underlying museum provenance when an artwork was
-// saved into Local Favorites or a favorite_images folder (e.g. "LocalFolder_favorite_images_MetMuseum_437430").
+// effectiveFramingProviderID returns providerID directly when non-personal provenance is present
+// (e.g. via img.EffectiveProvider()), falling back to legacy Favorites filename token detection.
 func effectiveFramingProviderID(providerID, imageID string) string {
 	norm := strings.ToLower(strings.TrimSpace(providerID))
-	if isClassicalMuseumProvider(norm) {
+	if norm != "" && norm != "favorites" && norm != "localfolder" {
 		return providerID
 	}
 	idLower := strings.ToLower(imageID)
-	for _, museum := range []string{
-		"statensmuseumforkunst",
-		"nationalpalacemuseum",
-		"artinstitutechicago",
-		"clevelandmuseum",
-		"rijksmuseum",
-		"metmuseum",
-		"getty",
-		"artic",
-		"smk",
-		"npm",
+	for _, legacy := range []struct {
+		token string
+		id    string
+	}{
+		{"statensmuseumforkunst_", "StatensMuseumForKunst"},
+		{"nationalpalacemuseum_", "NationalPalaceMuseum"},
+		{"artinstitutechicago_", "ArtInstituteChicago"},
+		{"clevelandmuseum_", "ClevelandMuseum"},
+		{"rijksmuseum_", "Rijksmuseum"},
+		{"metmuseum_", "MetMuseum"},
+		{"getty_", "Getty"},
+		{"artic_", "ArtInstituteChicago"},
+		{"smk_", "StatensMuseumForKunst"},
+		{"npm_", "NationalPalaceMuseum"},
 	} {
-		if strings.Contains(idLower, museum+"_") {
-			return museum
+		if strings.Contains(idLower, legacy.token) {
+			return legacy.id
 		}
 	}
 	return providerID

@@ -357,9 +357,11 @@ func TestVirtualFramer_FiveMuseumArchetypesAndCuratorialSelection(t *testing.T) 
 
 	assert.Equal(t, "MetMuseum", effectiveFramingProviderID("MetMuseum", "MetMuseum_436535"))
 	assert.Equal(t, "StatensMuseumForKunst", effectiveFramingProviderID("StatensMuseumForKunst", "StatensMuseumForKunst_KMS1"))
-	assert.Equal(t, "statensmuseumforkunst", effectiveFramingProviderID("Favorites", "LocalFolder_favorite_images_StatensMuseumForKunst_KMS1"))
-	assert.Equal(t, "rijksmuseum", effectiveFramingProviderID("Favorites", "LocalFolder_favorite_images_Rijksmuseum_200107928"))
-	assert.Equal(t, "nationalpalacemuseum", effectiveFramingProviderID("LocalFolder", "LocalFolder_fav_NationalPalaceMuseum_223"))
+	assert.Equal(t, "StatensMuseumForKunst", effectiveFramingProviderID("Favorites", "LocalFolder_favorite_images_StatensMuseumForKunst_KMS1"))
+	assert.Equal(t, "Rijksmuseum", effectiveFramingProviderID("Favorites", "LocalFolder_favorite_images_Rijksmuseum_200107928"))
+	assert.Equal(t, "NationalPalaceMuseum", effectiveFramingProviderID("LocalFolder", "LocalFolder_fav_NationalPalaceMuseum_223"))
+	assert.Equal(t, "LocalFolder", effectiveFramingProviderID("LocalFolder", "LocalFolder_vacation_DSC001"))
+	assert.Equal(t, "FutureLouvreMuseum", effectiveFramingProviderID("FutureLouvreMuseum", "LocalFolder_pack_123"))
 	assert.Equal(t, "Wallhaven", effectiveFramingProviderID("Wallhaven", "Wallhaven_12345"))
 
 	// 2. Curatorial auto-selection across all 5 archetypes, 3 mat stocks, and 3 floater finishes
