@@ -155,6 +155,10 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 		URL         string `json:"url"`
 		Attribution string `json:"attribution"`
 		ProductURL  string `json:"product_url"`
+		Title       string `json:"title"`
+		Artist      string `json:"artist"`
+		Year        string `json:"year"`
+		Description string `json:"description"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
 		return nil, err
@@ -167,6 +171,10 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 			Path:          d.URL,
 			Attribution:   d.Attribution,
 			ViewURL:       d.ProductURL,
+			Title:         d.Title,
+			Artist:        d.Artist,
+			Year:          d.Year,
+			Description:   d.Description,
 			Provider:      ProviderName,
 			SourceQueryID: wallpaper.GenerateQueryID(wallpaper.LocalFolderProviderID + ":" + folderPath),
 		}
@@ -251,10 +259,14 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 							queries := p.cfg.GetEffectiveQueriesByProvider(p.ID())
 							abstracts := make([]schema.Query, len(queries))
 							for i, q := range queries {
+								displayDesc := q.URL // Show full path for user-browsed folders
+								if wallpaper.IsManagedAICollectionPath(q.URL) && strings.TrimSpace(q.Description) != "" {
+									displayDesc = q.Description
+								}
 								abstracts[i] = schema.Query{
 									ID:             q.ID,
 									URL:            q.URL,
-									Description:    q.URL, // Show full path
+									Description:    displayDesc,
 									Active:         q.Active,
 									Managed:        q.Managed,
 									TargetMonitors: q.TargetMonitors,

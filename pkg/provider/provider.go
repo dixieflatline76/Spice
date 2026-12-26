@@ -401,9 +401,11 @@ type QueryBuildRequest struct {
 	WikimediaMode string     // Optional encyclopedic mode ("search", "category", "page")
 }
 
-// SearchQueryProvider is an optional capability interface for providers that compile
-// natural-language keyword searches or pasted web URLs into canonical saved API URLs.
-type SearchQueryProvider interface {
+// CatalogSearchProvider is an optional capability interface for providers whose catalog
+// supports natural-language keyword search or direct artwork/page URL lookup (e.g. for
+// one-shot display or local-folder curation) without necessarily supporting persisted
+// live search queries under that provider's own Preferences tab.
+type CatalogSearchProvider interface {
 	ImageProvider
 	// QueryAliases returns lowercase identifier aliases accepted in API/MCP requests (e.g. ["wallhaven"]).
 	// The first element is the canonical public slug advertised in available_search_providers.
@@ -417,8 +419,16 @@ type SearchQueryProvider interface {
 	MatchesNativeSyntax(req QueryBuildRequest) bool
 	// SupportsQueryStyle returns an affinity score for style (0 = unsupported; higher score wins when auto-routing).
 	SupportsQueryStyle(style QueryStyle) int
-	// BuildSearchQuery compiles a positive search request or direct provider URL into a canonical saved API URL and label.
+	// BuildSearchQuery compiles a positive search request or direct provider URL into a canonical query string and label.
 	BuildSearchQuery(req QueryBuildRequest) (apiURL string, description string, err error)
+}
+
+// SearchQueryProvider is an optional capability extension of CatalogSearchProvider for
+// providers that support persisting recurring live search queries in Config.Queries.
+type SearchQueryProvider interface {
+	CatalogSearchProvider
+	// SupportsPersistedSearchQueries marks providers that persist recurring live search queries.
+	SupportsPersistedSearchQueries() bool
 }
 
 // ExclusionQueryProvider is an optional capability extension for SearchQueryProviders

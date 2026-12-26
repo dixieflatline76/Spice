@@ -1,12 +1,22 @@
 package wallpaper_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/dixieflatline76/Spice/v3/pkg/api"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/artic"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/cleveland"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/localfolder"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/pexels"
+	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/smk"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/wallhaven"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper/providers/wikimedia"
 	"github.com/stretchr/testify/assert"
@@ -109,5 +119,48 @@ func TestSearchAndExclusionQueryProviders_RealProvidersIntegration(t *testing.T)
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "search:ukiyo-e", parsed4)
+	})
+
+	t.Run("Real Museums implement CatalogSearchProvider (not persisted SearchQueryProvider) and LocalFolder serves rich sidecar metadata via api.Server", func(t *testing.T) {
+		var cmaProv provider.CatalogSearchProvider = cleveland.NewProvider(cfg, client)
+		var smkProv provider.CatalogSearchProvider = smk.NewProvider(cfg, client)
+		var aicProv provider.CatalogSearchProvider = artic.NewProvider(cfg, client)
+
+		for _, mp := range []provider.CatalogSearchProvider{cmaProv, smkProv, aicProv} {
+			_, isPersisted := any(mp).(provider.SearchQueryProvider)
+			assert.False(t, isPersisted, "%s must implement CatalogSearchProvider only", mp.ID())
+			assert.Greater(t, mp.SupportsQueryStyle(provider.QueryStyleClassicArt), 100)
+			assert.Equal(t, 0, mp.SupportsQueryStyle(provider.QueryStylePhoto))
+		}
+
+		// Hermetic Guardrail 3 check: real api.Server + SetDynamicResolver + real localfolder.Provider
+		aiRoot := filepath.Join(t.TempDir(), wallpaper.AICollectionsDirName)
+		restore := wallpaper.SetAICollectionsRootDirForTest(aiRoot)
+		defer restore()
+
+		packDir := filepath.Join(aiRoot, "renoir_deadbeef")
+		require.NoError(t, os.MkdirAll(packDir, 0755))
+		require.NoError(t, os.WriteFile(filepath.Join(packDir, "ClevelandMuseum_135428.jpg"), []byte("jpeg"), 0644))
+		metaJSON := `{"description":"Renoir Paintings (AI Added)","files":{"ClevelandMuseum_135428.jpg":{"attribution":"Pierre-Auguste Renoir - Romaine Lacaux","product_url":"https://www.clevelandart.org/art/1942.1065","title":"Romaine Lacaux","artist":"Pierre-Auguste Renoir","year":"1864","description":"Oil on canvas"}}}`
+		require.NoError(t, os.WriteFile(filepath.Join(packDir, "metadata.json"), []byte(metaJSON), 0600))
+
+		_, err := cfg.AddLocalFolderQuery("Renoir Paintings (AI Added)", packDir, true)
+		require.NoError(t, err)
+
+		lfProv := localfolder.NewProvider(cfg)
+		apiSrv := api.NewServer()
+		apiSrv.SetDynamicResolver(lfProv.ResolveNamespace)
+		ts := httptest.NewServer(apiSrv.Handler())
+		defer ts.Close()
+		lfProv.SetTestConfig(strings.TrimPrefix(ts.URL, "http://"))
+
+		imgs, err := lfProv.FetchImages(context.Background(), packDir, 1)
+		require.NoError(t, err)
+		require.Len(t, imgs, 1)
+		assert.Equal(t, "Romaine Lacaux", imgs[0].Title)
+		assert.Equal(t, "Pierre-Auguste Renoir", imgs[0].Artist)
+		assert.Equal(t, "1864", imgs[0].Year)
+		assert.Equal(t, "Oil on canvas", imgs[0].Description)
+		assert.Equal(t, "https://www.clevelandart.org/art/1942.1065", imgs[0].ViewURL)
 	})
 }

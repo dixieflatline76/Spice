@@ -209,3 +209,69 @@ func TestLocalHandler_Pagination(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, images4, 0)
 }
+
+func TestLocalHandler_RichSidecarMetadataAndLegacyCompat(t *testing.T) {
+	tempDir := t.TempDir()
+	colPath := filepath.Join(tempDir, "local_folders", "renoir_col")
+	assert.NoError(t, os.MkdirAll(colPath, 0755))
+
+	assert.NoError(t, os.WriteFile(filepath.Join(colPath, "ClevelandMuseum_135428.jpg"), []byte("img1"), 0600))
+	assert.NoError(t, os.WriteFile(filepath.Join(colPath, "legacy_string.jpg"), []byte("img2"), 0600))
+	assert.NoError(t, os.WriteFile(filepath.Join(colPath, "partial_meta.png"), []byte("img3"), 0600))
+
+	meta := map[string]interface{}{
+		"description": "Renoir Paintings (AI Added)",
+		"files": map[string]interface{}{
+			"ClevelandMuseum_135428.jpg": map[string]interface{}{
+				"attribution": "Pierre-Auguste Renoir - Romaine Lacaux",
+				"product_url": "https://www.clevelandart.org/art/1942.1065",
+				"title":       "Romaine Lacaux",
+				"artist":      "Pierre-Auguste Renoir",
+				"year":        "1864",
+				"description": "Oil on canvas portrait of Romaine Lacaux.",
+			},
+			"legacy_string.jpg": "https://example.org/legacy",
+			"partial_meta.png": map[string]interface{}{
+				"attribution": "Partial Artist",
+				"product_url": "https://example.org/partial",
+			},
+		},
+	}
+	rawMeta, err := json.Marshal(meta)
+	assert.NoError(t, err)
+	assert.NoError(t, os.WriteFile(filepath.Join(colPath, "metadata.json"), rawMeta, 0600))
+
+	s := NewServer()
+	s.RegisterNamespace("local_folders", filepath.Join(tempDir, "local_folders"))
+	req := httptest.NewRequest("GET", "/local/local_folders/renoir_col/images?page=1", nil)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	var images []LocalImage
+	assert.NoError(t, json.Unmarshal(w.Body.Bytes(), &images))
+	assert.Len(t, images, 3)
+
+	byID := make(map[string]LocalImage, len(images))
+	for _, img := range images {
+		byID[img.ID] = img
+	}
+
+	rich := byID["LocalFolder_renoir_col_ClevelandMuseum_135428"]
+	assert.Equal(t, "Pierre-Auguste Renoir - Romaine Lacaux", rich.Attribution)
+	assert.Equal(t, "https://www.clevelandart.org/art/1942.1065", rich.ProductURL)
+	assert.Equal(t, "Romaine Lacaux", rich.Title)
+	assert.Equal(t, "Pierre-Auguste Renoir", rich.Artist)
+	assert.Equal(t, "1864", rich.Year)
+	assert.Equal(t, "Oil on canvas portrait of Romaine Lacaux.", rich.Description)
+
+	legacy := byID["LocalFolder_renoir_col_legacy_string"]
+	assert.Equal(t, "https://example.org/legacy", legacy.ProductURL)
+	assert.Equal(t, "Renoir Paintings (AI Added)", legacy.Attribution)
+	assert.Empty(t, legacy.Title)
+
+	partial := byID["LocalFolder_renoir_col_partial_meta"]
+	assert.Equal(t, "Partial Artist", partial.Attribution)
+	assert.Equal(t, "https://example.org/partial", partial.ProductURL)
+	assert.Empty(t, partial.Artist)
+}

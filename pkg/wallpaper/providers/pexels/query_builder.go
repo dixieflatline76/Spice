@@ -8,6 +8,11 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 )
 
+// SupportsPersistedSearchQueries reports that Pexels supports persisted recurring queries.
+func (p *Provider) SupportsPersistedSearchQueries() bool {
+	return true
+}
+
 // QueryAliases returns the accepted lowercase MCP/API aliases for Pexels.
 func (p *Provider) QueryAliases() []string {
 	return []string{"pexels"}

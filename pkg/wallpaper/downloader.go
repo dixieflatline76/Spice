@@ -532,7 +532,7 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 
 	// Download Remote URL
 	client := wp.httpClient
-	if cp, ok := imgProvider.(provider.CustomClientProvider); ok {
+	if cp, ok := imgProvider.(provider.CustomClientProvider); ok && cp.GetClient() != nil {
 		client = cp.GetClient()
 	}
 

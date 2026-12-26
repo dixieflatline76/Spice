@@ -94,6 +94,7 @@ type Plugin struct {
 	lastTriggerTime          time.Time   // Anti-loop cooldown state
 	starvationReset          atomic.Bool // Lock-free backoff reset from CancelFetchContext / onQueryEnabled
 	inFlightQueries          sync.Map    // Deduplicates concurrent per-query fetches (queryID -> struct{})
+	aiPackWorkers            sync.Map    // Active background museum-pack hydration workers (queryID -> *aiPackWorker)
 
 	// Monitors (Actor Model)
 	Monitors              map[int]*MonitorController
@@ -409,6 +410,7 @@ func (wp *Plugin) Init(manager ui.PluginManager) {
 	wp.cfg.SetQueryDisabledCallback(wp.onQueryDisabled)
 	wp.cfg.SetQueryEnabledCallback(wp.onQueryEnabled)
 	wp.cfg.SetFavoritesClearedCallback(wp.ResetFavorites)
+	wp.cfg.SetAICollectionRemovedCallback(wp.onAICollectionRemoved)
 
 	wp.providers = make(map[string]provider.ImageProvider)
 	for _, factory := range GetRegisteredProviders() {
@@ -688,6 +690,7 @@ func (wp *Plugin) Deactivate() {
 	// This must happen before stopAllWorkers() which blocks waiting for
 	// downloads, giving the fetch goroutine time to send a spurious notification.
 	wp.CancelFetchContext()
+	wp.stopAllAIPackWorkers()
 
 	wp.downloadMutex.Lock()
 	if wp.stopNightlyRefresh != nil {

@@ -15,6 +15,7 @@ func TestWallhavenQueryBuilder_CapabilitiesAndRouting(t *testing.T) {
 
 	var _ provider.SearchQueryProvider = p
 	var _ provider.ExclusionQueryProvider = p
+	assert.True(t, p.SupportsPersistedSearchQueries())
 
 	assert.Equal(t, []string{"wallhaven"}, p.QueryAliases())
 	ready, reason := p.IsSearchReady()

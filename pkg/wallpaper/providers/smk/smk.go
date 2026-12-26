@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -28,6 +30,9 @@ const (
 	APIBaseURL           = "https://api.smk.dk/api/v1/art"
 	CollectionHighlights = "smk_highlights"
 )
+
+// ObjectURLRegex matches direct open.smk.dk artwork URLs (e.g. https://open.smk.dk/en/artwork/image/KMS1).
+var ObjectURLRegex = regexp.MustCompile(`(?i)^https?://(?:open\.)?smk\.dk/(?:[a-z]{2}/)?artwork/image/([^/?#]+)`)
 
 type Config interface {
 	GetImgShuffle() bool
@@ -107,10 +112,36 @@ func (p *Provider) GetProcessPacing() time.Duration {
 }
 
 func (p *Provider) ParseURL(webURL string) (string, error) {
+	trimmed := strings.TrimSpace(webURL)
+	if matches := ObjectURLRegex.FindStringSubmatch(trimmed); len(matches) > 1 {
+		return "object:" + matches[1], nil
+	}
 	return "", fmt.Errorf("user queries not supported for SMK")
 }
 
 func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]provider.Image, error) {
+	if strings.HasPrefix(apiURL, "object:") {
+		if page > 1 {
+			return nil, nil
+		}
+		id := strings.TrimSpace(strings.TrimPrefix(apiURL, "object:"))
+		if id == "" {
+			return nil, nil
+		}
+		img, err := p.fetchArtworkDetails(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if img == nil {
+			return nil, nil
+		}
+		return []provider.Image{*img}, nil
+	}
+
+	if strings.HasPrefix(apiURL, "search:") {
+		return p.fetchDynamicSearch(ctx, strings.TrimPrefix(apiURL, "search:"), page)
+	}
+
 	ids, err := p.resolveQueryToIDs(apiURL)
 	if err != nil {
 		return nil, err
@@ -178,53 +209,34 @@ func (p *Provider) resolveQueryToIDs(query string) ([]string, error) {
 	return nil, fmt.Errorf("query not found and fallback unavailable: %s", query)
 }
 
-func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provider.Image, error) {
-	url := fmt.Sprintf("%s/?object_number=%s", APIBaseURL, id)
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return nil, err
-	}
+type smkAPIItem struct {
+	ObjectNumber string `json:"object_number"`
+	Titles       []struct {
+		Title    string `json:"title"`
+		Language string `json:"language"`
+	} `json:"titles"`
+	Artist         []string `json:"artist"`
+	ProductionDate []struct {
+		Period string `json:"period"`
+	} `json:"production_date"`
+	Techniques     []string `json:"techniques"`
+	ImageThumbnail string   `json:"image_thumbnail"`
+	ImageNative    string   `json:"image_native"`
+	ImageIIIFID    string   `json:"image_iiif_id"`
+	ImageWidth     int      `json:"image_width"`
+	ImageHeight    int      `json:"image_height"`
+	FrontendURL    string   `json:"frontend_url"`
+	Colors         []string `json:"colors"`
+}
 
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return nil, err
+func (p *Provider) smkItemToImage(fallbackID string, item smkAPIItem) *provider.Image {
+	id := strings.TrimSpace(item.ObjectNumber)
+	if id == "" {
+		id = fallbackID
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	if id == "" {
+		return nil
 	}
-
-	var result struct {
-		Items []struct {
-			Titles []struct {
-				Title    string `json:"title"`
-				Language string `json:"language"`
-			} `json:"titles"`
-			Artist         []string `json:"artist"`
-			ProductionDate []struct {
-				Period string `json:"period"`
-			} `json:"production_date"`
-			Techniques     []string `json:"techniques"`
-			ImageThumbnail string   `json:"image_thumbnail"`
-			ImageNative    string   `json:"image_native"`
-			ImageIIIFID    string   `json:"image_iiif_id"`
-			ImageWidth     int      `json:"image_width"`
-			ImageHeight    int      `json:"image_height"`
-			FrontendURL    string   `json:"frontend_url"`
-			Colors         []string `json:"colors"`
-		} `json:"items"`
-	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	if len(result.Items) == 0 {
-		return nil, fmt.Errorf("no item found for id %s", id)
-	}
-
-	item := result.Items[0]
 
 	// Policy-free URL resolution: prefer direct unscaled IIIF master URL when SMK provides an IIIF ID
 	// (avoiding SMK's slow /api/v1/download/ export proxy), falling back unconditionally to ImageNative
@@ -238,7 +250,7 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 		imgURL = item.ImageThumbnail
 	}
 	if imgURL == "" {
-		return nil, nil // No image available
+		return nil
 	}
 
 	title := "Unknown"
@@ -268,7 +280,6 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 		}
 	}
 	desc := provider.CleanMetadataText(strings.Join(item.Techniques, ", "), 300)
-
 	attribution := fmt.Sprintf("%s, %s", title, artist)
 
 	viewURL := item.FrontendURL
@@ -289,7 +300,85 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provide
 		FileType:    "image/jpeg",
 		Width:       item.ImageWidth,
 		Height:      item.ImageHeight,
-	}, nil
+	}
+}
+
+func (p *Provider) fetchDynamicSearch(ctx context.Context, rawTerm string, page int) ([]provider.Image, error) {
+	term := strings.TrimSpace(rawTerm)
+	if term == "" {
+		return nil, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	const pageSize = 20
+	offset := (page - 1) * pageSize
+	searchURL := fmt.Sprintf("%s/search/?keys=%s&filters=%%5Bhas_image%%3Atrue%%5D,%%5Bpublic_domain%%3Atrue%%5D&offset=%d&rows=%d",
+		APIBaseURL, url.QueryEscape(term), offset, pageSize)
+
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	}
+
+	var result struct {
+		Items []smkAPIItem `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, err
+	}
+	if len(result.Items) == 0 {
+		return nil, nil
+	}
+
+	images := make([]provider.Image, 0, len(result.Items))
+	for _, item := range result.Items {
+		if img := p.smkItemToImage("", item); img != nil {
+			images = append(images, *img)
+		}
+	}
+	return images, nil
+}
+
+func (p *Provider) fetchArtworkDetails(ctx context.Context, id string) (*provider.Image, error) {
+	apiURL := fmt.Sprintf("%s/?object_number=%s", APIBaseURL, url.QueryEscape(id))
+	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	}
+
+	var result struct {
+		Items []smkAPIItem `json:"items"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, err
+	}
+
+	if len(result.Items) == 0 {
+		return nil, fmt.Errorf("no item found for id %s", id)
+	}
+
+	return p.smkItemToImage(id, result.Items[0]), nil
 }
 
 func scaleIIIFThumbnail(apiURL string, width, height int) string {

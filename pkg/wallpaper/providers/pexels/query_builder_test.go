@@ -19,6 +19,7 @@ func TestPexelsQueryBuilder_CapabilitiesAndBuild(t *testing.T) {
 
 	// Implements SearchQueryProvider, intentionally does NOT implement ExclusionQueryProvider
 	var _ provider.SearchQueryProvider = p
+	assert.True(t, p.SupportsPersistedSearchQueries())
 	_, isExcl := any(p).(provider.ExclusionQueryProvider)
 	assert.False(t, isExcl, "Pexels must not implement ExclusionQueryProvider")
 

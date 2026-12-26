@@ -45,11 +45,12 @@ func TestNormalizeQueryStyle(t *testing.T) {
 	assert.ErrorContains(t, err, "photo, digital_art, anime, classic_art")
 }
 
-// Compile-time check that ExclusionQueryProvider embeds SearchQueryProvider and ImageProvider.
+// Compile-time check that ExclusionQueryProvider -> SearchQueryProvider -> CatalogSearchProvider -> ImageProvider.
 func TestSearchAndExclusionProviderInterfaceEmbedding(t *testing.T) {
 	var ep ExclusionQueryProvider
 	var sp SearchQueryProvider = ep
-	var ip ImageProvider = sp
+	var cp CatalogSearchProvider = sp
+	var ip ImageProvider = cp
 	assert.Nil(t, ip)
 
 	req := QueryBuildRequest{

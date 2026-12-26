@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -150,8 +151,16 @@ func (p *Provider) ParseURL(url string) (string, error) {
 func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]provider.Image, error) {
 	// Handle direct object URL
 	if strings.HasPrefix(query, "object:") {
-		accNum := strings.TrimPrefix(query, "object:")
+		if page > 1 {
+			return nil, nil
+		}
+		accNum := strings.TrimSpace(strings.TrimPrefix(query, "object:"))
 		return p.fetchByAccessionNumber(ctx, accNum)
+	}
+
+	// Handle dynamic catalog search (single GET, never falling back to curated masterpieces)
+	if strings.HasPrefix(query, "search:") {
+		return p.fetchDynamicSearch(ctx, strings.TrimPrefix(query, "search:"), page)
 	}
 
 	entry := curation.GetManager().GetEntry(p.ID(), query)
@@ -175,8 +184,8 @@ func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]p
 
 // fetchByAccessionNumber fetches a single artwork by its accession number.
 func (p *Provider) fetchByAccessionNumber(ctx context.Context, accNum string) ([]provider.Image, error) {
-	url := fmt.Sprintf("%s?accession_number=%s", APIBaseURL, accNum)
-	artworks, err := p.fetchAPI(ctx, url)
+	apiURL := fmt.Sprintf("%s?accession_number=%s", APIBaseURL, url.QueryEscape(accNum))
+	artworks, err := p.fetchAPI(ctx, apiURL)
 	if err != nil {
 		return nil, err
 	}
@@ -184,6 +193,34 @@ func (p *Provider) fetchByAccessionNumber(ctx context.Context, accNum string) ([
 	var images []provider.Image
 	for _, art := range artworks {
 		if img := p.artworkToImage(&art); img != nil {
+			images = append(images, *img)
+		}
+	}
+	return images, nil
+}
+
+// fetchDynamicSearch executes a single-GET Open Access keyword search against CMA.
+func (p *Provider) fetchDynamicSearch(ctx context.Context, rawTerm string, page int) ([]provider.Image, error) {
+	term := strings.TrimSpace(rawTerm)
+	if term == "" {
+		return nil, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	const pageSize = 20
+	skip := (page - 1) * pageSize
+	apiURL := fmt.Sprintf("%s?q=%s&has_image=1&cc0=1&limit=%d&skip=%d", APIBaseURL, url.QueryEscape(term), pageSize, skip)
+	artworks, err := p.fetchAPI(ctx, apiURL)
+	if err != nil {
+		return nil, err
+	}
+	if len(artworks) == 0 {
+		return nil, nil
+	}
+	images := make([]provider.Image, 0, len(artworks))
+	for i := range artworks {
+		if img := p.artworkToImage(&artworks[i]); img != nil {
 			images = append(images, *img)
 		}
 	}

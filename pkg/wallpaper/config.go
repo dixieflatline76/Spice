@@ -79,25 +79,26 @@ type Config struct {
 	Tuning                  TuningConfig       `json:"-"`
 
 	// Callbacks
-	QueryRemovedCallback      func(queryID string)                         `json:"-"`
-	QueryDisabledCallback     func(queryID string)                         `json:"-"`
-	QueryEnabledCallback      func(queryID string)                         `json:"-"`
-	FavoritesClearedCallback  func()                                       `json:"-"`
-	ShortcutsDisabled         bool                                         `json:"-"`
-	TargetedShortcutsDisabled bool                                         `json:"-"`
-	PowerHUDEnabled           bool                                         `json:"power_hud_enabled"`
-	PowerHUDEnabledSet        bool                                         `json:"power_hud_enabled_set,omitempty"`
-	PowerHUDTimeoutSeconds    float64                                      `json:"power_hud_timeout_seconds,omitempty"`
-	Stage2TriggerPreset       string                                       `json:"stage2_trigger_preset,omitempty"`
-	Tier1DisabledActions      []string                                     `json:"tier1_disabled_actions,omitempty"`
-	MCPAccessMode             string                                       `json:"mcp_access_mode,omitempty"`
-	MCPPort                   int                                          `json:"mcp_port,omitempty"`
-	WallhavenSyncEnabled      bool                                         `json:"-"`
-	MonitorPauseStates        map[string]bool                              `json:"monitor_pause_states"`
-	KnownMonitors             map[string]string                            `json:"known_monitors,omitempty"`
-	GameProcesses             []string                                     `json:"game_processes,omitempty"`
-	ImageTuning               map[string]map[string]provider.TuningOptions `json:"image_tuning,omitempty"`
-	editionPolicy             EditionPolicy
+	QueryRemovedCallback        func(queryID string)                         `json:"-"`
+	QueryDisabledCallback       func(queryID string)                         `json:"-"`
+	QueryEnabledCallback        func(queryID string)                         `json:"-"`
+	FavoritesClearedCallback    func()                                       `json:"-"`
+	AICollectionRemovedCallback func(queryID, dirPath string)                `json:"-"`
+	ShortcutsDisabled           bool                                         `json:"-"`
+	TargetedShortcutsDisabled   bool                                         `json:"-"`
+	PowerHUDEnabled             bool                                         `json:"power_hud_enabled"`
+	PowerHUDEnabledSet          bool                                         `json:"power_hud_enabled_set,omitempty"`
+	PowerHUDTimeoutSeconds      float64                                      `json:"power_hud_timeout_seconds,omitempty"`
+	Stage2TriggerPreset         string                                       `json:"stage2_trigger_preset,omitempty"`
+	Tier1DisabledActions        []string                                     `json:"tier1_disabled_actions,omitempty"`
+	MCPAccessMode               string                                       `json:"mcp_access_mode,omitempty"`
+	MCPPort                     int                                          `json:"mcp_port,omitempty"`
+	WallhavenSyncEnabled        bool                                         `json:"-"`
+	MonitorPauseStates          map[string]bool                              `json:"monitor_pause_states"`
+	KnownMonitors               map[string]string                            `json:"known_monitors,omitempty"`
+	GameProcesses               []string                                     `json:"game_processes,omitempty"`
+	ImageTuning                 map[string]map[string]provider.TuningOptions `json:"image_tuning,omitempty"`
+	editionPolicy               EditionPolicy
 }
 
 type VirtualFramingMode int
@@ -649,14 +650,34 @@ func (c *Config) RemoveImageQuery(id string) error {
 		return fmt.Errorf("cannot remove a managed system query: %s", id)
 	}
 
+	removed := c.Queries[index]
 	c.Queries = append(c.Queries[:index], c.Queries[index+1:]...)
 	c.save()
+
+	// Clean up Spice-managed AI collection directories strictly inside <AppDir>/ai_collections/.
+	// User-browsed folders outside ai_collections/ are never modified on disk.
+	if removed.Provider == LocalFolderProviderID && IsManagedAICollectionPath(removed.URL) {
+		if cb := c.AICollectionRemovedCallback; cb != nil {
+			go cb(id, removed.URL)
+		} else {
+			_ = os.RemoveAll(removed.URL)
+		}
+	}
 
 	// Trigger callback
 	if c.QueryRemovedCallback != nil {
 		go c.QueryRemovedCallback(id)
 	}
 	return nil
+}
+
+// SetAICollectionRemovedCallback sets the callback invoked when a Spice-managed AI
+// collection LocalFolder query is removed, allowing active hydration workers to stop
+// before removing files on disk.
+func (c *Config) SetAICollectionRemovedCallback(callback func(queryID, dirPath string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.AICollectionRemovedCallback = callback
 }
 
 // SetQueryRemovedCallback sets the callback for when a query is removed.

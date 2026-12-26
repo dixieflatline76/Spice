@@ -113,6 +113,10 @@ type LocalImage struct {
 	URL         string `json:"url"`
 	Attribution string `json:"attribution,omitempty"`
 	ProductURL  string `json:"product_url,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Year        string `json:"year,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 func (s *Server) handleLocalListing(w http.ResponseWriter, r *http.Request, rootPath, namespace, collectionID string) {

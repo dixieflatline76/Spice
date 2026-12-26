@@ -8,6 +8,11 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 )
 
+// SupportsPersistedSearchQueries reports that Wikimedia supports persisted recurring queries.
+func (p *Provider) SupportsPersistedSearchQueries() bool {
+	return true
+}
+
 // QueryAliases returns the accepted lowercase MCP/API aliases for Wikimedia Commons.
 func (p *Provider) QueryAliases() []string {
 	return []string{"wikimedia", "wikimedia_commons", "wikimedia commons", "commons"}
