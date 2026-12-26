@@ -281,6 +281,22 @@ func writeLocalFolderMetadataAtomic(dir, collectionDesc string, filesMeta map[st
 	return nil
 }
 
+func canonicalUpstreamArtworkID(providerID, artID string) string {
+	prov := strings.TrimSpace(providerID)
+	raw := strings.TrimSpace(artID)
+	if raw == "" {
+		return ""
+	}
+	if prov == "" {
+		return raw
+	}
+	pfx := prov + "_"
+	if strings.HasPrefix(strings.ToLower(raw), strings.ToLower(pfx)) {
+		return prov + "_" + raw[len(pfx):]
+	}
+	return pfx + raw
+}
+
 func buildLocalMetadataEntry(providerID string, img provider.Image) map[string]string {
 	entry := map[string]string{
 		"attribution": img.Attribution,
@@ -288,6 +304,9 @@ func buildLocalMetadataEntry(providerID string, img provider.Image) map[string]s
 	}
 	if strings.TrimSpace(providerID) != "" {
 		entry["source_provider"] = providerID
+	}
+	if srcID := canonicalUpstreamArtworkID(providerID, img.ID); srcID != "" {
+		entry["source_id"] = srcID
 	}
 	if strings.TrimSpace(img.Title) != "" {
 		entry["title"] = img.Title

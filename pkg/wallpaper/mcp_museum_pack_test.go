@@ -23,6 +23,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -162,6 +163,10 @@ func newTestLocalFolderStub() *testLocalFolderStub {
 }
 
 func (l *testLocalFolderStub) Type() provider.ProviderType { return provider.TypePersonal }
+
+func (l *testLocalFolderStub) GetAttributionType() provider.AttributionType {
+	return provider.AttributionIn
+}
 
 func (l *testLocalFolderStub) FetchImages(_ context.Context, folderPath string, page int) ([]provider.Image, error) {
 	l.mu.Lock()
@@ -1038,4 +1043,347 @@ func TestMuseumBoundaryFixes_NamespacingProvenanceDisjointReAddAndRouter(t *test
 	metaBytes, err := os.ReadFile(filepath.Join(q2.URL, "metadata.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(metaBytes), `"source_provider": "ClevelandMuseum"`)
+	assert.Contains(t, string(metaBytes), `"source_id": "ClevelandMuseum_fast1"`)
+}
+
+func TestMuseumProvenance_StoreSyncAlwaysFrameBidirectionalAvoidSetAndTrayGrammar(t *testing.T) {
+	aiRoot := filepath.Join(t.TempDir(), AICollectionsDirName)
+	restoreRoot := SetAICollectionsRootDirForTest(aiRoot)
+	defer restoreRoot()
+
+	mon0 := Monitor{ID: 0, Name: "Ultrawide", DevicePath: "mon-uw", Rect: image.Rect(0, 0, 688, 288), Primary: true}
+	wp, store, cfg, fm, _, srv := newOneShotTestHarness(t, []Monitor{mon0})
+	wp.ctx, wp.cancel = context.WithCancel(context.Background())
+	defer wp.cancel()
+	wp.wireStoreCompatibilityCheck(store)
+
+	cma := newCatalogMuseumProvider("ClevelandMuseum", "Cleveland Museum of Art", "cleveland", "clevelandart.org", 120,
+		func(_ context.Context, _ string, _ int) ([]provider.Image, error) {
+			return []provider.Image{
+				{ID: "194210", Path: srv.URL + "/wide.jpg", Title: "Blocked From Pack", Width: 1200, Height: 500},
+				{ID: "888888", Path: srv.URL + "/wide.jpg", Title: "Surviving Painting", Width: 1200, Height: 500},
+			}, nil
+		})
+	lf := newTestLocalFolderStub()
+	wp.providers = map[string]provider.ImageProvider{
+		"ClevelandMuseum":     cma,
+		LocalFolderProviderID: lf,
+	}
+
+	// canonicalUpstreamArtworkID edge guards
+	assert.Equal(t, "", canonicalUpstreamArtworkID("ClevelandMuseum", "   "))
+	assert.Equal(t, "135428", canonicalUpstreamArtworkID("", "135428"))
+	assert.Equal(t, "ClevelandMuseum_135428", canonicalUpstreamArtworkID("ClevelandMuseum", "135428"))
+	assert.Equal(t, "ClevelandMuseum_135428", canonicalUpstreamArtworkID("ClevelandMuseum", "clevelandmuseum_135428"))
+
+	// 1. Store.Sync Per-Museum "Always Frame" Toggle Invalidation on (AI Added) LocalFolder Derivatives
+	packDir := filepath.Join(aiRoot, "renoir_test-0001")
+	require.NoError(t, os.MkdirAll(packDir, 0755))
+	master16x9 := filepath.Join(packDir, "ClevelandMuseum_194210.jpg")
+	require.NoError(t, saveImageAtomic(context.Background(), createNoisyImage(960, 540), master16x9))
+	packQID, err := cfg.AddLocalFolderQuery("Renoir Paintings (AI Added)", packDir, true)
+	require.NoError(t, err)
+
+	packServeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, master16x9)
+	}))
+	defer packServeSrv.Close()
+
+	packImg := provider.Image{
+		ID:             "LocalFolder_col1_LocalFolder_col1_ClevelandMuseum_194210",
+		Path:           packServeSrv.URL + "/ClevelandMuseum_194210.jpg",
+		Provider:       LocalFolderProviderID,
+		SourceProvider: "ClevelandMuseum",
+		SourceID:       "ClevelandMuseum_194210",
+		SourceQueryID:  packQID,
+		Attribution:    "Pierre-Auguste Renoir - Romaine Lacaux",
+		Title:          "Romaine Lacaux",
+		Artist:         "Pierre-Auguste Renoir",
+		Year:           "1864",
+	}
+
+	// Initially Always Frame is OFF -> 16:9 painting crops unframed on 688x288
+	processedUnframed, err := wp.ProcessImageJob(context.Background(), DownloadJob{
+		Ctx:      context.Background(),
+		Image:    packImg,
+		Provider: lf,
+	})
+	require.NoError(t, err)
+	assert.False(t, processedUnframed.ProcessingFlags["VirtualFramed:688x288"], "16:9 painting should initially crop unframed when ClevelandMuseum Always Frame is OFF")
+	assert.False(t, processedUnframed.ProcessingFlags["MuseumFraming:ClevelandMuseum"])
+	require.True(t, store.Add(processedUnframed))
+	require.NotEmpty(t, processedUnframed.DerivativePaths["688x288"])
+
+	// Enabling a DIFFERENT museum's Always Frame (MetMuseum) must NOT invalidate our ClevelandMuseum pack derivative!
+	cfg.SetMuseumFraming("MetMuseum", true)
+	activeQ := map[string]bool{packQID: true}
+	store.Sync(100, cfg.BuildProcessingFlags(), activeQ)
+	afterMet, ok := store.GetByID(packImg.ID)
+	require.True(t, ok)
+	assert.NotEmpty(t, afterMet.DerivativePaths["688x288"], "Unrelated museum Always Frame toggle must not invalidate ClevelandMuseum derivative")
+
+	// Enabling ClevelandMuseum Always Frame MUST invalidate the stale unframed derivative in ImageStore.Sync!
+	cfg.SetMuseumFraming("ClevelandMuseum", true)
+	store.Sync(100, cfg.BuildProcessingFlags(), activeQ)
+	require.True(t, fm.WaitTimeout(2*time.Second))
+	afterCMAOn, ok := store.GetByID(packImg.ID)
+	require.True(t, ok)
+	assert.Empty(t, afterCMAOn.DerivativePaths, "Enabling ClevelandMuseum Always Frame must invalidate cached unframed derivative on LocalFolder pack artwork")
+
+	// Re-processing (backlog healing) now frames the painting and stamps MuseumFraming:ClevelandMuseum
+	processedFramed, err := wp.ProcessImageJob(context.Background(), DownloadJob{
+		Ctx:      context.Background(),
+		Image:    afterCMAOn,
+		Provider: lf,
+	})
+	require.NoError(t, err)
+	assert.True(t, processedFramed.ProcessingFlags["VirtualFramed:688x288"], "Re-processed artwork must now be virtually framed")
+	assert.True(t, processedFramed.ProcessingFlags["MuseumFraming:ClevelandMuseum"])
+	store.replace(processedFramed)
+
+	// Eligibility-only global Balanced->Aggressive change on an already-framed work exercises ImageActionUpdateFlags in-place
+	cfg.SetVirtualFramingMode(FramingAggressive)
+	store.Sync(100, cfg.BuildProcessingFlags(), activeQ)
+	afterInPlace, ok := store.GetByID(packImg.ID)
+	require.True(t, ok)
+	assert.NotEmpty(t, afterInPlace.DerivativePaths["688x288"])
+	assert.True(t, afterInPlace.ProcessingFlags["MuseumFraming:ClevelandMuseum"])
+	assert.False(t, afterInPlace.ProcessingFlags["MuseumFraming:MetMuseum"], "Other museum flags must never leak during ImageActionUpdateFlags")
+
+	// Turning ClevelandMuseum Always Frame back OFF invalidates the framed derivative (reverse flag check)
+	cfg.SetVirtualFramingMode(FramingBalanced)
+	cfg.SetMuseumFraming("ClevelandMuseum", false)
+	store.Sync(100, cfg.BuildProcessingFlags(), activeQ)
+	require.True(t, fm.WaitTimeout(2*time.Second))
+	afterCMAOff, ok := store.GetByID(packImg.ID)
+	require.True(t, ok)
+	assert.Empty(t, afterCMAOff.DerivativePaths, "Disabling ClevelandMuseum Always Frame must invalidate cached framed derivative")
+
+	// 2. System Tray Attribution Grammar: "By: <Artist - Painting>" for (AI Added) packs vs "In: <Folder>" for user folders
+	wp.monMu.RLock()
+	mc0 := wp.Monitors[0]
+	wp.monMu.RUnlock()
+	require.NotNil(t, mc0)
+	rehealedUnframed, err := wp.ProcessImageJob(context.Background(), DownloadJob{
+		Ctx:      context.Background(),
+		Image:    afterCMAOff,
+		Provider: lf,
+	})
+	require.NoError(t, err)
+	require.True(t, store.replace(rehealedUnframed))
+	require.True(t, mc0.RequestShowImageNow(context.Background(), packImg.ID))
+
+	trayPack := wp.CreateTrayMenu()
+	var labelsPack []string
+	for _, it := range trayPack.Items {
+		labelsPack = append(labelsPack, it.Label)
+	}
+	assert.Contains(t, labelsPack, "Source: Local Folders")
+	foundBy := false
+	for _, lbl := range labelsPack {
+		if strings.HasPrefix(lbl, "By: Pierre-Auguste Renoir") {
+			foundBy = true
+		}
+		assert.False(t, strings.HasPrefix(lbl, "In: Pierre-Auguste Renoir"), "AI-curated museum artwork must never say 'In: <Artist>'")
+	}
+	assert.True(t, foundBy, "Expected 'By: Pierre-Auguste Renoir...' in tray menu, got %v", labelsPack)
+
+	// Regular personal photo folder (SourceProvider == "") must still say "In: SFW"
+	personalImg := provider.Image{
+		ID:              "LocalFolder_user_LocalFolder_user_DSC0042",
+		Provider:        LocalFolderProviderID,
+		SourceQueryID:   packQID,
+		Attribution:     "SFW",
+		FilePath:        master16x9,
+		DerivativePaths: map[string]string{"688x288": master16x9},
+	}
+	require.True(t, store.Add(personalImg))
+	require.True(t, mc0.RequestShowImageNow(context.Background(), personalImg.ID))
+	trayPersonal := wp.CreateTrayMenu()
+	foundIn := false
+	for _, it := range trayPersonal.Items {
+		if it.Label == "In: SFW" {
+			foundIn = true
+		}
+	}
+	assert.True(t, foundIn, "Personal folder photos without SourceProvider must still render 'In: SFW'")
+
+	// 3. Bidirectional Cross-Surface Delete & Block + Personal Folder Isolation + Favorites Immunity
+	require.True(t, mc0.RequestShowImageNow(context.Background(), packImg.ID))
+	wp.DeleteCurrentImage(0)
+	require.Eventually(t, func() bool {
+		return cfg.InAvoidSet(packImg.ID) && cfg.InAvoidSet("ClevelandMuseum_194210")
+	}, 2*time.Second, 15*time.Millisecond, "Deleting an (AI Added) pack artwork must block both its LocalFolder ID and upstream SourceID")
+
+	// ShowWallpaperNow on ClevelandMuseum now skips blocked 194210 and displays 888888
+	oneShotRes, err := wp.ShowWallpaperNow(context.Background(), api.MCPShowWallpaperRequest{
+		Provider: "cleveland",
+		Query:    "Renoir",
+		Display:  1,
+	})
+	require.NoError(t, err)
+	require.Len(t, oneShotRes.Displays, 1)
+	assert.Equal(t, "ClevelandMuseum_888888", oneShotRes.Displays[0].WallpaperID)
+
+	// Direction B: Blocking upstream "ClevelandMuseum_777" blocks existing/incoming LocalFolder pack copies,
+	// keeps personal photo folders isolated, and leaves saved Favorites immune!
+	var nilCfg *Config
+	assert.False(t, nilCfg.IsImageAvoided(packImg))
+	cfg.AddToAvoidSet("ClevelandMuseum_777")
+	packCopyOf777 := provider.Image{
+		ID:             "LocalFolder_other_LocalFolder_other_ClevelandMuseum_777",
+		Provider:       LocalFolderProviderID,
+		SourceProvider: "ClevelandMuseum",
+		SourceID:       "ClevelandMuseum_777",
+		SourceQueryID:  packQID,
+		DerivativePaths: map[string]string{
+			"688x288": master16x9,
+		},
+	}
+	assert.True(t, cfg.IsImageAvoided(packCopyOf777))
+	_, dlAvoidErr := wp.ProcessImageJob(context.Background(), DownloadJob{Ctx: context.Background(), Image: packCopyOf777, Provider: lf})
+	assert.ErrorContains(t, dlAvoidErr, "avoid set")
+
+	store.LoadAvoidSet(cfg.GetAvoidSet())
+	assert.False(t, store.Add(packCopyOf777), "ImageStore.Add must reject non-favorited container images whose upstream SourceID is avoided")
+
+	// Favorites copy of blocked upstream artwork remains immune & Favorites upsert preserves provenance fields
+	favMasterPath, err := fm.GetMasterPath("LocalFolder_favorite_images_ClevelandMuseum_777", ".jpg")
+	require.NoError(t, err)
+	require.NoError(t, saveImageAtomic(context.Background(), createNoisyImage(960, 540), favMasterPath))
+	favSeed := provider.Image{
+		ID:              "LocalFolder_favorite_images_ClevelandMuseum_777",
+		Provider:        "Favorites",
+		SourceQueryID:   FavoritesQueryID,
+		IsFavorited:     true,
+		Width:           960,
+		Height:          540,
+		FilePath:        favMasterPath,
+		DerivativePaths: map[string]string{"688x288": favMasterPath},
+	}
+	assert.False(t, cfg.IsImageAvoided(favSeed))
+	require.True(t, store.Add(favSeed))
+	// Async second upsert after metadata.json write populates rich provenance fields
+	require.True(t, store.Add(provider.Image{
+		ID:             favSeed.ID,
+		Provider:       "Favorites",
+		SourceQueryID:  FavoritesQueryID,
+		IsFavorited:    true,
+		Attribution:    "Claude Monet - Water Lilies",
+		ViewURL:        "https://www.clevelandart.org/art/777",
+		Title:          "Water Lilies",
+		Artist:         "Claude Monet",
+		Year:           "1916",
+		Description:    "Oil on canvas",
+		SourceProvider: "ClevelandMuseum",
+		SourceID:       "ClevelandMuseum_777",
+	}))
+	favStored, ok := store.GetByID(favSeed.ID)
+	require.True(t, ok)
+	assert.Equal(t, "ClevelandMuseum", favStored.SourceProvider)
+	assert.Equal(t, "ClevelandMuseum_777", favStored.SourceID)
+	assert.Equal(t, "Water Lilies", favStored.Title)
+	assert.Equal(t, "Claude Monet", favStored.Artist)
+	assert.Equal(t, "1916", favStored.Year)
+	assert.Equal(t, "Oil on canvas", favStored.Description)
+
+	store.Sync(100, nil, map[string]bool{packQID: true, FavoritesQueryID: true})
+	_, favStillThere := store.GetByID(favSeed.ID)
+	assert.True(t, favStillThere, "Protected Favorites entry must survive Store.Sync even if upstream SourceID was blocked from general rotation")
+
+	// Personal folder isolation: blocking Folder A's DSC0042 must not affect Folder B's DSC0042
+	cfg.AddToAvoidSet("LocalFolder_folderA_LocalFolder_folderA_DSC0042")
+	folderBPhoto := provider.Image{
+		ID:       "LocalFolder_folderB_LocalFolder_folderB_DSC0042",
+		Provider: LocalFolderProviderID,
+	}
+	assert.False(t, cfg.IsImageAvoided(folderBPhoto))
+
+	// 4.MonitorController.next skips both directly-blocked IDs and upstream-SourceID-blocked pack items during rotation
+	rotPackBlocked := provider.Image{
+		ID:              "LocalFolder_rot_LocalFolder_rot_ClevelandMuseum_555",
+		Provider:        LocalFolderProviderID,
+		SourceProvider:  "ClevelandMuseum",
+		SourceID:        "ClevelandMuseum_555",
+		SourceQueryID:   packQID,
+		FilePath:        master16x9,
+		DerivativePaths: map[string]string{"688x288": master16x9},
+	}
+	rotDirectBlocked := provider.Image{
+		ID:              "LocalFolder_rot_direct_blocked",
+		Provider:        LocalFolderProviderID,
+		SourceQueryID:   packQID,
+		FilePath:        master16x9,
+		DerivativePaths: map[string]string{"688x288": master16x9},
+	}
+	require.True(t, store.Add(rotPackBlocked))
+	require.True(t, store.Add(rotDirectBlocked))
+	// Reconcile shuffle deck with both candidates present, then block both (one directly, one via upstream SourceID)
+	wp.SetNextWallpaper(0, true)
+	require.Eventually(t, func() bool {
+		mc0.mu.RLock()
+		defer mc0.mu.RUnlock()
+		return len(mc0.State.ShuffleIDs) >= 3
+	}, 2*time.Second, 15*time.Millisecond)
+	cfg.AddToAvoidSet("ClevelandMuseum_555")
+	cfg.AddToAvoidSet(rotDirectBlocked.ID)
+	// Rotate through a full deck cycle and confirm neither blocked image is ever displayed
+	for step := 0; step < 5; step++ {
+		wp.SetNextWallpaper(0, true)
+		require.Eventually(t, func() bool {
+			mc0.mu.RLock()
+			defer mc0.mu.RUnlock()
+			cur := mc0.State.CurrentID
+			return cur != "" && cur != rotDirectBlocked.ID && cur != rotPackBlocked.ID
+		}, 2*time.Second, 15*time.Millisecond)
+	}
+
+	// 5. healMissingStoreDerivatives skips SourceID-blocked, missing-master, already-claimed, and handles Submit=false / canceled ctx
+	healGoodID := "LocalFolder_heal_good"
+	healGoodMaster, err := fm.GetMasterPath(healGoodID, ".jpg")
+	require.NoError(t, err)
+	require.NoError(t, saveImageAtomic(context.Background(), createNoisyImage(960, 540), healGoodMaster))
+	healDupID := "LocalFolder_heal_dup"
+	healDupMaster, err := fm.GetMasterPath(healDupID, ".jpg")
+	require.NoError(t, err)
+	require.NoError(t, saveImageAtomic(context.Background(), createNoisyImage(960, 540), healDupMaster))
+	require.True(t, store.Add(provider.Image{ID: "LocalFolder_heal_nomaster", Provider: LocalFolderProviderID, SourceQueryID: packQID}))
+	require.True(t, store.Add(provider.Image{ID: healDupID, Provider: LocalFolderProviderID, SourceQueryID: packQID}))
+	require.True(t, store.Add(provider.Image{ID: healGoodID, Provider: LocalFolderProviderID, SourceQueryID: packQID}))
+	unblockedToBlock := provider.Image{
+		ID:             "LocalFolder_heal_avoided_src",
+		Provider:       LocalFolderProviderID,
+		SourceProvider: "ClevelandMuseum",
+		SourceID:       "ClevelandMuseum_9999",
+		SourceQueryID:  packQID,
+	}
+	require.True(t, store.Add(unblockedToBlock))
+	cfg.AddToAvoidSet("ClevelandMuseum_9999")
+
+	var submittedIDs []string
+	mockPipe := &MockPipeline{}
+	mockPipe.On("Submit", mock.Anything, mock.Anything).Return(true).Run(func(args mock.Arguments) {
+		submittedIDs = append(submittedIDs, args.Get(1).(DownloadJob).Image.ID)
+	})
+	wp.downloadMutex.Lock()
+	wp.jobSubmitter = mockPipe
+	wp.downloadMutex.Unlock()
+
+	wp.healMissingStoreDerivatives(context.Background(), store, func(id string) bool {
+		return id != healDupID
+	})
+	assert.Contains(t, submittedIDs, healGoodID)
+	assert.NotContains(t, submittedIDs, unblockedToBlock.ID)
+	assert.NotContains(t, submittedIDs, healDupID)
+
+	rejectPipe := &MockPipeline{}
+	rejectPipe.On("Submit", mock.Anything, mock.Anything).Return(false)
+	wp.downloadMutex.Lock()
+	wp.jobSubmitter = rejectPipe
+	wp.downloadMutex.Unlock()
+	wp.healMissingStoreDerivatives(context.Background(), store, nil)
+
+	canceledHealCtx, cancelHeal := context.WithCancel(context.Background())
+	cancelHeal()
+	wp.healMissingStoreDerivatives(canceledHealCtx, store, nil)
 }

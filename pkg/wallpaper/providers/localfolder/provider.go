@@ -160,6 +160,7 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 		Year           string `json:"year"`
 		Description    string `json:"description"`
 		SourceProvider string `json:"source_provider"`
+		SourceID       string `json:"source_id"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
 		return nil, err
@@ -177,6 +178,7 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 			Year:           d.Year,
 			Description:    d.Description,
 			SourceProvider: d.SourceProvider,
+			SourceID:       d.SourceID,
 			Provider:       ProviderName,
 			SourceQueryID:  wallpaper.GenerateQueryID(wallpaper.LocalFolderProviderID + ":" + folderPath),
 		}

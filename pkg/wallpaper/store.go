@@ -539,6 +539,24 @@ func (s *ImageStore) Add(img provider.Image) bool {
 				if img.ViewURL != "" {
 					s.images[i].ViewURL = img.ViewURL
 				}
+				if img.Title != "" {
+					s.images[i].Title = img.Title
+				}
+				if img.Artist != "" {
+					s.images[i].Artist = img.Artist
+				}
+				if img.Year != "" {
+					s.images[i].Year = img.Year
+				}
+				if img.Description != "" {
+					s.images[i].Description = img.Description
+				}
+				if img.SourceProvider != "" {
+					s.images[i].SourceProvider = img.SourceProvider
+				}
+				if img.SourceID != "" {
+					s.images[i].SourceID = img.SourceID
+				}
 
 				// Seen: preserve if already seen
 				if existing.Seen && !img.Seen {
@@ -593,7 +611,7 @@ func (s *ImageStore) Add(img provider.Image) bool {
 		}
 	}
 
-	if s.avoidSet[img.ID] {
+	if s.avoidSet[img.ID] || (!isProtectedImage(img) && img.SourceID != "" && s.avoidSet[img.SourceID]) {
 		return false
 	}
 
@@ -807,6 +825,9 @@ func (s *ImageStore) Remove(id string) (provider.Image, bool) {
 
 	s.removeFromBucketsLocked(id, img.DerivativePaths) // Incremental bucket removal
 	s.avoidSet[id] = true
+	if srcID := img.EffectiveSourceID(); srcID != "" && srcID != id {
+		s.avoidSet[srcID] = true
+	}
 	s.scheduleSaveLocked()
 
 	if s.fm != nil {
@@ -1263,6 +1284,7 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 		}
 
 		if action == ImageActionUpdateFlags {
+			effProv := framingProviderForImage(img)
 			updatedFlags := make(map[string]bool, len(targetFlags)+4)
 			for k, v := range img.ProcessingFlags {
 				if isProcessingMetadataFlag(k) && v {
@@ -1270,7 +1292,7 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 				}
 			}
 			for k, v := range targetFlags {
-				if isOtherProviderMuseumFlag(k, img.Provider) {
+				if isOtherProviderMuseumFlag(k, effProv) {
 					continue
 				}
 				updatedFlags[k] = v
@@ -1282,11 +1304,12 @@ func (s *ImageStore) Sync(limit int, targetFlags map[string]bool, activeQueryIDs
 
 		if action == ImageActionInvalidate {
 			// Invalidate: Keep Master, Reset Flags/Paths
+			effProv := framingProviderForImage(img)
 			img.FilePath = ""
 			img.DerivativePaths = make(map[string]string)
 			img.ProcessingFlags = make(map[string]bool)
 			for k, v := range targetFlags {
-				if isOtherProviderMuseumFlag(k, img.Provider) {
+				if isOtherProviderMuseumFlag(k, effProv) {
 					continue
 				}
 				img.ProcessingFlags[k] = v
@@ -1388,7 +1411,7 @@ func (s *ImageStore) determineSyncActionWithOnScreen(img provider.Image, activeQ
 	}
 
 	// AvoidSet Check
-	if s.avoidSet[img.ID] && !isProtected {
+	if (s.avoidSet[img.ID] || (img.SourceID != "" && s.avoidSet[img.SourceID])) && !isProtected {
 		return ImageActionDelete
 	}
 
@@ -1548,8 +1571,7 @@ func isFrameEligibilityFlag(key string) bool {
 	return key == "FrameFallback" ||
 		key == "FrameBalanced" ||
 		key == "FrameAggressive" ||
-		strings.HasPrefix(key, "TuningFrame_") ||
-		strings.HasPrefix(key, "MuseumFraming:")
+		strings.HasPrefix(key, "TuningFrame_")
 }
 
 func hasVirtualFramedDerivative(img provider.Image) bool {
@@ -1576,9 +1598,10 @@ func (s *ImageStore) canSyncFramingFlagsInPlace(img provider.Image, target map[s
 		return false
 	}
 
+	effProv := framingProviderForImage(img)
 	appearanceDiffers := false
 	for k, v := range target {
-		if isOtherProviderMuseumFlag(k, img.Provider) {
+		if isOtherProviderMuseumFlag(k, effProv) {
 			continue
 		}
 		if img.ProcessingFlags[k] != v {
@@ -1593,7 +1616,7 @@ func (s *ImageStore) canSyncFramingFlagsInPlace(img provider.Image, target map[s
 		}
 	}
 	for k, v := range img.ProcessingFlags {
-		if isProcessingMetadataFlag(k) || isOtherProviderMuseumFlag(k, img.Provider) {
+		if isProcessingMetadataFlag(k) || isOtherProviderMuseumFlag(k, effProv) {
 			continue
 		}
 		if target[k] != v {
@@ -1623,8 +1646,9 @@ func processingFlagsMatch(img provider.Image, target map[string]bool) bool {
 	// img.ProcessingFlags may also contain per-resolution metadata tags
 	// ("incompatible:<WxH>", "VirtualFramed:<WxH>"), and `target` may contain
 	// "MuseumFraming:<providerID>" flags for other museum providers.
+	effProv := framingProviderForImage(img)
 	for k, v := range target {
-		if isOtherProviderMuseumFlag(k, img.Provider) {
+		if isOtherProviderMuseumFlag(k, effProv) {
 			continue
 		}
 		if img.ProcessingFlags[k] != v {
@@ -1634,7 +1658,7 @@ func processingFlagsMatch(img provider.Image, target map[string]bool) bool {
 	// Reverse check: ensure the image doesn't have processing-mode keys
 	// that aren't in target (e.g. a previous FrameSize_X.XX or disabled MuseumFraming:<ID>).
 	for k, v := range img.ProcessingFlags {
-		if isProcessingMetadataFlag(k) || isOtherProviderMuseumFlag(k, img.Provider) {
+		if isProcessingMetadataFlag(k) || isOtherProviderMuseumFlag(k, effProv) {
 			continue
 		}
 		if target[k] != v {

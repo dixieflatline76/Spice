@@ -85,6 +85,12 @@ type artworkVisualStats struct {
 	hash             uint32
 }
 
+// framingProviderForImage resolves the effective provider ID governing virtual-frame
+// compatibility, rendering, and MuseumFraming:<ProviderID> flag invalidation for img.
+func framingProviderForImage(img provider.Image) string {
+	return effectiveFramingProviderID(img.EffectiveProvider(), img.ID)
+}
+
 // effectiveFramingProviderID returns providerID directly when non-personal provenance is present
 // (e.g. via img.EffectiveProvider()), falling back to legacy Favorites filename token detection.
 func effectiveFramingProviderID(providerID, imageID string) string {

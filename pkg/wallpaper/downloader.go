@@ -49,7 +49,7 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 		}
 	}()
 
-	if wp.cfg.InAvoidSet(img.ID) {
+	if wp.cfg.IsImageAvoided(img) {
 		return provider.Image{}, fmt.Errorf("image %s is in avoid set", img.ID)
 	}
 
@@ -128,7 +128,7 @@ func (wp *Plugin) ProcessImageJob(ctx context.Context, job DownloadJob) (resultI
 		}
 
 		// Perform actual check (accounting for per-provider MuseumFraming eligibility)
-		if err := wp.isCompatibleWithMonitor(effectiveFramingProviderID(img.EffectiveProvider(), img.ID), img.Width, img.Height, res.Width, res.Height); err != nil {
+		if err := wp.isCompatibleWithMonitor(framingProviderForImage(img), img.Width, img.Height, res.Width, res.Height); err != nil {
 			log.Debugf("Image %s is incompatible with %s: %v. Tagging.", img.ID, resKey, err)
 			if img.ProcessingFlags == nil {
 				img.ProcessingFlags = make(map[string]bool)
@@ -345,7 +345,7 @@ func (wp *Plugin) cachedRejectionTagsStillValid(existing provider.Image) bool {
 	return !anyRejectedResolutionCompatible(existing, func(img provider.Image, resW, resH int) bool {
 		resKey := fmt.Sprintf("%dx%d", resW, resH)
 		return img.GetTuning(resKey).FrameOverride != provider.FrameOverrideInherit ||
-			wp.isCompatibleWithMonitor(effectiveFramingProviderID(img.EffectiveProvider(), img.ID), img.Width, img.Height, resW, resH) == nil
+			wp.isCompatibleWithMonitor(framingProviderForImage(img), img.Width, img.Height, resW, resH) == nil
 	})
 }
 
@@ -426,7 +426,7 @@ func (wp *Plugin) checkImageCompatibility(img *provider.Image) error {
 			continue
 		}
 
-		if err := wp.isCompatibleWithMonitor(effectiveFramingProviderID(img.EffectiveProvider(), img.ID), img.Width, img.Height, res.Width, res.Height); err != nil {
+		if err := wp.isCompatibleWithMonitor(framingProviderForImage(*img), img.Width, img.Height, res.Width, res.Height); err != nil {
 			if img.ProcessingFlags == nil {
 				img.ProcessingFlags = make(map[string]bool)
 			}
@@ -647,8 +647,9 @@ func (wp *Plugin) stampProcessingModeFlags(img *provider.Image) {
 	if wp.cfg == nil {
 		return
 	}
+	effProv := framingProviderForImage(*img)
 	for k, v := range wp.cfg.BuildProcessingFlags() {
-		if isOtherProviderMuseumFlag(k, img.Provider) {
+		if isOtherProviderMuseumFlag(k, effProv) {
 			continue
 		}
 		img.ProcessingFlags[k] = v
@@ -852,7 +853,8 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 		}
 
 		// Compatibility check (accounting for per-provider MuseumFraming eligibility)
-		if err := wp.isCompatibleWithMonitor(effectiveFramingProviderID(img.EffectiveProvider(), img.ID), srcImg.Bounds().Dx(), srcImg.Bounds().Dy(), res.Width, res.Height); err != nil {
+		effProv := framingProviderForImage(img)
+		if err := wp.isCompatibleWithMonitor(effProv, srcImg.Bounds().Dx(), srcImg.Bounds().Dy(), res.Width, res.Height); err != nil {
 			log.Debugf("Skipping derivative for %s: incompatible: %v", resDir, err)
 			if img.ProcessingFlags == nil {
 				img.ProcessingFlags = make(map[string]bool)
@@ -865,7 +867,7 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 		var framed, matted bool
 		fitCtx := context.WithValue(ctx, provider.VirtualFramedKey, &framed)
 		fitCtx = context.WithValue(fitCtx, provider.VirtualMattedKey, &matted)
-		fitCtx = context.WithValue(fitCtx, provider.ProviderIDKey, effectiveFramingProviderID(img.EffectiveProvider(), img.ID))
+		fitCtx = context.WithValue(fitCtx, provider.ProviderIDKey, effProv)
 		processedImg, err := wp.imgProcessor.FitImage(fitCtx, srcImg, res.Width, res.Height, img.GetTuning(resDir))
 
 		if err == nil {

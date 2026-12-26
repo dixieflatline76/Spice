@@ -973,6 +973,10 @@ func (mc *MonitorController) next(manual bool) {
 			log.Debugf("[Monitor %d] Skipping image missing from store (likely recently deleted): %s", mc.ID, nextID)
 			continue
 		}
+		if mc.cfg != nil && mc.cfg.IsImageAvoided(img) {
+			log.Debugf("[Monitor %d] Skipping blocked upstream image during rotation: %s (source: %s)", mc.ID, nextID, img.SourceID)
+			continue
+		}
 
 		if mc.ClaimImage != nil && !mc.ClaimImage(mc.ID, nextID, false) {
 			log.Debugf("[Monitor %d] Skipping image shown on another monitor: %s", mc.ID, nextID)
@@ -1385,9 +1389,12 @@ func (mc *MonitorController) deleteCurrent() {
 	log.Printf("[Monitor %d] Deleting image %s", mc.ID, img.ID)
 	// 1. Mark as blocked/deleted in store
 	mc.Store.Remove(img.ID)
-	// 2. Add to avoid set
+	// 2. Add to avoid set (including upstream SourceID provenance when present)
 	if mc.cfg != nil {
 		mc.cfg.AddToAvoidSet(img.ID)
+		if srcID := img.EffectiveSourceID(); srcID != "" && srcID != img.ID {
+			mc.cfg.AddToAvoidSet(srcID)
+		}
 	}
 
 	// 3. Move to next
@@ -1582,7 +1589,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) bo
 	virtualMatted := false
 	ctx = context.WithValue(ctx, provider.VirtualFramedKey, &virtualFramed)
 	ctx = context.WithValue(ctx, provider.VirtualMattedKey, &virtualMatted)
-	ctx = context.WithValue(ctx, provider.ProviderIDKey, effectiveFramingProviderID(img.EffectiveProvider(), img.ID))
+	ctx = context.WithValue(ctx, provider.ProviderIDKey, framingProviderForImage(img))
 
 	processedImg, err := mc.processor.FitImage(ctx, srcImg, width, height, opts)
 	if err != nil {

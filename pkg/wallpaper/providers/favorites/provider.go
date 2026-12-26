@@ -531,6 +531,9 @@ func (p *Provider) updateFavoriteMetadata(favDir, filename string, img provider.
 	if srcProv := strings.TrimSpace(img.EffectiveProvider()); srcProv != "" && srcProv != ProviderName {
 		entry["source_provider"] = srcProv
 	}
+	if srcID := strings.TrimSpace(img.EffectiveSourceID()); srcID != "" {
+		entry["source_id"] = srcID
+	}
 	filesMeta[filename] = entry
 	meta["files"] = filesMeta
 
@@ -660,6 +663,7 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 		Year           string `json:"year"`
 		Description    string `json:"description"`
 		SourceProvider string `json:"source_provider"`
+		SourceID       string `json:"source_id"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
 		return nil, err
@@ -677,6 +681,7 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 			Year:           d.Year,
 			Description:    d.Description,
 			SourceProvider: d.SourceProvider,
+			SourceID:       d.SourceID,
 			Provider:       ProviderName,
 			SourceQueryID:  wallpaper.FavoritesQueryID,
 			IsFavorited:    true, // Images from the Favorites provider are, by definition, favorites

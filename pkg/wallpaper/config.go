@@ -805,6 +805,21 @@ func (c *Config) InAvoidSet(id string) bool {
 	return found
 }
 
+// IsImageAvoided reports whether img.ID (or its upstream SourceID for non-favorited images)
+// is in the avoid set. Favorited images remain viewable unless explicitly unfavorited.
+func (c *Config) IsImageAvoided(img provider.Image) bool {
+	if c == nil {
+		return false
+	}
+	if c.InAvoidSet(img.ID) {
+		return true
+	}
+	if !img.IsFavorited && img.Provider != "Favorites" && img.SourceID != "" && img.SourceID != img.ID {
+		return c.InAvoidSet(img.SourceID)
+	}
+	return false
+}
+
 // AddToAvoidSet adds the given ID to the avoid set and removes any persisted per-image tuning.
 func (c *Config) AddToAvoidSet(id string) {
 	c.avoidMap.Store(id, true)

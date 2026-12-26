@@ -100,15 +100,16 @@ func TestFetchImages(t *testing.T) {
 		}
 		resp := []map[string]string{
 			{
-				"id":          "image1",
-				"url":         "http://localhost/local/local_folders/abc/assets/image1.jpg",
-				"attribution": "Pierre-Auguste Renoir - Romaine Lacaux",
-				"product_url": "https://www.clevelandart.org/art/1942.1065",
-				"title":       "Romaine Lacaux",
-				"artist":      "Pierre-Auguste Renoir",
+				"id":              "image1",
+				"url":             "http://localhost/local/local_folders/abc/assets/image1.jpg",
+				"attribution":     "Pierre-Auguste Renoir - Romaine Lacaux",
+				"product_url":     "https://www.clevelandart.org/art/1942.1065",
+				"title":           "Romaine Lacaux",
+				"artist":          "Pierre-Auguste Renoir",
 				"year":            "1864",
 				"description":     "Oil on canvas.",
 				"source_provider": "ClevelandMuseum",
+				"source_id":       "ClevelandMuseum_135428",
 			},
 		}
 		_ = json.NewEncoder(w).Encode(resp)
@@ -130,7 +131,9 @@ func TestFetchImages(t *testing.T) {
 	assert.Equal(t, "1864", images[0].Year)
 	assert.Equal(t, "Oil on canvas.", images[0].Description)
 	assert.Equal(t, "ClevelandMuseum", images[0].SourceProvider)
+	assert.Equal(t, "ClevelandMuseum_135428", images[0].SourceID)
 	assert.Equal(t, "ClevelandMuseum", images[0].EffectiveProvider())
+	assert.Equal(t, "ClevelandMuseum_135428", images[0].EffectiveSourceID())
 	assert.Equal(t, "https://www.clevelandart.org/art/1942.1065", images[0].ViewURL)
 }
 

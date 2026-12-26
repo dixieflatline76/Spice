@@ -232,7 +232,7 @@ func (wp *Plugin) healMissingStoreDerivatives(fetchCtx context.Context, imgStore
 		if fetchCtx.Err() != nil {
 			return
 		}
-		if !img.IsFavorited && wp.cfg != nil && wp.cfg.InAvoidSet(img.ID) {
+		if !img.IsFavorited && wp.cfg != nil && wp.cfg.IsImageAvoided(img) {
 			continue
 		}
 		if wp.allMonitorDerivativesExist(img) {
@@ -404,7 +404,7 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 			}
 		}
 
-		if !isFavRequest && wp.cfg.InAvoidSet(img.ID) {
+		if !isFavRequest && wp.cfg.IsImageAvoided(img) {
 			log.Debugf("Skipping blocked image: %s", img.ID)
 			continue
 		}

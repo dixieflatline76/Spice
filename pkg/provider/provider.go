@@ -138,6 +138,7 @@ type Image struct {
 	Tags             []string                 `json:",omitempty"`
 	Provider         string                   // Source provider name
 	SourceProvider   string                   `json:"source_provider,omitempty"` // Original provider provenance when re-served from LocalFolder or Favorites
+	SourceID         string                   `json:"source_id,omitempty"`       // Original namespaced upstream ID ("<ProviderID>_<RawID>") when re-served from LocalFolder or Favorites
 	FileType         string                   // Content type (e.g., "image/jpeg")
 	DownloadLocation string                   // URL to trigger download event (Unsplash requirement)
 	ProcessingFlags  map[string]bool          // Flags indicating how the image was processed (e.g. "SmartFit", "FaceCrop")
@@ -157,6 +158,20 @@ func (img Image) EffectiveProvider() string {
 		return img.SourceProvider
 	}
 	return img.Provider
+}
+
+// EffectiveSourceID returns SourceID when present (preserving the canonical upstream
+// "<ProviderID>_<RawID>" across LocalFolder packs and Favorites), or ID when the image
+// itself comes directly from a non-personal upstream source. Returns "" for personal photos.
+func (img Image) EffectiveSourceID() string {
+	if img.SourceID != "" {
+		return img.SourceID
+	}
+	norm := strings.ToLower(strings.TrimSpace(img.Provider))
+	if norm != "" && norm != "localfolder" && norm != "favorites" {
+		return img.ID
+	}
+	return ""
 }
 
 // GetTuning returns the tuning options for a specific resolution key.
@@ -218,6 +233,9 @@ func (img *Image) MergeExistingMetadata(existing Image) {
 	// Preserve enriched curatorial description, provenance, and subject tags when incoming omits them
 	if img.SourceProvider == "" && existing.SourceProvider != "" {
 		img.SourceProvider = existing.SourceProvider
+	}
+	if img.SourceID == "" && existing.SourceID != "" {
+		img.SourceID = existing.SourceID
 	}
 	if img.Description == "" && existing.Description != "" {
 		img.Description = existing.Description

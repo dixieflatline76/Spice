@@ -230,6 +230,7 @@ func TestLocalHandler_RichSidecarMetadataAndLegacyCompat(t *testing.T) {
 				"year":            "1864",
 				"description":     "Oil on canvas portrait of Romaine Lacaux.",
 				"source_provider": "ClevelandMuseum",
+				"source_id":       "ClevelandMuseum_135428",
 			},
 			"legacy_string.jpg": "https://example.org/legacy",
 			"partial_meta.png": map[string]interface{}{
@@ -266,6 +267,7 @@ func TestLocalHandler_RichSidecarMetadataAndLegacyCompat(t *testing.T) {
 	assert.Equal(t, "1864", rich.Year)
 	assert.Equal(t, "Oil on canvas portrait of Romaine Lacaux.", rich.Description)
 	assert.Equal(t, "ClevelandMuseum", rich.SourceProvider)
+	assert.Equal(t, "ClevelandMuseum_135428", rich.SourceID)
 
 	legacy := byID["LocalFolder_renoir_col_legacy_string"]
 	assert.Equal(t, "https://example.org/legacy", legacy.ProductURL)

@@ -118,6 +118,7 @@ type LocalImage struct {
 	Year           string `json:"year,omitempty"`
 	Description    string `json:"description,omitempty"`
 	SourceProvider string `json:"source_provider,omitempty"`
+	SourceID       string `json:"source_id,omitempty"`
 }
 
 func (s *Server) handleLocalListing(w http.ResponseWriter, r *http.Request, rootPath, namespace, collectionID string) {

@@ -278,6 +278,11 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 					providerIcon = currentImage.Provider
 				}
 			}
+			if effProv := currentImage.EffectiveProvider(); effProv != "" && effProv != currentImage.Provider {
+				if pEff, exists := wp.providers[effProv]; exists {
+					attrType = pEff.GetAttributionType()
+				}
+			}
 
 			if currentImage.IsFavorited || currentImage.Provider == "Favorites" {
 				favoriteLabel = i18n.T("Remove from Favorites")

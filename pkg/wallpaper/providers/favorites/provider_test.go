@@ -596,6 +596,7 @@ func TestMigrateOldFavoritesAndFallbacks(t *testing.T) {
 	require.NoError(t, p.updateFavoriteMetadata(newFavDir, "migrated_1.jpg", provider.Image{
 		Provider:       "LocalFolder",
 		SourceProvider: "ClevelandMuseum",
+		SourceID:       "ClevelandMuseum_135428",
 		Attribution:    "Artist",
 		ViewURL:        "https://example.org",
 		Title:          "Romaine Lacaux",
@@ -608,6 +609,7 @@ func TestMigrateOldFavoritesAndFallbacks(t *testing.T) {
 	rawMeta, err := os.ReadFile(filepath.Join(newFavDir, "metadata.json"))
 	require.NoError(t, err)
 	assert.Contains(t, string(rawMeta), `"source_provider": "ClevelandMuseum"`)
+	assert.Contains(t, string(rawMeta), `"source_id": "ClevelandMuseum_135428"`)
 	assert.Contains(t, string(rawMeta), `"title": "Romaine Lacaux"`)
 	assert.Contains(t, string(rawMeta), `"artist": "Pierre-Auguste Renoir"`)
 	assert.Contains(t, string(rawMeta), `"year": "1864"`)

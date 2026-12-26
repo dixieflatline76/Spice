@@ -190,7 +190,7 @@ func (h *LocalListingHandler) sendResponse() {
 		url := fmt.Sprintf("%s://%s/local/%s/%s/assets/%s", scheme, host, h.namespace, h.collectionID, name)
 
 		imgAttribution := h.attribution
-		var pUrl, title, artist, year, desc, srcProvider string
+		var pUrl, title, artist, year, desc, srcProvider, srcID string
 		if h.filesMeta != nil {
 			if v, ok := h.filesMeta[name]; ok {
 				if m, ok := v.(map[string]interface{}); ok {
@@ -215,6 +215,9 @@ func (h *LocalListingHandler) sendResponse() {
 					if sp, ok := m["source_provider"].(string); ok {
 						srcProvider = sp
 					}
+					if sid, ok := m["source_id"].(string); ok {
+						srcID = sid
+					}
 				} else {
 					pUrl, _ = v.(string)
 				}
@@ -238,6 +241,7 @@ func (h *LocalListingHandler) sendResponse() {
 			Year:           year,
 			Description:    desc,
 			SourceProvider: srcProvider,
+			SourceID:       srcID,
 		})
 	}
 
