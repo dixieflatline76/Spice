@@ -12,6 +12,7 @@ import (
 
 func TestConfig_SecretCachingAndMutation(t *testing.T) {
 	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
 	ResetConfig()
 	t.Cleanup(ResetConfig)
 
@@ -82,6 +83,7 @@ func TestConfig_SecretCachingAndMutation(t *testing.T) {
 
 func TestConfig_SecretTransientErrorAndConcurrency(t *testing.T) {
 	keyring.MockInitWithError(errors.New("keychain locked"))
+	t.Cleanup(keyring.MockInit)
 	cfg := newConfig(NewMockPreferences(), EditionPolicy{Lite: false})
 
 	// Non-ErrNotFound error must return "" without poisoning the cache.
@@ -114,4 +116,28 @@ func TestConfig_SecretTransientErrorAndConcurrency(t *testing.T) {
 	wg.Wait()
 	assert.Equal(t, "concurrent-wh", cfg.GetWallhavenAPIKey())
 	assert.Equal(t, "concurrent-gp", cfg.GetGooglePhotosToken())
+}
+
+func TestConfig_InitKeyringForEnvironment_HermeticUnderGoTest(t *testing.T) {
+	t.Cleanup(keyring.MockInit)
+
+	// Under `go test`, testing.Testing() is true and package init() must already
+	// have engaged the in-memory mock keyring.
+	require.True(t, testing.Testing())
+
+	initKeyringForEnvironment(true)
+	require.NoError(t, keyring.Set(PexelsAPIKeyPrefKey, "hermetic-test-uid", "sentinel-secret"))
+
+	// Production `go build` path (isTesting == false) must be a pure no-op and
+	// leave the active keyring provider untouched.
+	initKeyringForEnvironment(false)
+	got, err := keyring.Get(PexelsAPIKeyPrefKey, "hermetic-test-uid")
+	require.NoError(t, err)
+	assert.Equal(t, "sentinel-secret", got)
+
+	// Test binary path (isTesting == true) must swap to a fresh in-memory mock,
+	// guaranteeing zero leakage to or from the host OS keychain.
+	initKeyringForEnvironment(true)
+	_, err = keyring.Get(PexelsAPIKeyPrefKey, "hermetic-test-uid")
+	assert.ErrorIs(t, err, keyring.ErrNotFound)
 }

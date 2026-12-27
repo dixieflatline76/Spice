@@ -963,6 +963,7 @@ func (c *countingPrefsSM) RegisterOnSettingsSaved(cb func()) {
 
 func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
 
 	// Full lifecycle on Plugin with monitors + live Preferences RefreshUI + polymorphic SearchQueryProvider
 	ResetConfig()
@@ -1444,6 +1445,9 @@ func TestMonitorController_ShowQueryWhenReady(t *testing.T) {
 }
 
 func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+
 	// 1. InferMCPTargetOrientation & search-provider helper edge cases
 	assert.Equal(t, "", InferMCPTargetOrientation(nil))
 	noAliasSP := &mcpStubSearchProvider{

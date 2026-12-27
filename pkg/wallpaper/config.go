@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/dixieflatline76/Spice/v3/util/log"
@@ -962,6 +963,20 @@ func (c *Config) GetImgShuffle() bool {
 // SetImgShuffle sets the image shuffle preference.
 func (c *Config) SetImgShuffle(enabled bool) {
 	// No-op: Permanent Shuffle is active
+}
+
+func init() {
+	initKeyringForEnvironment(testing.Testing())
+}
+
+// initKeyringForEnvironment switches zalando/go-keyring to its in-memory mock
+// whenever linked into a `go test` binary (`testing.Testing() == true`),
+// ensuring unit tests across every package remain strictly hermetic and can
+// never read or overwrite credentials in the developer's real OS keychain.
+func initKeyringForEnvironment(isTesting bool) {
+	if isTesting {
+		keyring.MockInit()
+	}
 }
 
 // getSecret returns a cached keyring secret, querying the OS keyring at most once
