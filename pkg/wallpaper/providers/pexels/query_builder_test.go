@@ -83,7 +83,7 @@ func TestPexelsQueryBuilder_CapabilitiesAndBuild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, u2.Query().Get("orientation"))
 
-	// Direct HTTP URL passthrough
+	// Direct HTTP URL passthrough (both legacy /search/{slug}/ and modern /search/?q=... with filters)
 	urlAPI, urlDesc, err := p.BuildSearchQuery(provider.QueryBuildRequest{
 		Query: "https://www.pexels.com/search/northern%20lights/?orientation=portrait",
 	})
@@ -93,6 +93,18 @@ func TestPexelsQueryBuilder_CapabilitiesAndBuild(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "northern lights", uDirect.Query().Get("query"))
 	assert.Equal(t, "portrait", uDirect.Query().Get("orientation"))
+
+	modernAPI, _, err := p.BuildSearchQuery(provider.QueryBuildRequest{
+		Query: "https://www.pexels.com/search/?q=misty%20pine&date_from=last_year&min_height=1440&min_width=3440&people_count=1",
+	})
+	require.NoError(t, err)
+	uModern, err := url.Parse(modernAPI)
+	require.NoError(t, err)
+	assert.Equal(t, "misty pine", uModern.Query().Get("query"))
+	assert.Empty(t, uModern.Query().Get("q"))
+	assert.Equal(t, "last_year", uModern.Query().Get("date_from"))
+	assert.Equal(t, "1", uModern.Query().Get("people_count"))
+	assert.Equal(t, "3440x1440", uModern.Query().Get("res"))
 
 	// Validation errors
 	_, _, err = p.BuildSearchQuery(provider.QueryBuildRequest{Query: "   "})

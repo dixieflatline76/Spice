@@ -86,56 +86,80 @@ func (p *Provider) SupportsUserQueries() bool {
 
 // Regex patterns for Pexels URLs
 var (
-	// Matches /search/{query}/
-	pexelsSearchRegex = regexp.MustCompile(`^https?://(?:www\.)?pexels\.com/search/([^/?#]+)/?`)
-	// Matches /collections/{slug}-{id}/
-	pexelsCollectionRegex = regexp.MustCompile(`^https?://(?:www\.)?pexels\.com/collections/.*-([a-zA-Z0-9]+)/?$`)
+	// pexelsLocalePrefixRegex strips optional /xx/ or /xx-YY/ locale prefix before search/ or collections/.
+	pexelsLocalePrefixRegex = regexp.MustCompile(`^/[a-zA-Z]{2}(?:-[a-zA-Z]{2,4})?(/(?:search|collections)(?:/|$))`)
+	// pexelsCollectionPathRegex matches /collections/{slug}-{id} or /collections/{id}.
+	pexelsCollectionPathRegex = regexp.MustCompile(`^/collections/(?:.*-)?([a-zA-Z0-9]+)/?$`)
 )
+
+func stripPexelsLocalePrefix(urlPath string) string {
+	if loc := pexelsLocalePrefixRegex.FindStringSubmatchIndex(urlPath); len(loc) >= 4 {
+		return urlPath[loc[2]:]
+	}
+	return urlPath
+}
+
+func isPexelsWebURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "pexels.com" || host == "www.pexels.com"
+}
 
 // ParseURL converts a web URL to an API URL.
 func (p *Provider) ParseURL(webURL string) (string, error) {
-	u, err := url.Parse(webURL)
+	trimmed := strings.TrimSpace(webURL)
+	u, err := url.Parse(trimmed)
 	if err != nil {
 		return "", fmt.Errorf("invalid URL: %w", err)
 	}
-
-	if !strings.Contains(u.Host, "pexels.com") {
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("not a Pexels URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "pexels.com" && !strings.HasSuffix(host, ".pexels.com") {
 		return "", fmt.Errorf("not a Pexels URL")
 	}
 
-	// Idempotency: if it's already an API URL, return as is (but clean up if needed)
-	if strings.Contains(u.Host, "api.pexels.com") {
-		return webURL, nil
+	// Idempotency: if it's already an API URL, return as is.
+	if host == "api.pexels.com" {
+		return trimmed, nil
 	}
 
-	if pexelsSearchRegex.MatchString(webURL) {
-		return parsePexelsSearchURL(webURL, u)
+	cleanPath := stripPexelsLocalePrefix(u.Path)
+	if cleanPath == "/search" || strings.HasPrefix(cleanPath, "/search/") {
+		return parsePexelsSearchURL(cleanPath, u)
 	}
 
-	if pexelsCollectionRegex.MatchString(webURL) {
-		matches := pexelsCollectionRegex.FindStringSubmatch(webURL)
-		if len(matches) < 2 {
-			return "", fmt.Errorf("could not extract collection ID from URL")
-		}
-		collectionID := matches[1]
-		return fmt.Sprintf(wallpaper.PexelsAPICollectionURL, collectionID), nil
+	if matches := pexelsCollectionPathRegex.FindStringSubmatch(cleanPath); len(matches) >= 2 {
+		return fmt.Sprintf(wallpaper.PexelsAPICollectionURL, matches[1]), nil
 	}
 
 	return "", fmt.Errorf("unsupported Pexels URL format")
 }
 
-func parsePexelsSearchURL(webURL string, u *url.URL) (string, error) {
-	matches := pexelsSearchRegex.FindStringSubmatch(webURL)
-	if len(matches) < 2 {
-		return "", fmt.Errorf("could not extract query from search URL")
+func parsePexelsSearchURL(cleanPath string, u *url.URL) (string, error) {
+	pathTerm := strings.Trim(strings.TrimPrefix(cleanPath, "/search"), "/")
+	if strings.Contains(pathTerm, "/") {
+		return "", fmt.Errorf("unsupported Pexels URL format")
 	}
-	query, err := url.QueryUnescape(matches[1])
-	if err != nil {
-		return "", fmt.Errorf("failed to decode query from URL: %w", err)
+
+	q := u.Query()
+	query := strings.TrimSpace(pathTerm)
+	if query == "" {
+		query = strings.TrimSpace(q.Get("q"))
+	}
+	if query == "" {
+		query = strings.TrimSpace(q.Get("query"))
+	}
+	if query == "" {
+		return "", fmt.Errorf("could not extract query from search URL")
 	}
 
 	apiURL, _ := url.Parse(wallpaper.PexelsAPISearchURL)
-	q := u.Query()
+	q.Del("q")
 	q.Set("query", query)
 
 	// Map resolution info to Pexels 'size'
@@ -213,7 +237,7 @@ func (p *Provider) NormalizeURL(webURL string) string {
 // without mutating CDN download URLs, collection endpoints, or explicit user resolution filters.
 func (p *Provider) WithResolution(apiURL string, width, height int) string {
 	target := apiURL
-	if strings.Contains(target, "www.pexels.com") || strings.Contains(target, "pexels.com/search") {
+	if isPexelsWebURL(target) {
 		if converted, err := p.ParseURL(target); err == nil {
 			target = converted
 		}
@@ -248,7 +272,7 @@ func (p *Provider) WithResolution(apiURL string, width, height int) string {
 // FetchImages fetches images from the Pexels API.
 func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]provider.Image, error) {
 	// Robustness: Check if we have a web URL and convert it on the fly
-	if strings.Contains(apiURL, "www.pexels.com") || strings.Contains(apiURL, "pexels.com/search") || strings.Contains(apiURL, "pexels.com/collections") {
+	if isPexelsWebURL(apiURL) {
 		converted, err := p.ParseURL(apiURL)
 		if err == nil {
 			log.Printf("Pexels: Converted legacy Web URL to API URL: %s", converted)
@@ -574,10 +598,31 @@ func (p *Provider) getDisplayURL(q schema.Query) *url.URL {
 		if err != nil {
 			return nil
 		}
-		query := u.Query().Get("query")
-		displayURL := fmt.Sprintf("https://www.pexels.com/search/%s/", url.PathEscape(query))
-		res, _ := url.Parse(displayURL)
-		return res
+		params := u.Query()
+		query := params.Get("query")
+		params.Del("query")
+		params.Del("page")
+		params.Del("per_page")
+		params.Del("size")
+		if resVal := params.Get("res"); resVal != "" {
+			params.Del("res")
+			if parts := strings.Split(resVal, "x"); len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+				params.Set("min_width", parts[0])
+				params.Set("min_height", parts[1])
+			}
+		}
+		if len(params) == 0 {
+			displayURL := fmt.Sprintf("https://www.pexels.com/search/%s/", url.PathEscape(query))
+			res, _ := url.Parse(displayURL)
+			return res
+		}
+		params.Set("q", query)
+		return &url.URL{
+			Scheme:   "https",
+			Host:     "www.pexels.com",
+			Path:     "/search/",
+			RawQuery: params.Encode(),
+		}
 	}
 	if strings.Contains(apiURL, "api.pexels.com/v1/collections") {
 		re := regexp.MustCompile(`^https?://api\.pexels\.com/v1/collections/([a-zA-Z0-9]+)`)
