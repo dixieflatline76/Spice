@@ -1360,6 +1360,29 @@ func (c *Config) SetPowerHUDEnabled(enabled bool) {
 	c.save()
 }
 
+// IsQuickBarShortcutEnabled reports whether the unified Quick Bar keyboard shortcut is active.
+// Honors either legacy disable flag (ShortcutsDisabled or PowerHUDEnabled=false) on upgraded configs.
+func (c *Config) IsQuickBarShortcutEnabled() bool {
+	if c == nil {
+		return true
+	}
+	return !c.GetShortcutsDisabled() && c.IsPowerHUDEnabled()
+}
+
+// SetQuickBarShortcutEnabled atomically enables or disables the unified Quick Bar shortcut,
+// synchronizing both legacy persistence fields so upgraded configs never stay half-disabled.
+func (c *Config) SetQuickBarShortcutEnabled(enabled bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.SetBool(ShortcutsDisabledPrefKey, !enabled)
+	c.PowerHUDEnabled = enabled
+	c.PowerHUDEnabledSet = true
+	c.save()
+}
+
 // Quick bar auto-close timeout bounds (seconds) in 0.5s binary-exact increments.
 const (
 	DefaultPowerHUDTimeoutSeconds = 3.5

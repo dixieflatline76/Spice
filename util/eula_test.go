@@ -50,8 +50,8 @@ func TestEULA(t *testing.T) {
 	// the best way to test tampering is to verify the hash logic itself or
 	// manually set a bad JSON string.
 
-	badJson := `{"eula_version":"1.0.1","acceptance_timestamp":"2023-01-01T00:00:00Z","hash":"bad_hash"}`
-	prefs.SetString(EULAPreferenceKey, badJson)
+	badJSON := `{"eula_version":"1.0.1","acceptance_timestamp":"2023-01-01T00:00:00Z","hash":"bad_hash"}`
+	prefs.SetString(EULAPreferenceKey, badJSON)
 	assert.False(t, HasAcceptedEULA(prefs), "EULA should be invalid if hash is tampered")
 }
 

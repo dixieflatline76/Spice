@@ -152,3 +152,43 @@ func TestRenderPill_ProcessingOverlayDimsControlsFitsLongTextAndFallbacksCJK(t *
 	imgVeryLong := RenderPill(veryLong, 1.0)
 	assert.NotNil(t, imgVeryLong)
 }
+
+func TestRenderPill_AllDisplaysVisualHaloAndDisabledPerImageControls(t *testing.T) {
+	// Compare targeted #1 vs ALL (with PerImageControlsDisabled=true) in both Dark & Light themes
+	for _, dark := range []bool{true, false} {
+		vmSingle := sampleHUDViewModel(dark, keymap.AnchorTopLeft, 1.0)
+		vmSingle.TargetID = 0
+		vmSingle.PerImageControlsDisabled = false
+
+		vmAll := sampleHUDViewModel(dark, -1, 1.0)
+		vmAll.TargetID = -1
+		vmAll.PerImageControlsDisabled = true
+		vmAll.FrameActive = true
+		vmAll.Favorited = true
+
+		imgSingle := RenderPill(vmSingle, 1.0)
+		imgAll := RenderPill(vmAll, 1.0)
+		assert.NotEqual(t, imgSingle.Pix, imgAll.Pix)
+
+		// 1. ALL mode draws Warm Amber group halo around Mini-Map at top edge (x=54, y=6)
+		haloSingle := imgSingle.RGBAAt(54, 6)
+		haloAll := imgAll.RGBAAt(54, 6)
+		assert.Greater(t, haloAll.R, uint8(200), "ALL mode must draw Warm Amber group halo around Mini-Map")
+		assert.NotEqual(t, haloSingle, haloAll)
+
+		// 2. Top-right ALL badge is solid Warm Amber fill at interior corner (297, 12), whereas #1 is outlined dark/light cell
+		pillAll := imgAll.RGBAAt(297, 12)
+		pillSingle := imgSingle.RGBAAt(297, 12)
+		assert.Greater(t, pillAll.R, uint8(220), "ALL target pill interior must be solid Warm Amber")
+		assert.NotEqual(t, pillAll, pillSingle)
+
+		// 3. Top-left crop cell (116, 9) is dimmed in ALL mode (no Warm Amber highlight even if AnchorTopLeft)
+		cellAll := imgAll.RGBAAt(116, 9)
+		cellSingle := imgSingle.RGBAAt(116, 9)
+		assert.Greater(t, cellSingle.R, uint8(220), "targeted #1 active crop cell must be Warm Amber")
+		assert.NotEqual(t, cellSingle, cellAll)
+		if dark {
+			assert.Less(t, cellAll.R, uint8(60), "disabled crop cell on Dark ALL must be dimly muted")
+		}
+	}
+}

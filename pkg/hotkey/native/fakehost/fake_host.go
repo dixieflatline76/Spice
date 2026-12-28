@@ -92,7 +92,6 @@ type FakeHost struct {
 	Caps        native.Capabilities
 	Sink        native.EventSink
 	Started     bool
-	Stage1      []native.Stage1Binding
 	TriggerOn   bool
 	TriggerID   keymap.Stage2TriggerID
 	Stage2Armed bool
@@ -107,14 +106,12 @@ type FakeHost struct {
 	UpdateErr   error
 	StartErr    error
 	StopErr     error
-	Stage1Err   error
 	TriggerErr  error
-	Stage1Fails []native.BindingFailure
 }
 
 func NewFakeHost() *FakeHost {
 	return &FakeHost{
-		Caps:       native.CapStaticStage1 | native.CapModifierTapGate | native.CapStage2TriggerChord | native.CapNonActivatingHUD,
+		Caps:       native.CapModifierTapGate | native.CapStage2TriggerChord | native.CapNonActivatingHUD,
 		HasCursor:  true,
 		GridLabels: keymap.DefaultGridLabels(),
 	}
@@ -126,12 +123,6 @@ func (h *FakeHost) IsStarted() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.Started
-}
-
-func (h *FakeHost) Stage1Count() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.Stage1)
 }
 
 func (h *FakeHost) Start(sink native.EventSink) error {
@@ -151,16 +142,6 @@ func (h *FakeHost) Stop() error {
 	h.Started = false
 	h.Stage2Armed = false
 	return h.StopErr
-}
-
-func (h *FakeHost) SetStage1Bindings(bindings []native.Stage1Binding) ([]native.BindingFailure, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.Stage1Err != nil {
-		return append([]native.BindingFailure(nil), h.Stage1Fails...), h.Stage1Err
-	}
-	h.Stage1 = append([]native.Stage1Binding(nil), bindings...)
-	return append([]native.BindingFailure(nil), h.Stage1Fails...), nil
 }
 
 func (h *FakeHost) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) error {

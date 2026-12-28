@@ -68,6 +68,8 @@ type SpiceApp struct {
 	winLifecycleMu    sync.Mutex
 	winLifecycle      *windowLifecycleTracker
 	tuneSeq           atomic.Uint64
+	darkThemeCached   atomic.Bool
+	darkThemeInit     atomic.Bool
 }
 
 func (sa *SpiceApp) lifecycleTracker() *windowLifecycleTracker {
@@ -254,6 +256,10 @@ func getInstance() *SpiceApp {
 			default:
 				saInstance.Settings().SetTheme(&spiceTheme{Theme: theme.DefaultTheme()})
 			}
+			saInstance.syncDarkThemeCache()
+			saInstance.Settings().AddListener(func(fyne.Settings) {
+				saInstance.syncDarkThemeCache()
+			})
 			fmt.Fprintln(os.Stderr, "[Spice] getInstance: theme applied")
 
 			saInstance.verifyEULA()
@@ -1381,6 +1387,7 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 							default:
 								sa.Settings().SetTheme(&spiceTheme{Theme: theme.DefaultTheme()})
 							}
+							sa.syncDarkThemeCache()
 						},
 					},
 					schema.SelectItem{
@@ -1480,33 +1487,16 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 		Sections: []schema.SectionSchema{
 			{
 				Title:       i18n.T("Keyboard Shortcuts & Quick Bar"),
-				Description: i18n.T("Configure global hotkeys and the floating per-display quick bar."),
+				Description: i18n.T("Configure the floating quick bar shortcut for all-display and per-display wallpaper control."),
 				Items: []schema.ItemSchema{
 					schema.BoolItem{
-						Name:         "enableShortcuts",
-						InitialValue: !wallpaper.GetInstance().GetShortcutsDisabled(),
-						Label:        i18n.T("Enable global shortcuts:"),
-						Help:         i18n.T("Use keyboard shortcuts to control wallpapers. Disable if they conflict with other apps."),
+						Name:         "enableQuickBar",
+						InitialValue: wallpaper.GetInstance().IsQuickBarShortcutEnabled(),
+						Label:        i18n.T("Enable quick bar shortcut:"),
+						Help:         i18n.T("Summon a floating quick bar on the monitor under your pointer to control all displays, target individual screens, or adjust the 9-way crop grid."),
 						ApplyFunc: func(val bool) {
-							wallpaper.GetInstance().SetShortcutsDisabled(!val)
+							wallpaper.GetInstance().SetQuickBarShortcutEnabled(val)
 							hotkey.StartListeners(sa)
-						},
-					},
-					schema.BoolItem{
-						Name:         "enablePowerHUD",
-						InitialValue: wallpaper.GetInstance().IsPowerHUDEnabled(),
-						Label:        i18n.T("Enable per-display quick bar:"),
-						Help:         i18n.T("Open a floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid."),
-						ApplyFunc: func(val bool) {
-							wallpaper.GetInstance().SetPowerHUDEnabled(val)
-							hotkey.StartListeners(sa)
-						},
-						EnabledIf: func() bool {
-							val := sm.GetValue("enableShortcuts")
-							if val == nil {
-								return true
-							}
-							return val.(bool)
 						},
 					},
 					schema.SelectItem{
@@ -1524,9 +1514,8 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 							hotkey.StartListeners(sa)
 						},
 						EnabledIf: func() bool {
-							v1 := sm.GetValue("enableShortcuts")
-							v2 := sm.GetValue("enablePowerHUD")
-							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
+							v := sm.GetValue("enableQuickBar")
+							return v == nil || v.(bool)
 						},
 					},
 					schema.SliderItem{
@@ -1543,25 +1532,8 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 							hotkey.StartListeners(sa)
 						},
 						EnabledIf: func() bool {
-							v1 := sm.GetValue("enableShortcuts")
-							v2 := sm.GetValue("enablePowerHUD")
-							return (v1 == nil || v1.(bool)) && (v2 == nil || v2.(bool))
-						},
-					},
-					schema.BoolItem{
-						Name:         "enableStage1Curate",
-						InitialValue: wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionFavorite)) && wallpaper.GetInstance().IsTier1ActionEnabled(string(keymap.ActionBlock)),
-						Label:        i18n.T("Enable single-display Favorite and Block chords:"),
-						Help:         i18n.T("When only one display is connected, use direct Up/Down global chords for Favorite and Block. Disable if they conflict with your code editor."),
-						ApplyFunc: func(val bool) {
-							wp := wallpaper.GetInstance()
-							wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), val)
-							wp.SetTier1ActionEnabled(string(keymap.ActionBlock), val)
-							hotkey.StartListeners(sa)
-						},
-						EnabledIf: func() bool {
-							val := sm.GetValue("enableShortcuts")
-							return val == nil || val.(bool)
+							v := sm.GetValue("enableQuickBar")
+							return v == nil || v.(bool)
 						},
 					},
 					schema.HyperlinkItem{
@@ -1807,13 +1779,28 @@ func stage2TriggerLabel(id keymap.Stage2TriggerID) string {
 	}
 }
 
+func (sa *SpiceApp) syncDarkThemeCache() {
+	if sa == nil || sa.App == nil || fyne.CurrentApp() == nil {
+		return
+	}
+	sa.darkThemeCached.Store(anchorIsDarkTheme())
+	sa.darkThemeInit.Store(true)
+}
+
 // IsDarkTheme reports whether Spice is currently rendering in Dark mode
 // (implements pkg/hotkey/adapters.ThemeReader without coupling core/hudrender to Fyne).
+// Uses a lock-free atomic cache once initialized so hotkey HUD summons never contend on Fyne locks.
 func (sa *SpiceApp) IsDarkTheme() bool {
 	if sa == nil || sa.App == nil || fyne.CurrentApp() == nil {
 		return true
 	}
-	return anchorIsDarkTheme()
+	if sa.darkThemeInit.Load() {
+		return sa.darkThemeCached.Load()
+	}
+	dark := anchorIsDarkTheme()
+	sa.darkThemeCached.Store(dark)
+	sa.darkThemeInit.Store(true)
+	return dark
 }
 
 // Anchor popup shared palette — theme-aware highlight colors.

@@ -24,53 +24,42 @@ func TestService_ApplyConfigEndToEndDiffSkipAndStop(t *testing.T) {
 		native.MonitorSnapshot{ID: 0, Primary: true, Bounds: image.Rect(0, 0, 1920, 1080), ActiveAnchor: keymap.AnchorAuto},
 		native.MonitorSnapshot{ID: 1, Primary: false, Bounds: image.Rect(1920, 0, 3840, 1080), ActiveAnchor: keymap.AnchorAuto},
 	)
-	clk := fakehost.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
 
 	svc := NewService(host, wp, clk)
 
 	winCfg := ServiceConfig{
-		OSName:             "windows",
-		ShortcutsDisabled:  false,
-		PowerHUDEnabled:    true,
-		Stage2TriggerID:    keymap.TriggerLeftModsTap,
-		FocusModeAllowed:   true,
-		FrameToggleAllowed: true,
-		SingleDisplay:      true,
-		IdleTimeout:        4500 * time.Millisecond,
+		OSName:          "windows",
+		QuickBarEnabled: true,
+		Stage2TriggerID: keymap.TriggerLeftModsTap,
+		IdleTimeout:     4500 * time.Millisecond,
 	}
 
-	// Enable shortcuts + Power HUD on Windows (1 display) with all 11 Stage 1 bindings
-	_, err := svc.ApplyConfig(winCfg)
-	require.NoError(t, err)
+	// Enable Quick Bar on Windows
+	require.NoError(t, svc.ApplyConfig(winCfg))
 	assert.True(t, host.Started)
-	assert.Len(t, host.Stage1, 11)
 	assert.True(t, host.TriggerOn)
 	assert.Equal(t, keymap.TriggerLeftModsTap, host.TriggerID)
 
-	// Re-applying identical config is a no-op (does not overwrite/churn host registrations)
-	host.Stage1 = nil
-	_, err = svc.ApplyConfig(winCfg)
-	require.NoError(t, err)
-	assert.Nil(t, host.Stage1, "identical ServiceConfig must skip redundant OS rebind")
+	// Re-applying identical config is a no-op (does not churn host trigger registrations)
+	host.TriggerOn = false
+	require.NoError(t, svc.ApplyConfig(winCfg))
+	assert.False(t, host.TriggerOn, "identical ServiceConfig must skip redundant OS rebind")
 
 	// Changing IdleTimeout alone triggers re-apply and updates controller timeout
 	winCfg.IdleTimeout = 2500 * time.Millisecond
-	_, err = svc.ApplyConfig(winCfg)
-	require.NoError(t, err)
-	assert.Len(t, host.Stage1, 11)
+	require.NoError(t, svc.ApplyConfig(winCfg))
+	assert.True(t, host.TriggerOn)
 
-	// Switching to multi-monitor (SingleDisplay=false) unregisters Favorite, Block, and Frame (11 -> 8)
-	winCfg.SingleDisplay = false
-	_, err = svc.ApplyConfig(winCfg)
-	require.NoError(t, err)
-	assert.Len(t, host.Stage1, 8)
-
-	// End-to-end flow: summon HUD -> Tab to Display 2 -> Crop TopLeft (Q) -> Toggle Frame (F) -> Close (Space)
+	// End-to-end flow: summon HUD (defaults to ALL on 2 displays) -> Tab to #1 -> Tab to #2 -> Crop Q -> Frame F -> Close
 	host.Sink.OnStage2Trigger()
 	assert.True(t, host.Stage2Armed)
-	assert.Equal(t, 0, host.LastVM.TargetID)
+	assert.Equal(t, -1, host.LastVM.TargetID)
+	assert.True(t, host.LastVM.PerImageControlsDisabled)
 
-	host.Sink.OnStage2Key(keymap.KeyTab)
+	host.Sink.OnStage2Key(keymap.KeyTab) // #1 (ID 0)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	host.Sink.OnStage2Key(keymap.KeyTab) // #2 (ID 1)
 	assert.Equal(t, 1, host.LastVM.TargetID)
 
 	host.Sink.OnStage2Key(keymap.KeyGridTL)
@@ -86,112 +75,44 @@ func TestService_ApplyConfigEndToEndDiffSkipAndStop(t *testing.T) {
 	assert.Equal(t, fakehost.RecordedCall{Method: "Frame", MonitorID: 1}, calls[1])
 	assert.Equal(t, fakehost.RecordedCall{Method: "EvictTuningCaches", MonitorID: -1}, calls[2])
 
-	// macOS Lite edition (single display) omits FocusMode and uses Option+Tab default trigger
-	_, err = svc.ApplyConfig(ServiceConfig{
-		OSName:             "darwin",
-		ShortcutsDisabled:  false,
-		PowerHUDEnabled:    true,
-		FocusModeAllowed:   false,
-		FrameToggleAllowed: true,
-		SingleDisplay:      true,
-		DisabledStage1:     map[keymap.ActionID]bool{keymap.ActionFavorite: true, keymap.ActionBlock: true},
-	})
-	require.NoError(t, err)
-	assert.Len(t, host.Stage1, 8) // 11 - FocusMode - Favorite - Block
+	// macOS uses Option+Tab default trigger (also exercises IdleTimeout==0 -> DefaultIdleTimeout)
+	macCfg := ServiceConfig{
+		OSName:          "darwin",
+		QuickBarEnabled: true,
+	}
+	require.NoError(t, svc.ApplyConfig(macCfg))
+	require.NoError(t, svc.ApplyConfig(macCfg))
 	assert.Equal(t, keymap.TriggerOptionTab, host.TriggerID)
 
-	// Disabling shortcuts stops the host cleanly; nil host is a safe no-op
-	_, err = svc.ApplyConfig(ServiceConfig{ShortcutsDisabled: true})
-	require.NoError(t, err)
+	// Disabling Quick Bar stops the host cleanly; nil host is a safe no-op
+	require.NoError(t, svc.ApplyConfig(ServiceConfig{QuickBarEnabled: false}))
 	assert.False(t, host.Started)
 	require.NoError(t, svc.Stop())
 
 	nilHostSvc := NewService(nil, wp, clk)
-	_, err = nilHostSvc.ApplyConfig(winCfg)
-	require.NoError(t, err)
-}
-
-func TestBuildStage1Bindings_RespectsFrameFocusAndSingleDisplayFlags(t *testing.T) {
-	fullSingle := BuildStage1Bindings(ServiceConfig{
-		OSName:             "darwin",
-		FocusModeAllowed:   true,
-		FrameToggleAllowed: true,
-		SingleDisplay:      true,
-	})
-	assert.Len(t, fullSingle, 11)
-
-	fullMulti := BuildStage1Bindings(ServiceConfig{
-		OSName:             "darwin",
-		FocusModeAllowed:   true,
-		FrameToggleAllowed: true,
-		SingleDisplay:      false,
-	})
-	assert.Len(t, fullMulti, 8) // omits Favorite, Block, Frame
-
-	liteMulti := BuildStage1Bindings(ServiceConfig{
-		OSName:             "windows",
-		FocusModeAllowed:   false,
-		FrameToggleAllowed: true,
-		SingleDisplay:      false,
-	})
-	assert.Len(t, liteMulti, 7)
-
-	noFrameNoFocus := BuildStage1Bindings(ServiceConfig{
-		OSName:             "windows",
-		FocusModeAllowed:   false,
-		FrameToggleAllowed: false,
-		SingleDisplay:      true,
-	})
-	assert.Len(t, noFrameNoFocus, 9)
-
-	// Invalid chord (e.g. Escape / Lock Screen Ctrl+Cmd+Q on macOS) is filtered out by ValidatePersistentChord
-	filtered := buildStage1BindingsFromSpecs(
-		ServiceConfig{OSName: "darwin", FocusModeAllowed: true, FrameToggleAllowed: true},
-		[]keymap.Stage1Spec{
-			{Action: keymap.ActionNext, Key: keymap.KeyGridTL}, // 'Q' -> Ctrl+Cmd+Q Lock Screen rejected!
-			{Action: keymap.ActionPrev, Key: keymap.KeyPrev},
-		},
-	)
-	require.Len(t, filtered, 1)
-	assert.Equal(t, keymap.ActionPrev, filtered[0].Action)
+	require.NoError(t, nilHostSvc.ApplyConfig(winCfg))
 }
 
 type stubActiveSource struct {
-	mu                sync.Mutex
-	shortcutsDisabled bool
-	powerHUDEnabled   bool
-	triggerPreset     string
-	disabledStage1    []string
-	focusAllowed      bool
-	frameAllowed      bool
-	monitorCount      int
-	powerHUDTimeout   float64
-	onMonCountChanged func(int)
-	panicOnRead       bool
+	mu              sync.Mutex
+	quickBarEnabled bool
+	triggerPreset   string
+	powerHUDTimeout float64
+	panicOnRead     bool
 }
 
-func (s *stubActiveSource) GetShortcutsDisabled() bool {
+func (s *stubActiveSource) IsQuickBarShortcutEnabled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.panicOnRead {
 		panic("simulated config panic")
 	}
-	return s.shortcutsDisabled
-}
-func (s *stubActiveSource) IsPowerHUDEnabled() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.powerHUDEnabled
+	return s.quickBarEnabled
 }
 func (s *stubActiveSource) GetStage2TriggerPreset() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.triggerPreset
-}
-func (s *stubActiveSource) GetTier1DisabledActions() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.disabledStage1...)
 }
 func (s *stubActiveSource) GetPowerHUDTimeoutSeconds() float64 {
 	s.mu.Lock()
@@ -201,28 +122,10 @@ func (s *stubActiveSource) GetPowerHUDTimeoutSeconds() float64 {
 	}
 	return s.powerHUDTimeout
 }
-func (s *stubActiveSource) GetMonitorCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.monitorCount
-}
-func (s *stubActiveSource) SetOnMonitorCountChanged(fn func(int)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.onMonCountChanged = fn
-}
 func (s *stubActiveSource) SnapshotHUDMonitors() []wallpaper.HUDMonitorSnapshot { return nil }
 func (s *stubActiveSource) IsFocusModeActive() bool                             { return false }
-func (s *stubActiveSource) IsFocusModeAllowed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.focusAllowed
-}
-func (s *stubActiveSource) IsFrameToggleShortcutAllowed() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.frameAllowed
-}
+func (s *stubActiveSource) IsFocusModeAllowed() bool                            { return true }
+func (s *stubActiveSource) IsFrameToggleShortcutAllowed() bool                  { return true }
 func (s *stubActiveSource) IsTuningBusy() bool                                  { return false }
 func (s *stubActiveSource) ProcessingStatusText() string                        { return "" }
 func (s *stubActiveSource) SetNextWallpaper(int, bool)                          {}
@@ -245,16 +148,16 @@ func (s *stubActiveSource) TriggerOpenSettings()   {}
 
 type countingFakeHost struct {
 	*fakehost.FakeHost
-	setStage1Calls atomic.Int32
-	onSetStage1    func()
+	setTriggerCalls atomic.Int32
+	onSetTrigger    func()
 }
 
-func (c *countingFakeHost) SetStage1Bindings(b []native.Stage1Binding) ([]native.BindingFailure, error) {
-	c.setStage1Calls.Add(1)
-	if c.onSetStage1 != nil {
-		c.onSetStage1()
+func (c *countingFakeHost) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) error {
+	c.setTriggerCalls.Add(1)
+	if c.onSetTrigger != nil {
+		c.onSetTrigger()
 	}
-	return c.FakeHost.SetStage1Bindings(b)
+	return c.FakeHost.SetStage2Trigger(enabled, preset)
 }
 
 func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicGuard(t *testing.T) {
@@ -281,12 +184,8 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 
 	ch := &countingFakeHost{FakeHost: fakehost.NewFakeHost()}
 	src := &stubActiveSource{
-		powerHUDEnabled: true,
-		focusAllowed:    true,
-		frameAllowed:    true,
-		monitorCount:    1,
+		quickBarEnabled: true,
 		powerHUDTimeout: 3.5,
-		disabledStage1:  []string{string(keymap.ActionFrame), string(keymap.ActionFavorite)},
 	}
 
 	schedMu.Lock()
@@ -297,53 +196,35 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 	makeHostAdapter = func() native.HostAdapter { return ch }
 	svcMu.Unlock()
 
-	// 1. Fire 5 rapid StartListeners calls (simulating 5 Preferences ApplyFunc callbacks):
-	// must coalesce into strictly ONE SetStage1Bindings call!
-	// Legacy "frame" in disabledStage1 is ignored; only ActionFavorite is disabled -> 10 bindings on 1 display.
+	// 1. Fire 5 rapid StartListeners calls: must coalesce into strictly ONE SetStage2Trigger call!
 	for i := 0; i < 5; i++ {
 		StartListeners(nil)
 	}
 	require.Eventually(t, func() bool {
-		return ch.setStage1Calls.Load() == 1
+		return ch.setTriggerCalls.Load() == 1
 	}, time.Second, 5*time.Millisecond)
 	assert.True(t, ch.IsStarted())
-	assert.Equal(t, 10, ch.Stage1Count()) // 11 - ActionFavorite (legacy ActionFrame ignored)
-
-	// 1b. Monitor hot-plug (1 -> 2 displays) fires registered onMonCountChanged callback
-	// and drops Stage 1 bindings from 10 down to 8 (omitting Favorite, Block, Frame).
-	src.mu.Lock()
-	src.monitorCount = 2
-	cb := src.onMonCountChanged
-	src.mu.Unlock()
-	require.NotNil(t, cb)
-	cb(2)
-	require.Eventually(t, func() bool {
-		return ch.setStage1Calls.Load() == 2 && ch.Stage1Count() == 8
-	}, time.Second, 5*time.Millisecond)
 
 	// 2. MAIN-THREAD DEADLOCK REGRESSION TEST:
-	// Block runScheduledReload inside SetStage1Bindings (simulating dispatch_sync(main_queue) holding svcMu),
-	// then call StartListeners from the simulated main thread BEFORE releasing SetStage1Bindings!
-	// If StartListeners touched svcMu, this would deadlock immediately.
+	// Block runScheduledReload inside SetStage2Trigger (simulating dispatch_sync(main_queue) holding svcMu),
+	// then call StartListeners from the simulated main thread BEFORE releasing SetStage2Trigger!
 	enteredMainSync := make(chan struct{})
 	releaseMainSync := make(chan struct{})
 	var blockOnce sync.Once
-	ch.onSetStage1 = func() {
+	ch.onSetTrigger = func() {
 		blockOnce.Do(func() {
 			close(enteredMainSync)
 			<-releaseMainSync
 		})
 	}
 	src.mu.Lock()
-	src.monitorCount = 1
-	src.disabledStage1 = nil // change config so ApplyConfig actually invokes SetStage1Bindings
+	src.powerHUDTimeout = 4.0
 	src.mu.Unlock()
 	StartListeners(nil)
 	<-enteredMainSync
 
 	mainApplyDone := make(chan struct{})
 	go func() {
-		// Simulated Cocoa/Fyne main thread clicking Apply Changes while svcMu is held:
 		src.mu.Lock()
 		src.triggerPreset = string(keymap.TriggerCtrlAltSpace)
 		src.powerHUDTimeout = 4.5
@@ -358,46 +239,26 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 	case <-time.After(time.Second):
 		t.Fatal("DEADLOCK: StartListeners blocked on svcMu while background reload waited on main thread")
 	}
-	ch.onSetStage1 = nil
+	ch.onSetTrigger = nil
 	close(releaseMainSync)
 
 	require.Eventually(t, func() bool {
-		return ch.setStage1Calls.Load() >= 4
+		return ch.setTriggerCalls.Load() >= 3
 	}, time.Second, 5*time.Millisecond)
 
 	// Stale seq passed to runScheduledReload returns immediately without touching host
-	beforeCalls := ch.setStage1Calls.Load()
+	beforeCalls := ch.setTriggerCalls.Load()
 	runScheduledReload(0, nil)
-	assert.Equal(t, beforeCalls, ch.setStage1Calls.Load())
+	assert.Equal(t, beforeCalls, ch.setTriggerCalls.Load())
 
-	// 3. Disabling global shortcuts stops the active host AND clears onMonCountChanged
-	// so hot-plugging monitors while disabled does not wake or resurrect listeners.
+	// 3. Disabling Quick Bar shortcut stops the active host cleanly
 	src.mu.Lock()
-	src.shortcutsDisabled = true
+	src.quickBarEnabled = false
 	src.mu.Unlock()
 	StartListeners(nil)
 	require.Eventually(t, func() bool {
 		return !ch.IsStarted()
 	}, time.Second, 5*time.Millisecond)
-	src.mu.Lock()
-	assert.Nil(t, src.onMonCountChanged, "disabling shortcuts must clear monitor-count hook")
-	src.shortcutsDisabled = false
-	src.mu.Unlock()
-
-	// Re-enabling shortcuts restores onMonCountChanged even when activeSvc already existed
-	StartListeners(nil)
-	require.Eventually(t, func() bool {
-		src.mu.Lock()
-		defer src.mu.Unlock()
-		return ch.IsStarted() && src.onMonCountChanged != nil
-	}, time.Second, 5*time.Millisecond)
-
-	// StopListeners also clears onMonCountChanged so post-stop hot-plugs never resurrect activeSvc
-	StopListeners()
-	src.mu.Lock()
-	assert.Nil(t, src.onMonCountChanged, "StopListeners must clear monitor-count hook")
-	src.shortcutsDisabled = true
-	src.mu.Unlock()
 
 	// 4. Panic inside reload callback is recovered cleanly without crashing the process
 	src.mu.Lock()
@@ -424,7 +285,7 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 	ch.StopErr = assert.AnError
 	svcMu.Lock()
 	getConfigSource = func() activeConfigSource {
-		return &stubActiveSource{powerHUDEnabled: true}
+		return &stubActiveSource{quickBarEnabled: true}
 	}
 	svcMu.Unlock()
 	StartListeners(nil)
@@ -433,9 +294,25 @@ func TestStartListeners_DebounceCoalescingMainThreadDeadlockDisableStopAndPanicG
 	// Arm pending timer and immediately cancel via StopListeners
 	StartListeners(nil)
 	StopListeners()
+
+	// Exercise ApplyConfig error logging branch inside applyActiveListenersLocked
+	ch.StopErr = nil
+	ch.TriggerErr = assert.AnError
+	svcMu.Lock()
+	getConfigSource = func() activeConfigSource {
+		return &stubActiveSource{quickBarEnabled: true}
+	}
+	svcMu.Unlock()
+	beforeErrCalls := ch.setTriggerCalls.Load()
+	StartListeners(nil)
+	require.Eventually(t, func() bool {
+		return ch.setTriggerCalls.Load() > beforeErrCalls
+	}, time.Second, 5*time.Millisecond)
+	StopListeners()
+	ch.TriggerErr = nil
 }
 
-func TestService_ErrorBranchesConfigEqualityAndPlatformFactory(t *testing.T) {
+func TestService_ErrorBranchesAndPlatformFactory(t *testing.T) {
 	assert.NotNil(t, newPlatformHost())
 	assert.NotZero(t, getConfigSource)
 
@@ -446,39 +323,11 @@ func TestService_ErrorBranchesConfigEqualityAndPlatformFactory(t *testing.T) {
 	hStartErr := fakehost.NewFakeHost()
 	hStartErr.StartErr = assert.AnError
 	svc1 := NewService(hStartErr, wp, clk)
-	_, err := svc1.ApplyConfig(ServiceConfig{OSName: "windows"})
-	assert.Error(t, err)
+	assert.Error(t, svc1.ApplyConfig(ServiceConfig{OSName: "windows", QuickBarEnabled: true}))
 
-	// 2. SetStage1Bindings error + BindingFailures + SetStage2Trigger error
-	hStageErr := fakehost.NewFakeHost()
-	hStageErr.Stage1Fails = []native.BindingFailure{{Action: keymap.ActionNext, Reason: "busy"}}
-	hStageErr.Stage1Err = assert.AnError
-	svc2 := NewService(hStageErr, wp, clk)
-	fails, err := svc2.ApplyConfig(ServiceConfig{OSName: "windows"})
-	assert.Error(t, err)
-	assert.Len(t, fails, 1)
-
-	hStageErr.Stage1Err = nil
-	hStageErr.TriggerErr = assert.AnError
-	fails, err = svc2.ApplyConfig(ServiceConfig{OSName: "windows", PowerHUDEnabled: true})
-	assert.Error(t, err)
-	assert.Len(t, fails, 1)
-
-	// 3. serviceConfigEqual same-len different-key & different-len DisabledStage1 map branches
-	hStageErr.TriggerErr = nil
-	_, err = svc2.ApplyConfig(ServiceConfig{
-		OSName:         "windows",
-		DisabledStage1: map[keymap.ActionID]bool{keymap.ActionFrame: true},
-	})
-	require.NoError(t, err)
-	_, err = svc2.ApplyConfig(ServiceConfig{
-		OSName:         "windows",
-		DisabledStage1: map[keymap.ActionID]bool{keymap.ActionSync: true},
-	})
-	require.NoError(t, err)
-	_, err = svc2.ApplyConfig(ServiceConfig{
-		OSName:         "windows",
-		DisabledStage1: nil,
-	})
-	require.NoError(t, err)
+	// 2. SetStage2Trigger error
+	hTrigErr := fakehost.NewFakeHost()
+	hTrigErr.TriggerErr = assert.AnError
+	svc2 := NewService(hTrigErr, wp, clk)
+	assert.Error(t, svc2.ApplyConfig(ServiceConfig{OSName: "windows", QuickBarEnabled: true}))
 }

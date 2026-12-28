@@ -13,12 +13,12 @@ func TestDefaultPipelineWorkers(t *testing.T) {
 		{name: "2 logical cpus", numCPU: 2, want: 2},
 		{name: "3 logical cpus", numCPU: 3, want: 2},
 		{name: "4 logical cpus", numCPU: 4, want: 2},
-		{name: "6 logical cpus", numCPU: 6, want: 3},
-		{name: "8 logical cpus (M1/M2 or 4C/8T)", numCPU: 8, want: 4},
-		{name: "12 logical cpus (6C/12T)", numCPU: 12, want: 6},
-		{name: "16 logical cpus (8C/16T)", numCPU: 16, want: 8},
-		{name: "24 logical cpus (12C/24T)", numCPU: 24, want: 8},
-		{name: "32 logical cpus (16C/32T)", numCPU: 32, want: 8},
+		{name: "6 logical cpus", numCPU: 6, want: 2},
+		{name: "8 logical cpus (M1/M2 or 4C/8T)", numCPU: 8, want: 2},
+		{name: "12 logical cpus (6C/12T)", numCPU: 12, want: 3},
+		{name: "16 logical cpus (8C/16T)", numCPU: 16, want: 4},
+		{name: "24 logical cpus (12C/24T)", numCPU: 24, want: 4},
+		{name: "32 logical cpus (16C/32T)", numCPU: 32, want: 4},
 	}
 
 	for _, tc := range tests {
@@ -34,8 +34,8 @@ func TestResolvePipelineWorkers_HonorsOverrides(t *testing.T) {
 	p := NewMockPreferences()
 	cfg := &Config{Preferences: p}
 
-	if got := resolvePipelineWorkers(cfg, 16); got != 8 {
-		t.Fatalf("resolvePipelineWorkers(default, 16) = %d, want 8", got)
+	if got := resolvePipelineWorkers(cfg, 16); got != 4 {
+		t.Fatalf("resolvePipelineWorkers(default, 16) = %d, want 4", got)
 	}
 
 	cfg.SetMaxConcurrentProcessors(5)

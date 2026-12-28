@@ -62,60 +62,47 @@ When two or more displays are connected, Spice adapts its tray menu to your oper
 
 ## Keyboard Shortcuts
 
-Spice v3.1 introduces a two-tier Power Shortcuts system designed for one-handed speed with zero single-modifier app conflicts (`Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked) and **zero macOS Accessibility permissions required** (works seamlessly inside the Mac App Store App Sandbox).
+Spice uses a single **Quick Bar** floating HUD designed for fast, one-handed control with zero global shortcut clutter (`Ctrl+Alt+Arrow`, `Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked) and **zero macOS Accessibility permissions required** (works seamlessly inside the Mac App Store App Sandbox).
 
-### Tier 1 — Direct Global Actions (All Displays, or Your Single Display)
-Hold the two bottom-left modifiers (**`Ctrl` + `Alt`** on Windows, **`Control` + `Command`** on macOS) plus an action key. Per-image curation and framing chords (**`↑`**, **`↓`**, **`M`**) are registered and active **only when a single display is connected** (preventing accidental multi-monitor blocking or framing; on multi-display setups, use the Tier 2 Quick Bar).
-
-| Action | Windows | macOS |
-| :--- | :--- | :--- |
-| **Next Wallpaper** | `Ctrl` + `Alt` + `→` | `⌃` + `⌘` + `→` |
-| **Previous Wallpaper** | `Ctrl` + `Alt` + `←` | `⌃` + `⌘` + `←` |
-| **Add to Favorites** *(1 display only)* | `Ctrl` + `Alt` + `↑` | `⌃` + `⌘` + `↑` |
-| **Delete & Block** *(1 display only)* | `Ctrl` + `Alt` + `↓` | `⌃` + `⌘` + `↓` |
-| **Toggle Virtual Museum Frame** *(1 display only)* | `Ctrl` + `Alt` + `M` | `⌃` + `⌘` + `M` |
-| **Pause / Resume Rotation** | `Ctrl` + `Alt` + `P` | `⌃` + `⌘` + `P` |
-| **Shuffle** | `Ctrl` + `Alt` + `R` | `⌃` + `⌘` + `R` |
-| **Info (Primary Display)** | `Ctrl` + `Alt` + `I` | `⌃` + `⌘` + `I` |
-| **Sync / Detect Displays** | `Ctrl` + `Alt` + `Y` | `⌃` + `⌘` + `Y` |
-| **Focus Mode (Boss Mode)** *(Full Edition)* | `Ctrl` + `Alt` + `Z` | `⌃` + `⌘` + `Z` |
-| **Open Preferences** | `Ctrl` + `Alt` + `O` | `⌃` + `⌘` + `O` |
-
-### Tier 2 — Per-Display Quick Bar & 9-Way Crop Grid (Floating HUD)
+### Floating Quick Bar & 9-Way Crop Grid
 Summon the non-activating floating quick bar on the monitor currently under your mouse pointer (without stealing focus from your active app):
 
-* **Windows (default):** Quick tap and release of physical **`Left Ctrl` + `Left Alt`** (`<= 250ms`; ignores right-hand `AltGr`)
+* **Windows (default):** Quick tap and release of physical **`Left Ctrl` + `Left Alt`** (`<= 650ms`; ignores right-hand `AltGr`)
 * **macOS (default):** **`Option` + `Tab`** (`⌥` + `⇥`; zero background polling / zero idle battery impact)
+
+**Default Target:**
+* **Multi-display setups (`2+` displays):** The Quick Bar opens targeting **`ALL`** (solid Warm Amber `ALL` badge + Warm Amber halo around all monitors on the mini-map). Global actions work immediately across all displays, while per-wallpaper controls (Crop Grid, Frame, Favorite, Delete & Block, Info) are dimmed and safely disabled until you press **`Tab`** (or **`1`–`9`**) to target a specific display.
+* **Single-display setups (`1` display):** The Quick Bar opens directly on **`#1`** with all per-wallpaper and global controls immediately active.
 
 Once the quick bar appears, tap plain single keys with your left hand:
 
-| Key | Action |
-| :--- | :--- |
-| **`Tab`** / **`Shift + Tab`** | Cycle targeted display (pill stays stationary; spatial mini-map highlights the target) |
-| **`1`–`9`** / **`0`** | Jump to Display `1`–`9` (`0` = All Displays) |
-| **`Q W E` / `A S D` / `Z X C`** *(physical position)* | **9-way Crop Anchor Grid** (`S` = Center; keeps its `3×3` shape on QWERTZ & AZERTY) |
-| **`G`** | **Auto** Crop Anchor (Smart Fit / Face Crop) |
-| **`←` / `→`** *(or `V` / `B`)* | Previous / Next wallpaper on targeted display |
-| **`↑` / `↓`** | Favorite / Delete & Block on targeted display |
-| **`F`** or **`M`** | Toggle Virtual Museum Frame on targeted display |
-| **`P` / `R` / `Y`** | Pause / Shuffle / Sync Displays |
-| **`I` / `O` / `H`** | Open Info Page / Open Preferences / Toggle Focus Mode *(closes bar)* |
-| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after the idle delay — configurable 2.0s–5.0s, default 3.5s)* |
+| Key | Scope | Action |
+| :--- | :--- | :--- |
+| **`Tab`** / **`Shift + Tab`** | `2+` displays | Cycle target **`ALL → #1 → #2 → … → ALL`** (pill stays stationary; spatial mini-map highlights active target) |
+| **`1`–`9`** / **`0`** | All | Jump to Display **`1`–`9`** (`0` = **`ALL`** on `2+` displays, `#1` on 1 display) |
+| **`←` / `→`** *(or `V` / `B`)* | `ALL` or `#N` | Previous / Next wallpaper |
+| **`P` / `R` / `Y`** | `ALL` or `#N` | Pause / Shuffle / Sync Displays |
+| **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar)* |
+| **`Q W E` / `A S D` / `Z X C`** *(physical position)* | `#N` only | **9-way Crop Anchor Grid** (`S` = Center; keeps its `3×3` shape on QWERTZ & AZERTY) |
+| **`G`** | `#N` only | **Auto** Crop Anchor (Smart Fit / Face Crop) |
+| **`↑` / `↓`** | `#N` only | Favorite / Delete & Block current wallpaper |
+| **`F`** or **`M`** | `#N` only | Toggle Virtual Museum Frame |
+| **`I`** | `#N` only | Open Info Page for targeted display *(closes bar)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | All | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after the idle delay — configurable 2.0s–5.0s, default 3.5s)* |
 
-> **Note:** While Spice re-renders a Virtual Museum Frame toggle (**`F`**/**`M`**, or **`Ctrl` + `Alt` + `M`** / **`⌃` + `⌘` + `M`** on single-display setups) or Crop Anchor adjustment on high-resolution archival wallpapers, the Quick Bar stays pinned in a dimmed **"Processing, please wait..."** state and ignores additional shortcut inputs until reprocessing finishes.
+> **Note:** While Spice re-renders a Virtual Museum Frame toggle (**`F`**/**`M`**) or Crop Anchor adjustment on high-resolution archival wallpapers (including when triggered from the **Tune Image** popup), the Quick Bar stays pinned in a dimmed **"Processing, please wait..."** state and ignores additional shortcut inputs until reprocessing finishes.
 
 ### Customizing Shortcuts
 Open **Preferences → App → Shortcuts** to:
-- Disable all global shortcuts, or disable only the floating per-display quick bar.
-- Choose an alternate **Quick bar trigger** preset (useful inside VMs or if you run a third-party `Option+Tab` window switcher).
+- Enable or disable the floating **Quick bar shortcut**.
+- Choose an alternate **Quick bar trigger** preset (`Tap Left Ctrl + Left Alt`, `Ctrl + Alt + \`, or `Ctrl + Alt + Space` on Windows; `Option + Tab`, `⌃⌥Space`, or `⌃⌘\` on macOS — useful inside VMs or if you run a third-party `Option+Tab` window switcher).
 - Adjust the **Quick bar auto-close delay** (`2.0s`–`5.0s` in `0.5s` increments, default `3.5s`).
-- Toggle **single-display Favorite / Block (`↑`/`↓`)** chords if they conflict with your code editor (automatically omitted when 2+ displays are connected).
 
 ---
 
 ## Preferences: App Tab
 
-Open via **Tray → Preferences** or `Ctrl` + `Alt` (Windows) / `Cmd` + `Control` (macOS) + `O`.
+Open via **Tray → Preferences** or summon the Quick Bar and press **`O`**.
 
 The **App** tab controls application-wide behaviour, independent of any wallpaper source. It uses a side navigation bar with three sections: **General** (*Appearance & Language*, *Startup & System*), **Shortcuts** (*Keyboard Shortcuts & Quick Bar*), and **AI & MCP** *(Full Edition)*.
 
@@ -131,11 +118,9 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 | **Enable System Notifications** | General | Toggle desktop toast notifications (e.g., "Paused Play", "Next Wallpaper"). Useful to turn off if they become distracting. |
 | **Enable New Version Check** | General | Spice checks for updates once on startup and once per day. A tray indicator appears when a newer version is available. |
 | **Enable Debug Logging** | General | Write verbose debug entries to the log file for troubleshooting. |
-| **Enable global shortcuts** | Shortcuts | Master switch for all keyboard hotkeys. Disable if the shortcuts conflict with another application. |
-| **Enable per-display quick bar** | Shortcuts | Enable or disable the floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid. |
-| **Quick bar trigger** | Shortcuts | Choose how to summon the floating per-display quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
+| **Enable quick bar shortcut** | Shortcuts | Enable or disable the floating quick bar shortcut on the monitor under your pointer for all-display actions, per-display targeting, and the 9-way crop grid. |
+| **Quick bar trigger** | Shortcuts | Choose how to summon the floating quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
 | **Quick bar auto-close delay (sec)** | Shortcuts | Slider (`2.0s`–`5.0s` in `0.5s` steps, default `3.5s`) controlling how long the floating quick bar stays open when idle. |
-| **Enable single-display Favorite and Block chords** | Shortcuts | When only one display is connected, enable direct `↑` / `↓` global chords for Favorite and Block (disable if they conflict with your code editor; automatically omitted on 2+ displays). |
 | **MCP server access** *(Full Edition)* | AI & MCP | Choose whether the built-in MCP server is **Disabled** *(default)*, reachable on **This Machine Only (127.0.0.1)**, or reachable across your **Local Network (0.0.0.0)** for home servers running OpenWebUI, AnythingLLM, or `llama.cpp`. |
 | **MCP port** *(Full Edition)* | AI & MCP | Dedicated TCP port for the MCP server (`1024–65535`, default **`49453`**; port `49452` is reserved for Spice's local browser extension bridge). Shown when MCP access is enabled, along with one-click **Copy Local URL** / **Copy Network URL** buttons. |
 
@@ -327,7 +312,7 @@ The "Favorites" provider is the heart of Spice's localized content. It acts as a
 - **Deep Integration**: Favorited images preserve their original metadata, so you can still use the "Open in Browser" feature to visit the original source.
 
 **How to Use:**
-- **Adding**: Click the Heart icon in the tray menu or use `Ctrl` + `Alt` + `↑` (Windows) / `⌃` + `⌘` + `↑` (macOS) on single-display setups (or tap `↑` inside the Quick Bar on multi-display setups).
+- **Adding**: Click the Heart icon in the tray menu or summon the Quick Bar, select your display (automatic on 1-display setups, or press `Tab` / `1`–`9` on multi-display setups), and tap **`↑`**.
 - **Managing**: Go to the **Personal** sub-tab to see your library. You can toggle your favorites on/off or clear your entire collection using the **Clear** button.
 - **Quick-Access**: Click the **"❤️ Personal Favorites"** name in the list to immediately open your local favorites folder in the OS file explorer.
 

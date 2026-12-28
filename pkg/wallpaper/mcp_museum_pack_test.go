@@ -135,7 +135,7 @@ func makeTestPNGBytes(t *testing.T, w, h int) []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
-			img.Set(x, y, color.NRGBA{R: uint8((x * 3) % 255), G: uint8((y * 5) % 255), B: 180, A: 255})
+			img.Set(x, y, color.NRGBA{R: uint8((x * 3) % 255), G: uint8((y * 5) % 255), B: 180, A: 255}) //nolint:gosec // G115: modulo 255 fits in uint8
 		}
 	}
 	var buf bytes.Buffer

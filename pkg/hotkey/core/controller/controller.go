@@ -12,12 +12,13 @@ import (
 )
 
 const (
-	DefaultIdleTimeout = 3500 * time.Millisecond
-	countdownTickStep  = 100 * time.Millisecond
+	DefaultIdleTimeout   = 3500 * time.Millisecond
+	countdownTickStep    = 100 * time.Millisecond
+	externalBusyPollStep = 50 * time.Millisecond
 )
 
-// Controller is the pure-Go state machine coordinating Stage 1 actions, Stage 2 HUD sessions,
-// optimistic per-display state updates, and countdown timer lifecycle.
+// Controller is the pure-Go state machine coordinating Quick Bar (Stage 2) HUD sessions,
+// multi-display ALL -> #1 -> #2 -> ALL targeting, optimistic state updates, and countdown lifecycle.
 type Controller struct {
 	mu          sync.Mutex
 	host        native.HostAdapter
@@ -48,7 +49,7 @@ func New(host native.HostAdapter, wp native.WallpaperPort, clk native.Clock) *Co
 	}
 }
 
-// SetIdleTimeout updates the Stage 2 HUD idle auto-close timeout.
+// SetIdleTimeout updates the Quick Bar HUD idle auto-close timeout.
 // Non-positive values reset to DefaultIdleTimeout.
 func (c *Controller) SetIdleTimeout(d time.Duration) {
 	if d <= 0 {
@@ -57,63 +58,6 @@ func (c *Controller) SetIdleTimeout(d time.Duration) {
 	c.mu.Lock()
 	c.idleTimeout = d
 	c.mu.Unlock()
-}
-
-// OnStage1Action dispatches an all-displays (or single-monitor) Stage 1 chord immediately.
-// Per-image curation/framing chords (Favorite, Block, Frame) are strictly single-display:
-// they target the sole connected display when len(monitors) == 1 and no-op otherwise.
-// When Stage 2 is already open, one-shot exit actions dismiss the HUD while repeatable actions
-// keep the HUD's optimistic badges and idle timer synchronized.
-func (c *Controller) OnStage1Action(action keymap.ActionID) {
-	if c.wp == nil {
-		return
-	}
-	c.mu.Lock()
-	busy := c.processing
-	c.mu.Unlock()
-	if busy || c.wp.IsTuningBusy() {
-		return
-	}
-
-	target := -1
-	var stage1Snaps []native.MonitorSnapshot
-	switch action {
-	case keymap.ActionFavorite, keymap.ActionBlock, keymap.ActionFrame:
-		stage1Snaps = c.wp.SnapshotHUDMonitors()
-		if len(stage1Snaps) != 1 {
-			return
-		}
-		target = stage1Snaps[0].ID
-	}
-
-	if action == keymap.ActionFrame {
-		c.handleStage1FrameAction(target, stage1Snaps)
-		return
-	}
-
-	var hudUpdate *native.HUDViewModel
-	c.mu.Lock()
-	if c.processing {
-		c.mu.Unlock()
-		return
-	}
-	if c.active {
-		switch action {
-		case keymap.ActionFocusMode, keymap.ActionPreferences, keymap.ActionInfo:
-			c.closeLocked()
-		default:
-			c.applyOptimisticActionLocked(action, target)
-			vmCopy := c.resetTimerLocked()
-			hudUpdate = &vmCopy
-		}
-	}
-	host := c.host
-	c.mu.Unlock()
-
-	c.dispatchAction(action, target)
-	if hudUpdate != nil && host != nil {
-		_ = host.UpdateHUD(*hudUpdate)
-	}
 }
 
 func (c *Controller) processingStatusText() string {
@@ -125,130 +69,32 @@ func (c *Controller) processingStatusText() string {
 	return hudrender.DefaultProcessingFallback
 }
 
-func (c *Controller) willAnyMonitorToggleFrameLocked(target int) bool {
-	if target == -1 {
-		for _, m := range c.monitors {
-			if !m.FrameActive {
-				return true
-			}
-		}
-		for _, m := range c.monitors {
-			if !m.LockFrame {
-				return true
-			}
-		}
-		return false
+func defaultTargetForMonitors(snaps []native.MonitorSnapshot) int {
+	if len(snaps) == 1 {
+		return snaps[0].ID
 	}
+	return -1
+}
+
+func (c *Controller) isAllDisplaysMultiLocked() bool {
+	return len(c.monitors) > 1 && c.vm.TargetID == -1
+}
+
+func (c *Controller) isTargetFrameLockedLocked(target int) bool {
 	for _, m := range c.monitors {
 		if m.ID == target {
-			return !m.FrameActive || !m.LockFrame
+			return m.FrameActive && m.LockFrame
 		}
 	}
 	return false
 }
 
-func (c *Controller) handleStage1FrameAction(target int, snaps []native.MonitorSnapshot) {
-	if c.wp == nil || c.wp.IsFocusModeActive() || !c.wp.IsFrameToggleAllowed() {
-		return
-	}
-	if len(snaps) == 1 && snaps[0].FrameActive && snaps[0].LockFrame {
-		c.wp.DispatchToggleVirtualFrame(target)
-		return
-	}
-
-	statusTxt := c.processingStatusText()
-
-	c.mu.Lock()
-	if c.processing {
-		c.mu.Unlock()
-		return
-	}
-	if c.active {
-		c.executeOpenSessionBlockingTuningLocked(target, true, 0, statusTxt)
-		return
-	}
-	host := c.host
-	wp := c.wp
-	c.mu.Unlock()
-
-	// Closed-HUD Stage 1 Frame shortcut (single-display): pop the single Hover Card in
-	// grayed-out "Processing, please wait..." mode and auto-dismiss once finished.
-	var cursor image.Point
-	var hasCursor bool
-	var rawLabels [9]string
-	if host != nil {
-		cursor, hasCursor, rawLabels = host.CursorAndGridLabels()
-	}
-	darkTheme := wp.IsDarkTheme()
-	spawnID, spawnBounds := resolveCursorMonitor(cursor, hasCursor, snaps)
+func buildMiniMapRects(snaps []native.MonitorSnapshot) []minimap.NormRect {
 	mmInputs := make([]minimap.DisplayBounds, len(snaps))
 	for i, s := range snaps {
 		mmInputs[i] = minimap.DisplayBounds{ID: s.ID, Rect: s.Bounds}
 	}
-
-	c.mu.Lock()
-	if c.processing {
-		c.mu.Unlock()
-		return
-	}
-	if c.active {
-		c.executeOpenSessionBlockingTuningLocked(target, true, 0, statusTxt)
-		return
-	}
-	now := c.clock.Now()
-	c.sessionID++
-	sid := c.sessionID
-	c.active = true
-	c.processing = true
-	c.monitors = snaps
-	c.openedAt = now
-	c.deadline = now.Add(c.idleTimeout)
-	c.vm = native.HUDViewModel{
-		Visible:        true,
-		DarkTheme:      darkTheme,
-		SpawnMonitorID: spawnID,
-		SpawnBounds:    spawnBounds,
-		TargetID:       target,
-		Monitors:       append([]native.MonitorSnapshot(nil), snaps...),
-		MiniMapRects:   minimap.Normalize(mmInputs, hudrender.MiniMapWidth, hudrender.MiniMapHeight, 3),
-		GridLabels:     keymap.SanitizeGridLabels(rawLabels),
-		Processing:     true,
-		StatusText:     statusTxt,
-		IdleFraction:   1.0,
-		IdleRemaining:  c.idleTimeout,
-	}
-	c.syncViewModelForTargetLocked()
-	vmBusy := c.snapshotVMLocked()
-	c.mu.Unlock()
-
-	if host != nil {
-		if err := host.ArmStage2AndShowHUD(vmBusy); err != nil {
-			c.mu.Lock()
-			if c.sessionID == sid {
-				c.processing = false
-				c.vm.Processing = false
-				c.vm.StatusText = ""
-				if c.active {
-					c.closeLocked()
-				}
-			}
-			c.mu.Unlock()
-			return
-		}
-	}
-
-	_ = wp.ToggleVirtualFrameAndWait(target)
-
-	c.mu.Lock()
-	if c.sessionID == sid {
-		c.processing = false
-		c.vm.Processing = false
-		c.vm.StatusText = ""
-		if c.active {
-			c.closeLocked()
-		}
-	}
-	c.mu.Unlock()
+	return minimap.Normalize(mmInputs, hudrender.MiniMapWidth, hudrender.MiniMapHeight, 3)
 }
 
 func (c *Controller) executeOpenSessionBlockingTuningLocked(target int, isFrame bool, anchor int, statusTxt string) {
@@ -304,9 +150,12 @@ func (c *Controller) executeOpenSessionBlockingTuningLocked(target int, isFrame 
 	}
 }
 
-// OnStage2Trigger toggles the stationary cursor-monitor Stage 2 HUD pill open or closed.
+// OnStage2Trigger toggles the stationary cursor-monitor Quick Bar HUD pill open or closed.
+// On 2+ displays, the pill opens targeting ALL (-1); on 1 display, it opens targeting #1.
 // If the HUD is already open on another display and the user moved their pointer to a different
 // monitor before summoning, it seamlessly relocates the HUD onto the pointer's current display.
+// If an external blocking tuning operation is already running when summoned, the HUD opens in
+// its "Processing, please wait..." mode and transitions to interactive once processing finishes.
 func (c *Controller) OnStage2Trigger() {
 	c.mu.Lock()
 	if c.processing {
@@ -341,7 +190,7 @@ func (c *Controller) OnStage2Trigger() {
 		}
 		c.vm.SpawnMonitorID = newSpawnID
 		c.vm.SpawnBounds = newSpawnBounds
-		c.vm.TargetID = newSpawnID
+		c.vm.TargetID = defaultTargetForMonitors(c.monitors)
 		c.vm.OutOfRangeBump = false
 		c.vm.GridLabels = keymap.SanitizeGridLabels(rawLabels)
 		c.syncViewModelForTargetLocked()
@@ -360,7 +209,7 @@ func (c *Controller) OnStage2Trigger() {
 	}
 	c.mu.Unlock()
 
-	if wp == nil || host == nil || wp.IsTuningBusy() {
+	if wp == nil || host == nil {
 		return
 	}
 	// Snapshot engine/OS/UI state outside Controller.mu so c.mu never nests over
@@ -371,12 +220,12 @@ func (c *Controller) OnStage2Trigger() {
 	}
 	cursor, hasCursor, rawLabels := host.CursorAndGridLabels()
 	darkTheme := wp.IsDarkTheme()
-	spawnID, spawnBounds := resolveCursorMonitor(cursor, hasCursor, snaps)
-
-	mmInputs := make([]minimap.DisplayBounds, len(snaps))
-	for i, s := range snaps {
-		mmInputs[i] = minimap.DisplayBounds{ID: s.ID, Rect: s.Bounds}
+	externalBusy := wp.IsTuningBusy()
+	statusTxt := ""
+	if externalBusy {
+		statusTxt = c.processingStatusText()
 	}
+	spawnID, spawnBounds := resolveCursorMonitor(cursor, hasCursor, snaps)
 
 	c.mu.Lock()
 	if c.processing {
@@ -392,6 +241,7 @@ func (c *Controller) OnStage2Trigger() {
 	now := c.clock.Now()
 	c.sessionID++
 	c.active = true
+	c.processing = externalBusy
 	c.monitors = snaps
 	c.openedAt = now
 	c.deadline = now.Add(c.idleTimeout)
@@ -400,29 +250,95 @@ func (c *Controller) OnStage2Trigger() {
 		DarkTheme:      darkTheme,
 		SpawnMonitorID: spawnID,
 		SpawnBounds:    spawnBounds,
-		TargetID:       spawnID,
+		TargetID:       defaultTargetForMonitors(snaps),
 		Monitors:       append([]native.MonitorSnapshot(nil), snaps...),
-		MiniMapRects:   minimap.Normalize(mmInputs, hudrender.MiniMapWidth, hudrender.MiniMapHeight, 3),
+		MiniMapRects:   buildMiniMapRects(snaps),
 		GridLabels:     keymap.SanitizeGridLabels(rawLabels),
+		Processing:     externalBusy,
+		StatusText:     statusTxt,
 		IdleFraction:   1.0,
 		IdleRemaining:  c.idleTimeout,
 	}
 	c.syncViewModelForTargetLocked()
 	vmCopy := c.snapshotVMLocked()
 	sid := c.sessionID
-	c.scheduleTickLocked(sid)
+	if externalBusy {
+		c.scheduleExternalBusyPollLocked(sid)
+	} else {
+		c.scheduleTickLocked(sid)
+	}
 	c.mu.Unlock()
 
 	if err := host.ArmStage2AndShowHUD(vmCopy); err != nil {
 		c.mu.Lock()
-		if c.sessionID == sid && c.active {
-			c.closeLocked()
+		if c.sessionID == sid {
+			c.processing = false
+			c.vm.Processing = false
+			c.vm.StatusText = ""
+			if c.active {
+				c.closeLocked()
+			}
 		}
 		c.mu.Unlock()
 	}
 }
 
-// OnStage2Key handles a single key press while Stage 2 HUD is active.
+func (c *Controller) scheduleExternalBusyPollLocked(sid uint64) {
+	if c.tickTimer != nil {
+		c.tickTimer.Stop()
+	}
+	c.tickTimer = c.clock.AfterFunc(externalBusyPollStep, func() {
+		c.onExternalBusyPoll(sid)
+	})
+}
+
+func (c *Controller) onExternalBusyPoll(sid uint64) {
+	c.mu.Lock()
+	if !c.active || !c.processing || c.sessionID != sid {
+		c.mu.Unlock()
+		return
+	}
+	wp := c.wp
+	host := c.host
+	c.mu.Unlock()
+
+	if wp != nil && wp.IsTuningBusy() {
+		c.mu.Lock()
+		if c.active && c.processing && c.sessionID == sid {
+			c.scheduleExternalBusyPollLocked(sid)
+		}
+		c.mu.Unlock()
+		return
+	}
+
+	var freshSnaps []native.MonitorSnapshot
+	if wp != nil {
+		freshSnaps = wp.SnapshotHUDMonitors()
+	}
+
+	c.mu.Lock()
+	if !c.active || !c.processing || c.sessionID != sid {
+		c.mu.Unlock()
+		return
+	}
+	if len(freshSnaps) > 0 {
+		c.monitors = freshSnaps
+		c.vm.MiniMapRects = buildMiniMapRects(freshSnaps)
+		c.clampTargetsLocked()
+	}
+	c.processing = false
+	c.vm.Processing = false
+	c.vm.StatusText = ""
+	c.syncViewModelForTargetLocked()
+	vmDone := c.resetTimerLocked()
+	c.mu.Unlock()
+
+	if host != nil {
+		_ = host.UpdateHUD(vmDone)
+	}
+}
+
+// OnStage2Key handles a single key press while the Quick Bar HUD is active.
 func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 	c.mu.Lock()
 	if !c.active || c.processing {
@@ -459,7 +375,7 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 
 	if d, isDigit := keymap.DigitForKey(key); isDigit {
 		if d == 0 {
-			c.vm.TargetID = -1
+			c.vm.TargetID = defaultTargetForMonitors(c.monitors)
 		} else if d <= len(c.monitors) {
 			c.vm.TargetID = c.monitors[d-1].ID
 		} else {
@@ -474,8 +390,12 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		return
 	}
 
-	// 2. Positional 3x3 Crop Anchor + Auto (G)
+	// 2. Positional 3x3 Crop Anchor + Auto (G) — silently disabled on ALL (2+ displays)
 	if anchor, isCrop := keymap.CropAnchorForKey(key); isCrop {
+		if c.isAllDisplaysMultiLocked() {
+			c.mu.Unlock()
+			return
+		}
 		focusActive := c.wp == nil || c.wp.IsFocusModeActive()
 		if focusActive {
 			vmCopy := c.resetTimerLocked()
@@ -504,6 +424,15 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		return
 	}
 
+	// Per-wallpaper actions are silently disabled (no red flash, no close) on ALL (2+ displays)
+	if c.isAllDisplaysMultiLocked() {
+		switch action {
+		case keymap.ActionFrame, keymap.ActionFavorite, keymap.ActionBlock, keymap.ActionInfo:
+			c.mu.Unlock()
+			return
+		}
+	}
+
 	if exits {
 		c.closeLocked()
 		c.mu.Unlock()
@@ -521,7 +450,7 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 			}
 			return
 		}
-		if !c.willAnyMonitorToggleFrameLocked(target) {
+		if c.isTargetFrameLockedLocked(target) {
 			vmCopy := c.resetTimerLocked()
 			host := c.host
 			wp := c.wp
@@ -534,6 +463,38 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		}
 		statusTxt := c.processingStatusText()
 		c.executeOpenSessionBlockingTuningLocked(target, true, 0, statusTxt)
+		return
+	}
+
+	if action == keymap.ActionSync {
+		sid := c.sessionID
+		wp := c.wp
+		host := c.host
+		c.mu.Unlock()
+
+		if wp != nil {
+			wp.SyncMonitors()
+			freshSnaps := wp.SnapshotHUDMonitors()
+			c.mu.Lock()
+			if !c.active || c.processing || c.sessionID != sid {
+				c.mu.Unlock()
+				return
+			}
+			if len(freshSnaps) == 0 {
+				c.closeLocked()
+				c.mu.Unlock()
+				return
+			}
+			c.monitors = freshSnaps
+			c.vm.MiniMapRects = buildMiniMapRects(freshSnaps)
+			c.clampTargetsLocked()
+			c.syncViewModelForTargetLocked()
+			vmCopy := c.resetTimerLocked()
+			c.mu.Unlock()
+			if host != nil {
+				_ = host.UpdateHUD(vmCopy)
+			}
+		}
 		return
 	}
 
@@ -593,8 +554,6 @@ func (c *Controller) dispatchAction(action keymap.ActionID, target int) {
 		}
 	case keymap.ActionPreferences:
 		c.wp.OpenSettings()
-	case keymap.ActionSync:
-		c.wp.SyncMonitors()
 	case keymap.ActionNext:
 		if !focusActive {
 			c.wp.SetNextWallpaper(target)
@@ -611,10 +570,6 @@ func (c *Controller) dispatchAction(action keymap.ActionID, target int) {
 		if !focusActive {
 			c.wp.DeleteCurrentImage(target)
 		}
-	case keymap.ActionFrame:
-		if !focusActive && c.wp.IsFrameToggleAllowed() {
-			c.wp.DispatchToggleVirtualFrame(target)
-		}
 	case keymap.ActionPause:
 		if !focusActive {
 			c.wp.TogglePauseMonitor(target)
@@ -624,37 +579,72 @@ func (c *Controller) dispatchAction(action keymap.ActionID, target int) {
 			c.wp.TriggerShuffle(target)
 		}
 	case keymap.ActionInfo:
-		if !focusActive {
-			infoTarget := target
-			if infoTarget < 0 {
-				infoTarget = 0
-			}
-			c.wp.ViewCurrentImageOnWeb(infoTarget)
+		if !focusActive && target >= 0 {
+			c.wp.ViewCurrentImageOnWeb(target)
 		}
 	}
 }
 
-func (c *Controller) cycleTargetLocked(delta int) {
-	n := len(c.monitors)
-	if n == 0 {
+func (c *Controller) clampTargetsLocked() {
+	if len(c.monitors) == 0 {
 		return
 	}
-	idx := 0
+	spawnFound := false
+	for _, m := range c.monitors {
+		if m.ID == c.vm.SpawnMonitorID {
+			c.vm.SpawnBounds = m.Bounds
+			spawnFound = true
+			break
+		}
+	}
+	if !spawnFound {
+		c.vm.SpawnMonitorID = c.monitors[0].ID
+		c.vm.SpawnBounds = c.monitors[0].Bounds
+	}
+
+	if len(c.monitors) == 1 {
+		c.vm.TargetID = c.monitors[0].ID
+		return
+	}
+	if c.vm.TargetID < 0 {
+		return
+	}
+	for _, m := range c.monitors {
+		if m.ID == c.vm.TargetID {
+			return
+		}
+	}
+	c.vm.TargetID = -1
+}
+
+func (c *Controller) cycleTargetLocked(delta int) {
+	n := len(c.monitors)
+	if n <= 1 {
+		return
+	}
+	// Ring: [ALL (-1), monitor[0], monitor[1], ..., monitor[n-1]]
+	ringLen := n + 1
+	pos := 0
 	if c.vm.TargetID >= 0 {
 		for i, m := range c.monitors {
 			if m.ID == c.vm.TargetID {
-				idx = (i + delta + n) % n
+				pos = i + 1
 				break
 			}
 		}
 	}
-	c.vm.TargetID = c.monitors[idx].ID
+	nextPos := (pos + delta + ringLen) % ringLen
+	if nextPos == 0 {
+		c.vm.TargetID = -1
+	} else {
+		c.vm.TargetID = c.monitors[nextPos-1].ID
+	}
 	c.syncViewModelForTargetLocked()
 }
 
 func (c *Controller) applyOptimisticAnchorLocked(target, anchor int) {
 	for i := range c.monitors {
-		if target == -1 || c.monitors[i].ID == target {
+		if c.monitors[i].ID == target {
 			c.monitors[i].ActiveAnchor = anchor
 		}
 	}
@@ -666,14 +656,10 @@ func (c *Controller) applyOptimisticActionLocked(action keymap.ActionID, target 
 		return
 	}
 
-	// Compute converged All-Displays targets to match engine behavior (uniform ON if any OFF, else all OFF)
-	targetFrameOn := false
+	// Compute converged All-Displays pause target to match engine behavior (uniform ON if any OFF, else all OFF)
 	targetPausedOn := false
 	if target == -1 {
 		for _, m := range c.monitors {
-			if !m.FrameActive {
-				targetFrameOn = true
-			}
 			if !m.Paused {
 				targetPausedOn = true
 			}
@@ -690,9 +676,6 @@ func (c *Controller) applyOptimisticActionLocked(action keymap.ActionID, target 
 				continue
 			}
 			wantOn := !c.monitors[i].FrameActive
-			if target == -1 {
-				wantOn = targetFrameOn
-			}
 			if !wantOn && c.monitors[i].FrameActive && c.monitors[i].LockFrame {
 				continue
 			}
@@ -716,28 +699,18 @@ func (c *Controller) applyOptimisticActionLocked(action keymap.ActionID, target 
 
 func (c *Controller) syncViewModelForTargetLocked() {
 	c.vm.Monitors = append(c.vm.Monitors[:0], c.monitors...)
+	c.vm.PerImageControlsDisabled = c.isAllDisplaysMultiLocked()
 	if c.vm.TargetID == -1 {
-		// Aggregate view when All Displays is selected
-		anyPaused, anyFav, anyFrame := false, false, false
-		anchor := keymap.AnchorAuto
-		for i, m := range c.monitors {
-			if i == 0 {
-				anchor = m.ActiveAnchor
-			}
+		anyPaused := false
+		for _, m := range c.monitors {
 			if m.Paused {
 				anyPaused = true
 			}
-			if m.Favorited {
-				anyFav = true
-			}
-			if m.FrameActive {
-				anyFrame = true
-			}
 		}
-		c.vm.ActiveAnchor = anchor
+		c.vm.ActiveAnchor = -1
 		c.vm.Paused = anyPaused
-		c.vm.Favorited = anyFav
-		c.vm.FrameActive = anyFrame
+		c.vm.Favorited = false
+		c.vm.FrameActive = false
 		return
 	}
 	for _, m := range c.monitors {

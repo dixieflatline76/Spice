@@ -9,7 +9,6 @@ int  spice_hk_register(uint32_t hkID, uint32_t keyCode, uint32_t modifiers);
 void spice_hk_unregister(uint32_t hkID);
 void spice_hk_unregister_all(void);
 
-int  spice_hk_lookup_ascii_keycode(uint8_t lowerASCII);
 void spice_hk_grid_labels(char outBuf[9][8]);
 int  spice_hk_cursor_pos(int *outX, int *outY);
 int  spice_hk_primary_height(void);
@@ -23,6 +22,5 @@ extern void spiceDarwinOnHotKey(uint32_t hkID);
 extern void spiceDarwinOnStage2Key(uint16_t keyCode, int shiftDown);
 extern void spiceDarwinOnOutsideClick(void);
 extern void spiceDarwinOnAppFocusChanged(void);
-extern void spiceDarwinOnLayoutChanged(void);
 
 #endif

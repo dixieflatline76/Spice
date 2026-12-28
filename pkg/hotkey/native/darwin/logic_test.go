@@ -8,34 +8,9 @@ import (
 	"time"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
-	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestResolveStage1KeyCode_PrintedLetterAndFallback(t *testing.T) {
-	// German QWERTZ Mac swaps Z (kVK 16) and Y (kVK 6)
-	germanLookup := func(ch byte) (uint16, bool) {
-		switch ch {
-		case 'z':
-			return 16, true
-		case 'y':
-			return 6, true
-		case 'm':
-			return 46, true
-		default:
-			return 0, false
-		}
-	}
-	assert.Equal(t, uint16(16), ResolveStage1KeyCode('Z', 6, germanLookup))
-	assert.Equal(t, uint16(6), ResolveStage1KeyCode('Y', 16, germanLookup))
-	assert.Equal(t, uint16(46), ResolveStage1KeyCode('M', 46, germanLookup))
-
-	// Non-Latin / CJK input source returns false -> falls back cleanly to ANSI keycode
-	cjkLookup := func(byte) (uint16, bool) { return 0, false }
-	assert.Equal(t, uint16(6), ResolveStage1KeyCode('Z', 6, cjkLookup))
-	assert.Equal(t, uint16(124), ResolveStage1KeyCode(0, 124, germanLookup))
-}
 
 func TestStage2TriggerKeyAndMods(t *testing.T) {
 	// Default: Option + Tab (zero polling, zero battery impact)
@@ -127,14 +102,12 @@ func TestCocoaPillOrigin(t *testing.T) {
 }
 
 type simMainThreadBridge struct {
-	mu          sync.Mutex
-	inits       int
-	shutdowns   int
-	hides       int
-	registered  map[uint32]uint32
-	failID      uint32
-	onRegBlock  func(id uint32)
-	asciiLookup map[byte]uint16
+	mu         sync.Mutex
+	inits      int
+	shutdowns  int
+	hides      int
+	registered map[uint32]uint32
+	onRegBlock func(id uint32)
 }
 
 func (b *simMainThreadBridge) Init()     { b.mu.Lock(); b.inits++; b.mu.Unlock() }
@@ -146,9 +119,6 @@ func (b *simMainThreadBridge) Register(id, keyCode, _ uint32) bool {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.failID != 0 && id == b.failID {
-		return false
-	}
 	if b.registered == nil {
 		b.registered = make(map[uint32]uint32)
 	}
@@ -160,32 +130,27 @@ func (b *simMainThreadBridge) Unregister(id uint32) {
 	delete(b.registered, id)
 	b.mu.Unlock()
 }
-func (b *simMainThreadBridge) LookupASCII(lower byte) (uint16, bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	kc, ok := b.asciiLookup[lower]
-	return kc, ok
-}
 
 type spyDarwinSink struct {
-	stage1Count  atomic.Int32
 	triggerCount atomic.Int32
 	stage2Count  atomic.Int32
 	outsideCount atomic.Int32
 	focusCount   atomic.Int32
 }
 
-func (s *spyDarwinSink) OnStage1Action(keymap.ActionID) { s.stage1Count.Add(1) }
 func (s *spyDarwinSink) OnStage2Trigger()               { s.triggerCount.Add(1) }
 func (s *spyDarwinSink) OnStage2Key(keymap.PhysicalKey) { s.stage2Count.Add(1) }
 func (s *spyDarwinSink) OnOutsideClick()                { s.outsideCount.Add(1) }
 func (s *spyDarwinSink) OnAppFocusChanged()             { s.focusCount.Add(1) }
 
-func TestHotkeyRouter_NoDeadlockWhenMainThreadFiresDuringBlockingRebind(t *testing.T) {
+func TestHotkeyRouter_NoDeadlockWhenMainThreadFiresDuringBlockingTriggerRebind(t *testing.T) {
 	router := newHotkeyRouter()
 	sink := &spyDarwinSink{}
 
-	// No-op when sink is nil before Start
+	// No-op when sink is nil before Start & nil queue helpers
+	var nilQueue *fifoEventQueue
+	nilQueue.Enqueue(func() {})
+	nilQueue.Stop()
 	router.DispatchHotKey(carbonStage2TriggerID)
 	router.DispatchStage2Key(12, false)
 	router.DispatchOutsideClick()
@@ -196,10 +161,8 @@ func TestHotkeyRouter_NoDeadlockWhenMainThreadFiresDuringBlockingRebind(t *testi
 	var blockOnce sync.Once
 
 	bridge := &simMainThreadBridge{
-		failID:      carbonStage1BaseID + 1,
-		asciiLookup: map[byte]uint16{'z': 16, 'm': 46},
 		onRegBlock: func(id uint32) {
-			if id == carbonStage1BaseID {
+			if id == carbonStage2TriggerID {
 				blockOnce.Do(func() {
 					close(enteredSync)
 					<-releaseMain
@@ -209,15 +172,11 @@ func TestHotkeyRouter_NoDeadlockWhenMainThreadFiresDuringBlockingRebind(t *testi
 	}
 
 	router.Start(sink, bridge)
-	router.SetStage2Trigger(true, keymap.TriggerOptionTab, bridge)
 
-	rebindDone := make(chan []native.BindingFailure, 1)
+	rebindDone := make(chan struct{})
 	go func() {
-		failures := router.SetStage1Bindings([]native.Stage1Binding{
-			{Action: keymap.ActionFocusMode, Letter: 'Z', DarwinFallbackKVK: 6},
-			{Action: keymap.ActionFrame, Letter: 'M', DarwinFallbackKVK: 46},
-		}, bridge)
-		rebindDone <- failures
+		defer close(rebindDone)
+		router.SetStage2Trigger(true, keymap.TriggerOptionTab, bridge)
 	}()
 
 	// Wait until background goroutine holds opMu and is blocked inside simulated dispatch_sync(main_queue)
@@ -228,7 +187,7 @@ func TestHotkeyRouter_NoDeadlockWhenMainThreadFiresDuringBlockingRebind(t *testi
 	mainThreadCallbacksDone := make(chan struct{})
 	go func() {
 		router.DispatchHotKey(carbonStage2TriggerID)
-		router.DispatchHotKey(carbonStage1BaseID)
+		router.DispatchHotKey(999) // unknown ID ignored
 		router.DispatchStage2Key(12, false)
 		router.DispatchStage2Key(255, false) // KeyNone ignored cleanly
 		router.DispatchOutsideClick()
@@ -239,22 +198,14 @@ func TestHotkeyRouter_NoDeadlockWhenMainThreadFiresDuringBlockingRebind(t *testi
 	select {
 	case <-mainThreadCallbacksDone:
 	case <-time.After(time.Second):
-		t.Fatal("DEADLOCK: main-thread hotkey callbacks blocked while background SetStage1Bindings held opMu")
+		t.Fatal("DEADLOCK: main-thread hotkey callbacks blocked while background SetStage2Trigger held opMu")
 	}
 
-	// Release simulated main_queue block and confirm SetStage1Bindings completes cleanly
 	close(releaseMain)
-	failures := <-rebindDone
-	require.Len(t, failures, 1)
-	assert.Equal(t, keymap.ActionFrame, failures[0].Action)
-
-	// After SetStage1Bindings publishes the new map, Stage 1 ID 100 dispatches ActionFocusMode
-	router.DispatchHotKey(carbonStage1BaseID)
-	router.OnLayoutChanged(bridge)
+	<-rebindDone
 
 	require.Eventually(t, func() bool {
 		return sink.triggerCount.Load() >= 1 &&
-			sink.stage1Count.Load() >= 1 &&
 			sink.stage2Count.Load() >= 1 &&
 			sink.outsideCount.Load() >= 1 &&
 			sink.focusCount.Load() >= 1

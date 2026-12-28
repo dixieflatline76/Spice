@@ -15,7 +15,6 @@ typedef struct {
 
 static SpiceHotKeySlot gSlots[SPICE_MAX_HOTKEYS];
 static EventHandlerRef gHandlerRef = NULL;
-static BOOL gLayoutObserverInstalled = NO;
 
 static void runOnMainSync(void (^block)(void)) {
     if ([NSThread isMainThread]) {
@@ -55,27 +54,11 @@ static OSStatus spiceCarbonHandler(EventHandlerCallRef nextHandler, EventRef the
     return noErr;
 }
 
-static void spiceLayoutChangedCB(CFNotificationCenterRef center, void *observer, CFStringRef name, const void *object, CFDictionaryRef userInfo) {
-    (void)center; (void)observer; (void)name; (void)object; (void)userInfo;
-    spiceDarwinOnLayoutChanged();
-}
-
 void spice_hk_init(void) {
     runOnMainSync(^{
         if (gHandlerRef == NULL) {
             EventTypeSpec spec = {kEventClassKeyboard, kEventHotKeyPressed};
             InstallApplicationEventHandler(&spiceCarbonHandler, 1, &spec, NULL, &gHandlerRef);
-        }
-        if (!gLayoutObserverInstalled) {
-            CFNotificationCenterAddObserver(
-                CFNotificationCenterGetDistributedCenter(),
-                NULL,
-                spiceLayoutChangedCB,
-                kTISNotifySelectedKeyboardInputSourceChanged,
-                NULL,
-                CFNotificationSuspensionBehaviorDeliverImmediately
-            );
-            gLayoutObserverInstalled = YES;
         }
     });
 }
@@ -141,35 +124,6 @@ void spice_hk_unregister(uint32_t hkID) {
             }
         }
     });
-}
-
-int spice_hk_lookup_ascii_keycode(uint8_t lowerASCII) {
-    __block int found = -1;
-    runOnMainSync(^{
-        TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
-        if (!src) return;
-        CFDataRef data = (CFDataRef)TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData);
-        if (data) {
-            const UCKeyboardLayout *layout = (const UCKeyboardLayout *)CFDataGetBytePtr(data);
-            for (UInt16 kc = 0; kc < 128; kc++) {
-                UInt32 deadState = 0;
-                UniChar chars[4];
-                UniCharCount len = 0;
-                OSStatus st = UCKeyTranslate(layout, kc, kUCKeyActionDisplay, 0, LMGetKbdType(),
-                                             kUCKeyTranslateNoDeadKeysBit, &deadState, 4, &len, chars);
-                if (st == noErr && len == 1) {
-                    NSString *s = [[NSString stringWithCharacters:chars length:1] lowercaseString];
-                    const char *utf8 = s.UTF8String;
-                    if (utf8 && utf8[0] == (char)lowerASCII && utf8[1] == '\0') {
-                        found = (int)kc;
-                        break;
-                    }
-                }
-            }
-        }
-        CFRelease(src);
-    });
-    return found;
 }
 
 void spice_hk_grid_labels(char outBuf[9][8]) {

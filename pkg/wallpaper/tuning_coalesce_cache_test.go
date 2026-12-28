@@ -36,7 +36,7 @@ func setupTuningTestController(t *testing.T, imgW, imgH, monW, monH int, edition
 	src := image.NewNRGBA(image.Rect(0, 0, imgW, imgH))
 	for y := 0; y < imgH; y++ {
 		for x := 0; x < imgW; x++ {
-			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x % 256), G: uint8(y % 256), B: 128, A: 255})
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x % 256), G: uint8(y % 256), B: 128, A: 255}) //nolint:gosec // G115: modulo 256 fits in uint8
 		}
 	}
 	require.NoError(t, imaging.Save(src, masterPath))
@@ -442,7 +442,7 @@ func TestSmartImageProcessor_ManualAnchorSkipsEnergy(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 800, 600))
 	for y := 0; y < 600; y++ {
 		for x := 0; x < 800; x++ {
-			src.SetNRGBA(x, y, color.NRGBA{R: uint8((x * 3) % 256), G: uint8((y * 5) % 256), B: 90, A: 255})
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8((x * 3) % 256), G: uint8((y * 5) % 256), B: 90, A: 255}) //nolint:gosec // G115: modulo 256 fits in uint8
 		}
 	}
 
@@ -857,11 +857,11 @@ func TestPlugin_BlockingFrameAndAnchorWait_BusyCountAndAllDisplaysConvergence(t 
 		},
 	}
 
-	// Verify withDefaultTuningTimeout handles nil, no-deadline, and explicit-deadline contexts
-	nilCtx, nilCancel := withDefaultTuningTimeout(nil) //nolint:staticcheck // SA1012: defensive nil-context guard test
-	_, hasNilDL := nilCtx.Deadline()
-	assert.True(t, hasNilDL)
-	nilCancel()
+	// Verify withDefaultTuningTimeout handles no-deadline and explicit-deadline contexts
+	bgCtx, bgCancel := withDefaultTuningTimeout(context.Background())
+	_, hasBgDL := bgCtx.Deadline()
+	assert.True(t, hasBgDL)
+	bgCancel()
 	explicitCtx, explicitCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer explicitCancel()
 	gotCtx, noopCancel := withDefaultTuningTimeout(explicitCtx)
@@ -931,4 +931,63 @@ func TestPlugin_BlockingFrameAndAnchorWait_BusyCountAndAllDisplaysConvergence(t 
 	cancelNow()
 	rz := &resizer{resampler: imaging.Lanczos}
 	assert.Nil(t, rz.resizeWithContext(canceledCtx, image.NewNRGBA(image.Rect(0, 0, 1200, 1200)), 800, 600))
+}
+
+func TestSnapshotHUDMonitors_LockFreeCacheReturnsImmediatelyUnderContendedLocks(t *testing.T) {
+	mc, _, _, mockIP, _, cfg, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mockIP.On("CheckCompatibility", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	wp := &Plugin{
+		cfg:          cfg,
+		imgProcessor: mockIP,
+		Monitors:     map[int]*MonitorController{0: mc},
+	}
+
+	// Seed the atomic HUD cache (same as Activate / SyncMonitors / updateTrayMenuUI)
+	var nilWP *Plugin
+	nilWP.refreshHUDSnapshotCache()
+	wp.refreshHUDSnapshotCache()
+
+	// Verify mc.syncState fires OnHUDStateChanged callback when store metadata updates
+	syncedCh := make(chan struct{}, 1)
+	mc.OnHUDStateChanged = func() {
+		select {
+		case syncedCh <- struct{}{}:
+		default:
+		}
+	}
+	syncStore := new(MockImageStore)
+	syncStore.On("GetByID", "test_tune_img").Return(mc.State.CurrentImage, true).Once()
+	mc.Store = syncStore
+	mc.syncState()
+	select {
+	case <-syncedCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected mc.syncState to invoke OnHUDStateChanged")
+	}
+
+	// Artificially hold BOTH mc.mu.Lock() (simulating slow Win32 COM SetWallpaper) AND
+	// cfg.mu.Lock() (simulating slow JSON save/flush to disk) simultaneously!
+	mc.mu.Lock()
+	cfg.mu.Lock()
+	defer cfg.mu.Unlock()
+	defer mc.mu.Unlock()
+
+	done := make(chan []HUDMonitorSnapshot, 1)
+	go func() {
+		done <- wp.SnapshotHUDMonitors()
+	}()
+
+	select {
+	case snaps := <-done:
+		require.Len(t, snaps, 1)
+		assert.Equal(t, 0, snaps[0].ID)
+		// Mutating returned slice must not corrupt the cached backing slice
+		snaps[0].Paused = true
+		fresh := wp.SnapshotHUDMonitors()
+		require.Len(t, fresh, 1)
+		assert.False(t, fresh[0].Paused)
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("SnapshotHUDMonitors blocked on contended mc.mu / cfg.mu instead of using lock-free atomic cache!")
+	}
 }

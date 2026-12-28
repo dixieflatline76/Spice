@@ -90,7 +90,7 @@ func TestCheckAndRunRefresh_OTAIntegration(t *testing.T) {
 	}`
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(remoteJSON))
+		_, _ = w.Write([]byte(remoteJSON))
 	}))
 	defer ts.Close()
 

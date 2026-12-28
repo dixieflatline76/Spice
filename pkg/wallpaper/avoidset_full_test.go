@@ -23,7 +23,7 @@ func init() {
 }
 
 // helper to create a correctly initialized controller for testing
-func newTestMC_AvoidSet(id int, cfg *Config, store StoreInterface) *MonitorController {
+func newTestMCAvoidSet(id int, cfg *Config, store StoreInterface) *MonitorController {
 	mockOS := &MockOS{}
 	mockOS.On("SetWallpaper", mock.Anything, mock.Anything).Return(nil)
 	mockOS.On("Stat", mock.Anything).Return(nil, nil) // Satisfy Stat checks for temp files
@@ -51,7 +51,7 @@ func TestAvoidSet_Persistence_FullCycle(t *testing.T) {
 		assetMgr:    asset.NewManager(),
 	}
 	// Initial load to get defaults
-	cfg.loadFromPrefs()
+	_ = cfg.loadFromPrefs()
 
 	localID := "LocalFolder_abc123_photo"
 	wallhavenID := "Wallhaven_456"
@@ -101,8 +101,8 @@ func TestAvoidSet_SessionWide_Enforcement(t *testing.T) {
 	tmpDir := t.TempDir()
 	path1 := filepath.Join(tmpDir, "img1.jpg")
 	path2 := filepath.Join(tmpDir, "img2.jpg")
-	require.NoError(t, os.WriteFile(path1, []byte("fake"), 0644))
-	require.NoError(t, os.WriteFile(path2, []byte("fake"), 0644))
+	require.NoError(t, os.WriteFile(path1, []byte("fake"), 0600))
+	require.NoError(t, os.WriteFile(path2, []byte("fake"), 0600))
 
 	// Add two images to store with resolution buckets
 	img1 := provider.Image{
@@ -117,11 +117,11 @@ func TestAvoidSet_SessionWide_Enforcement(t *testing.T) {
 	store.Add(img2)
 
 	// Use helper to ensure MC is fully initialized
-	mc1 := newTestMC_AvoidSet(1, cfg, store)
+	mc1 := newTestMCAvoidSet(1, cfg, store)
 	mc1.State.ShuffleIDs = []string{"image1", "image2"}
 	mc1.State.RandomPos = 0
 
-	mc2 := newTestMC_AvoidSet(2, cfg, store)
+	mc2 := newTestMCAvoidSet(2, cfg, store)
 	mc2.State.ShuffleIDs = []string{"image1", "image2"}
 	mc2.State.RandomPos = 0
 
@@ -143,7 +143,7 @@ func TestAvoidSet_Shuffle_Recovery(t *testing.T) {
 	// Create real temp file to satisfy Stat check
 	tmpDir := t.TempDir()
 	path3 := filepath.Join(tmpDir, "img3.jpg")
-	require.NoError(t, os.WriteFile(path3, []byte("fake"), 0644))
+	require.NoError(t, os.WriteFile(path3, []byte("fake"), 0600))
 
 	// Create a sequence: [Blocked, Blocked, Valid]
 	img3 := provider.Image{
@@ -157,7 +157,7 @@ func TestAvoidSet_Shuffle_Recovery(t *testing.T) {
 	cfg.AddToAvoidSet("blocked2")
 
 	// Use helper to ensure MC is fully initialized
-	mc := newTestMC_AvoidSet(1, cfg, store)
+	mc := newTestMCAvoidSet(1, cfg, store)
 	mc.State.ShuffleIDs = []string{"blocked1", "blocked2", "valid"}
 	mc.State.RandomPos = 0
 

@@ -2,7 +2,6 @@ package darwin
 
 import (
 	"image"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -16,7 +15,6 @@ const (
 	carbonControlKey = 0x1000
 
 	carbonStage2TriggerID = 1
-	carbonStage1BaseID    = 100
 )
 
 // carbonBridge abstracts the main-thread Carbon CGo calls so the lock-free callback router
@@ -26,8 +24,54 @@ type carbonBridge interface {
 	Shutdown()
 	Register(id, keyCode, mods uint32) bool
 	Unregister(id uint32)
-	LookupASCII(lower byte) (uint16, bool)
 	HideHUD()
+}
+
+type fifoEventQueue struct {
+	ch     chan func()
+	stop   chan struct{}
+	exited chan struct{}
+}
+
+func newFIFOEventQueue() *fifoEventQueue {
+	q := &fifoEventQueue{
+		ch:     make(chan func(), 64),
+		stop:   make(chan struct{}),
+		exited: make(chan struct{}),
+	}
+	go func() {
+		defer close(q.exited)
+		for {
+			select {
+			case <-q.stop:
+				return
+			case fn := <-q.ch:
+				if fn != nil {
+					fn()
+				}
+			}
+		}
+	}()
+	return q
+}
+
+func (q *fifoEventQueue) Enqueue(fn func()) {
+	if q == nil || fn == nil {
+		return
+	}
+	select {
+	case q.ch <- fn:
+	case <-q.stop:
+	default:
+	}
+}
+
+func (q *fifoEventQueue) Stop() {
+	if q == nil {
+		return
+	}
+	close(q.stop)
+	<-q.exited
 }
 
 // hotkeyRouter decouples background op serialization (opMu) from Cocoa main-thread callbacks.
@@ -36,20 +80,15 @@ type carbonBridge interface {
 type hotkeyRouter struct {
 	opMu          sync.Mutex
 	started       bool
-	stage1Specs   []native.Stage1Binding
-	registeredIDs []uint32
 	triggerOn     bool
 	triggerPreset keymap.Stage2TriggerID
 
-	sinkPtr   atomic.Pointer[native.EventSink]
-	stage1Ptr atomic.Pointer[map[uint32]keymap.ActionID]
+	sinkPtr  atomic.Pointer[native.EventSink]
+	queuePtr atomic.Pointer[fifoEventQueue]
 }
 
 func newHotkeyRouter() *hotkeyRouter {
-	empty := make(map[uint32]keymap.ActionID)
-	r := &hotkeyRouter{}
-	r.stage1Ptr.Store(&empty)
-	return r
+	return &hotkeyRouter{}
 }
 
 func (r *hotkeyRouter) Start(sink native.EventSink, bridge carbonBridge) {
@@ -64,6 +103,7 @@ func (r *hotkeyRouter) Start(sink native.EventSink, bridge carbonBridge) {
 	}
 	if !r.started {
 		r.started = true
+		r.queuePtr.Store(newFIFOEventQueue())
 		bridge.Init()
 	}
 }
@@ -76,60 +116,14 @@ func (r *hotkeyRouter) Stop(bridge carbonBridge) {
 		return
 	}
 	r.started = false
-	r.registeredIDs = nil
-	empty := make(map[uint32]keymap.ActionID)
-	r.stage1Ptr.Store(&empty)
 	r.sinkPtr.Store(nil)
+	q := r.queuePtr.Swap(nil)
 
 	bridge.HideHUD()
 	bridge.Shutdown()
-}
-
-func (r *hotkeyRouter) SetStage1Bindings(bindings []native.Stage1Binding, bridge carbonBridge) []native.BindingFailure {
-	r.opMu.Lock()
-	defer r.opMu.Unlock()
-
-	r.stage1Specs = append([]native.Stage1Binding(nil), bindings...)
-	return r.rebindStage1Locked(bridge)
-}
-
-func (r *hotkeyRouter) OnLayoutChanged(bridge carbonBridge) {
-	r.opMu.Lock()
-	defer r.opMu.Unlock()
-
-	if r.started && len(r.stage1Specs) > 0 {
-		_ = r.rebindStage1Locked(bridge)
+	if q != nil {
+		q.Stop()
 	}
-}
-
-func (r *hotkeyRouter) rebindStage1Locked(bridge carbonBridge) []native.BindingFailure {
-	// Atomically publish empty map before unregistering old slots so concurrent main-thread
-	// callbacks never observe stale IDs while Carbon slots are mid-update.
-	empty := make(map[uint32]keymap.ActionID)
-	r.stage1Ptr.Store(&empty)
-
-	for _, id := range r.registeredIDs {
-		bridge.Unregister(id)
-	}
-	r.registeredIDs = r.registeredIDs[:0]
-
-	nextMap := make(map[uint32]keymap.ActionID, len(r.stage1Specs))
-	var failures []native.BindingFailure
-	for i, b := range r.stage1Specs {
-		id := uint32(carbonStage1BaseID + i) //nolint:gosec // G115: bounded Stage 1 index
-		kc := ResolveStage1KeyCode(b.Letter, b.DarwinFallbackKVK, bridge.LookupASCII)
-		if bridge.Register(id, uint32(kc), carbonControlKey|carbonCmdKey) {
-			nextMap[id] = b.Action
-			r.registeredIDs = append(r.registeredIDs, id)
-		} else {
-			failures = append(failures, native.BindingFailure{
-				Action: b.Action,
-				Reason: "Carbon RegisterEventHotKey failed",
-			})
-		}
-	}
-	r.stage1Ptr.Store(&nextMap)
-	return failures
 }
 
 func (r *hotkeyRouter) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID, bridge carbonBridge) {
@@ -145,6 +139,12 @@ func (r *hotkeyRouter) SetStage2Trigger(enabled bool, preset keymap.Stage2Trigge
 	}
 }
 
+func (r *hotkeyRouter) dispatch(fn func()) {
+	if q := r.queuePtr.Load(); q != nil {
+		q.Enqueue(fn)
+	}
+}
+
 // DispatchHotKey runs on the Cocoa main thread and MUST remain 100% lock-free.
 func (r *hotkeyRouter) DispatchHotKey(id uint32) {
 	sinkBox := r.sinkPtr.Load()
@@ -153,13 +153,7 @@ func (r *hotkeyRouter) DispatchHotKey(id uint32) {
 	}
 	sink := *sinkBox
 	if id == carbonStage2TriggerID {
-		go sink.OnStage2Trigger()
-		return
-	}
-	if m := r.stage1Ptr.Load(); m != nil {
-		if act, ok := (*m)[id]; ok {
-			go sink.OnStage1Action(act)
-		}
+		r.dispatch(sink.OnStage2Trigger)
 	}
 }
 
@@ -171,7 +165,8 @@ func (r *hotkeyRouter) DispatchStage2Key(keyCode uint16, shiftDown bool) {
 	}
 	if k := MapDarwinKeyCode(keyCode, shiftDown); k != keymap.KeyNone {
 		sink := *sinkBox
-		go sink.OnStage2Key(k)
+		key := k
+		r.dispatch(func() { sink.OnStage2Key(key) })
 	}
 }
 
@@ -179,7 +174,7 @@ func (r *hotkeyRouter) DispatchStage2Key(keyCode uint16, shiftDown bool) {
 func (r *hotkeyRouter) DispatchOutsideClick() {
 	if sinkBox := r.sinkPtr.Load(); sinkBox != nil && *sinkBox != nil {
 		sink := *sinkBox
-		go sink.OnOutsideClick()
+		r.dispatch(sink.OnOutsideClick)
 	}
 }
 
@@ -187,24 +182,11 @@ func (r *hotkeyRouter) DispatchOutsideClick() {
 func (r *hotkeyRouter) DispatchAppFocusChanged() {
 	if sinkBox := r.sinkPtr.Load(); sinkBox != nil && *sinkBox != nil {
 		sink := *sinkBox
-		go sink.OnAppFocusChanged()
+		r.dispatch(sink.OnAppFocusChanged)
 	}
 }
 
-// ResolveStage1KeyCode resolves a printed ASCII letter (e.g. 'Z' on German QWERTZ -> kVK 16)
-// via the active layout lookup, falling back cleanly to fallbackKVK on arrows or CJK layouts.
-func ResolveStage1KeyCode(letter byte, fallbackKVK uint16, lookup func(lowerASCII byte) (uint16, bool)) uint16 {
-	if letter == 0 || lookup == nil {
-		return fallbackKVK
-	}
-	lower := strings.ToLower(string([]byte{letter}))[0]
-	if kc, ok := lookup(lower); ok {
-		return kc
-	}
-	return fallbackKVK
-}
-
-// Stage2TriggerKeyAndMods returns the Carbon (keyCode, modifiers) pair for a macOS Stage 2 preset.
+// Stage2TriggerKeyAndMods returns the Carbon (keyCode, modifiers) pair for a macOS Quick Bar preset.
 // Zero background polling — pure Carbon RegisterEventHotKey with 0.0% idle Energy Impact.
 func Stage2TriggerKeyAndMods(preset keymap.Stage2TriggerID) (keyCode, mods uint32) {
 	switch preset {

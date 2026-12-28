@@ -3,12 +3,10 @@
 package wallpaper
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"image"
 	"image/color"
-	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -263,19 +261,6 @@ func TestFetchEpoch_CancelFetchContextAbortsBothGlobalAndTargetedFetches(t *test
 	bareCtx := bare.GetFetchContext()
 	require.NotNil(t, bareCtx)
 	assert.NoError(t, bareCtx.Err())
-}
-
-func makeTestJPEGBytes(t *testing.T, w, h int) []byte {
-	t.Helper()
-	img := image.NewRGBA(image.Rect(0, 0, w, h))
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			img.Set(x, y, color.RGBA{R: 40, G: 90, B: 140, A: 255})
-		}
-	}
-	var buf bytes.Buffer
-	require.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}))
-	return buf.Bytes()
 }
 
 type funcImageProcessor struct {

@@ -74,6 +74,29 @@ func TestConfig_PowerShortcutsDefaultsAndSaveReloadRoundTrip(t *testing.T) {
 	wp.SetTier1ActionEnabled("block", true)
 	assert.True(t, wp.IsTier1ActionEnabled("block"))
 	require.Empty(t, wp.GetTier1DisabledActions())
+
+	// Unified Quick Bar shortcut toggle (IsQuickBarShortcutEnabled / SetQuickBarShortcutEnabled)
+	var nilWP *Plugin
+	assert.True(t, nilWP.IsQuickBarShortcutEnabled())
+	nilWP.SetQuickBarShortcutEnabled(true)
+	assert.True(t, nilCfg.IsQuickBarShortcutEnabled())
+	nilCfg.SetQuickBarShortcutEnabled(true)
+
+	wp.SetQuickBarShortcutEnabled(false)
+	assert.False(t, wp.IsQuickBarShortcutEnabled())
+	assert.True(t, wp.GetShortcutsDisabled())
+	assert.False(t, wp.IsPowerHUDEnabled())
+
+	reloadedQBOff := newConfig(prefs, DefaultEditionPolicy())
+	assert.False(t, reloadedQBOff.IsQuickBarShortcutEnabled())
+
+	wp.SetQuickBarShortcutEnabled(true)
+	assert.True(t, wp.IsQuickBarShortcutEnabled())
+	assert.False(t, wp.GetShortcutsDisabled())
+	assert.True(t, wp.IsPowerHUDEnabled())
+
+	reloadedQBOn := newConfig(prefs, DefaultEditionPolicy())
+	assert.True(t, reloadedQBOn.IsQuickBarShortcutEnabled())
 }
 
 func TestConfig_PowerHUDTimeoutSeconds_ClampingSnappingAndReload(t *testing.T) {
@@ -158,7 +181,7 @@ func TestPlugin_GetMonitorCountAndOnMonitorCountChanged(t *testing.T) {
 	wp.SetOnMonitorCountChanged(func(n int) {
 		// Verify wp.monMu is NOT held when callback runs (GetMonitorCount acquires wp.monMu.RLock)
 		assert.Equal(t, n, wp.GetMonitorCount())
-		lastCount.Store(int32(n))
+		lastCount.Store(int32(n)) //nolint:gosec // G115: small monitor count in unit test
 		cbCalled <- n
 	})
 

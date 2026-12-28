@@ -15,27 +15,31 @@ const (
 )
 
 // DefaultMaxTapDuration is the default press-to-full-release ceiling for a clean two-modifier tap.
-// 950ms comfortably accommodates deliberate post-mouse Alt+Ctrl presses (e.g. right after clicking
-// Apply Changes in Preferences) while any 3rd key, Stage 1 chord, or AltGr still cancels in 0ms.
+// 650ms accommodates intentional two-finger Left Ctrl + Left Alt taps (including slight delay under
+// load) while ensuring longer modifier holds never pop the Quick Bar on release.
+// preTapQuietWindow suppresses false taps when a non-modifier key lands slightly before the left
+// modifiers bottom out.
 const (
-	DefaultMaxTapDuration  = 950 * time.Millisecond
+	DefaultMaxTapDuration  = 650 * time.Millisecond
+	preTapQuietWindow      = 200 * time.Millisecond
 	staleModifierThreshold = 2500 * time.Millisecond
 )
 
 // LeftModGate is a pure-Go state machine distinguishing a clean 2-modifier tap
 // (Left Ctrl + Left Alt <= MaxTapDuration) from holds, 3-key chords, AltGr, and mouse clicks.
 type LeftModGate struct {
-	maxTap         time.Duration
-	mod1Down       bool
-	mod2Down       bool
-	mod1At         time.Time
-	mod2At         time.Time
-	mod1VerifiedAt time.Time
-	mod2VerifiedAt time.Time
-	gateHeld       bool
-	consumed       bool
-	bothAt         time.Time
-	rejectedHold   time.Duration
+	maxTap          time.Duration
+	mod1Down        bool
+	mod2Down        bool
+	mod1At          time.Time
+	mod2At          time.Time
+	mod1VerifiedAt  time.Time
+	mod2VerifiedAt  time.Time
+	lastOtherDownAt time.Time
+	gateHeld        bool
+	consumed        bool
+	bothAt          time.Time
+	rejectedHold    time.Duration
 }
 
 // New creates a LeftModGate with the given maximum tap ceiling (defaults to DefaultMaxTapDuration if <= 0).
@@ -86,21 +90,24 @@ func (g *LeftModGate) Reset() {
 	g.mod2At = time.Time{}
 	g.mod1VerifiedAt = time.Time{}
 	g.mod2VerifiedAt = time.Time{}
+	g.lastOtherDownAt = time.Time{}
 	g.rejectedHold = 0
 	g.resetGestureState()
 }
 
 // SyncPhysicalState reconciles tracked modifier state against live OS hardware key state
 // on key-down events. Modifiers confirmed physically held by the OS have their liveness
-// timestamp refreshed so multi-second Ctrl+Alt+Arrow browsing never expires mid-hold.
-// Unconsumed left modifiers within maxTap are preserved so queued fast-tap FIFO batches
-// never lose ordering; once consumed or past maxTap, any missed key-up heals in 0ms.
+// timestamp refreshed so multi-second holds never expire mid-hold.
+// Modifiers younger than staleModifierThreshold (2.5s) are NEVER cleared by live hardware
+// polls so delayed WM_INPUT FIFO batches replayed after physical key release under heavy
+// CPU/GC load still complete clean taps reliably; lost key-ups past 2.5s self-heal cleanly.
 func (g *LeftModGate) SyncPhysicalState(mod1Held, mod2Held bool, now time.Time) bool {
+	thresh := max(staleModifierThreshold, 2*g.maxTap)
 	reconciled := false
 	if g.mod1Down {
 		if mod1Held {
 			g.mod1VerifiedAt = now
-		} else if g.consumed || (!g.mod1At.IsZero() && now.Sub(g.mod1At) > g.maxTap) {
+		} else if !g.mod1VerifiedAt.IsZero() && now.Sub(g.mod1VerifiedAt) > thresh {
 			g.mod1Down = false
 			g.mod1At = time.Time{}
 			g.mod1VerifiedAt = time.Time{}
@@ -110,7 +117,7 @@ func (g *LeftModGate) SyncPhysicalState(mod1Held, mod2Held bool, now time.Time) 
 	if g.mod2Down {
 		if mod2Held {
 			g.mod2VerifiedAt = now
-		} else if g.consumed || (!g.mod2At.IsZero() && now.Sub(g.mod2At) > g.maxTap) {
+		} else if !g.mod2VerifiedAt.IsZero() && now.Sub(g.mod2VerifiedAt) > thresh {
 			g.mod2Down = false
 			g.mod2At = time.Time{}
 			g.mod2VerifiedAt = time.Time{}
@@ -156,6 +163,14 @@ func (g *LeftModGate) expireStaleModifiers(now time.Time) {
 	}
 }
 
+func (g *LeftModGate) hasRecentOtherKeyDown(now time.Time) bool {
+	if g.lastOtherDownAt.IsZero() || now.IsZero() {
+		return false
+	}
+	d := now.Sub(g.lastOtherDownAt)
+	return d >= 0 && d <= preTapQuietWindow
+}
+
 func (g *LeftModGate) OnLeftMod1Down(now time.Time) Effect {
 	g.expireStaleModifiers(now)
 	wasBoth := g.mod1Down && g.mod2Down
@@ -163,6 +178,10 @@ func (g *LeftModGate) OnLeftMod1Down(now time.Time) Effect {
 		g.mod1Down = true
 		g.mod1At = now
 		g.mod1VerifiedAt = now
+		if g.hasRecentOtherKeyDown(now) {
+			g.consumed = true
+			g.gateHeld = false
+		}
 	}
 	return g.checkBothDown(wasBoth, now)
 }
@@ -174,6 +193,10 @@ func (g *LeftModGate) OnLeftMod2Down(now time.Time) Effect {
 		g.mod2Down = true
 		g.mod2At = now
 		g.mod2VerifiedAt = now
+		if g.hasRecentOtherKeyDown(now) {
+			g.consumed = true
+			g.gateHeld = false
+		}
 	}
 	return g.checkBothDown(wasBoth, now)
 }
@@ -207,11 +230,23 @@ func (g *LeftModGate) OnOtherKeyDown() {
 	g.consumeCurrentGesture()
 }
 
-func (g *LeftModGate) OnMouseDown() {
+// OnOtherKeyDownAt records the timestamp of a non-modifier key press and consumes any active
+// left-modifier gesture, preventing two-handed chords where the action key lands slightly before
+// Left Ctrl + Left Alt from misfiring as a solo modifier tap.
+func (g *LeftModGate) OnOtherKeyDownAt(now time.Time) {
+	if !now.IsZero() {
+		g.lastOtherDownAt = now
+	}
 	g.consumeCurrentGesture()
 }
 
-func (g *LeftModGate) NotifyStage1Fired() {
+// OnOtherKeyUp consumes any active left-modifier gesture when a non-modifier key is released
+// while Left Ctrl or Left Alt is held.
+func (g *LeftModGate) OnOtherKeyUp() {
+	g.consumeCurrentGesture()
+}
+
+func (g *LeftModGate) OnMouseDown() {
 	g.consumeCurrentGesture()
 }
 

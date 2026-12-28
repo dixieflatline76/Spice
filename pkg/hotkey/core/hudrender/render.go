@@ -31,6 +31,8 @@ type Palette struct {
 	BumpBorder    color.NRGBA
 	CellInactive  color.NRGBA
 	CellTextInact color.NRGBA
+	CellDisabled  color.NRGBA
+	TextDisabled  color.NRGBA
 	Accent        color.NRGBA // Spice Warm Amber #FF9800
 	AccentText    color.NRGBA // Deep charcoal #1E1E23 on Amber
 	HeartActive   color.NRGBA // Spice Chili Red #DC3C28
@@ -51,6 +53,8 @@ func PaletteForTheme(dark bool) Palette {
 			BumpBorder:    chili,
 			CellInactive:  color.NRGBA{R: 50, G: 50, B: 58, A: 255},
 			CellTextInact: color.NRGBA{R: 200, G: 200, B: 210, A: 255},
+			CellDisabled:  color.NRGBA{R: 38, G: 38, B: 44, A: 255},
+			TextDisabled:  color.NRGBA{R: 78, G: 78, B: 90, A: 255},
 			Accent:        amber,
 			AccentText:    darkText,
 			HeartActive:   chili,
@@ -64,6 +68,8 @@ func PaletteForTheme(dark bool) Palette {
 		BumpBorder:    chili,
 		CellInactive:  color.NRGBA{R: 220, G: 220, B: 225, A: 255},
 		CellTextInact: color.NRGBA{R: 50, G: 50, B: 58, A: 255},
+		CellDisabled:  color.NRGBA{R: 232, G: 232, B: 237, A: 255},
+		TextDisabled:  color.NRGBA{R: 176, G: 176, B: 186, A: 255},
 		Accent:        amber,
 		AccentText:    darkText,
 		HeartActive:   chili,
@@ -133,6 +139,10 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	badgePt := 8.5 * scale
 
 	// 2. Left Zone: Spatial Monitor Mini-Map (x: 12..96, y: 10..48)
+	// When ALL is active across 2+ displays, wrap the Mini-Map in a Warm Amber group halo.
+	if !vm.Processing && vm.TargetID == -1 && len(vm.MiniMapRects) > 1 {
+		drawRoundedRect(img, 8*scale, 6*scale, 92*scale, 46*scale, 6*scale, color.NRGBA{}, pal.Accent, 1.2*scale)
+	}
 	mmX := 12.0 * scale
 	mmY := 10.0 * scale
 	for i, r := range vm.MiniMapRects {
@@ -174,6 +184,9 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 			txt := pal.CellTextInact
 			if vm.Processing {
 				txt = pal.BadgeInactive
+			} else if vm.PerImageControlsDisabled {
+				fill = pal.CellDisabled
+				txt = pal.TextDisabled
 			} else if vm.ActiveAnchor == anchorVal {
 				fill = pal.Accent
 				txt = pal.AccentText
@@ -194,6 +207,9 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	autoTxt := pal.CellTextInact
 	if vm.Processing {
 		autoTxt = pal.BadgeInactive
+	} else if vm.PerImageControlsDisabled {
+		autoFill = pal.CellDisabled
+		autoTxt = pal.TextDisabled
 	} else if vm.ActiveAnchor == keymap.AnchorAuto || vm.ActiveAnchor == 0 {
 		autoFill = pal.Accent
 		autoTxt = pal.AccentText
@@ -209,14 +225,22 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	// Top row: Frame icon, Heart icon, Pause icon
 	badgeY := 12.0 * scale
 	frameCol := pal.BadgeInactive
-	if !vm.Processing && vm.FrameActive {
-		frameCol = pal.Accent
+	if !vm.Processing {
+		if vm.PerImageControlsDisabled {
+			frameCol = pal.TextDisabled
+		} else if vm.FrameActive {
+			frameCol = pal.Accent
+		}
 	}
 	drawFrameIcon(img, 206*scale, badgeY, 15*scale, 12*scale, frameCol, scale)
 
 	heartCol := pal.BadgeInactive
-	if !vm.Processing && vm.Favorited {
-		heartCol = pal.HeartActive
+	if !vm.Processing {
+		if vm.PerImageControlsDisabled {
+			heartCol = pal.TextDisabled
+		} else if vm.Favorited {
+			heartCol = pal.HeartActive
+		}
 	}
 	drawHeartIcon(img, 232*scale, badgeY, 13*scale, heartCol)
 
@@ -226,7 +250,7 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	}
 	drawPauseIcon(img, 256*scale, badgeY, 11*scale, 12*scale, pauseCol, scale)
 
-	// Target indicator chip on top-right ("ALL" or "#N")
+	// Target indicator chip on top-right ("ALL" solid Warm Amber pill vs "#N" outlined Warm Amber pill)
 	targetChip := "ALL"
 	if vm.TargetID >= 0 {
 		slot := vm.TargetID + 1
@@ -238,22 +262,37 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 		}
 		targetChip = fmt.Sprintf("#%d", slot)
 	}
+	targetFill := pal.CellInactive
+	targetBorder := pal.Accent
+	targetBorderW := 1.2 * scale
 	targetChipCol := pal.Accent
 	chipTxtCol := pal.CellTextInact
 	if vm.Processing {
+		targetBorder = pal.Border
+		targetBorderW = 0.8 * scale
 		targetChipCol = pal.BadgeInactive
 		chipTxtCol = pal.BadgeInactive
+	} else if vm.TargetID == -1 {
+		targetFill = pal.Accent
+		targetBorder = pal.Accent
+		targetChipCol = pal.AccentText
 	}
-	drawRoundedRect(img, 294*scale, 9*scale, 40*scale, 17*scale, 4*scale, pal.CellInactive, pal.Border, 0.8*scale)
+	drawRoundedRect(img, 294*scale, 9*scale, 40*scale, 17*scale, 4*scale, targetFill, targetBorder, targetBorderW)
 	drawCenteredText(img, badgePt, targetChip, 314*scale, 17.5*scale, targetChipCol)
 
-	// Bottom row: compact universal keycap chips ("TAB" / "F" / "SPC")
+	// Bottom row: compact universal keycap chips ("TAB" / "F" / "P" / "SPC")
 	chipY := 32.0 * scale
 	chipH := 15.0 * scale
-	drawKeyChipWithTextCol(img, badgePt, 206*scale, chipY, 34*scale, chipH, "TAB", pal, chipTxtCol, scale)
-	drawKeyChipWithTextCol(img, badgePt, 245*scale, chipY, 24*scale, chipH, "F", pal, chipTxtCol, scale)
-	drawKeyChipWithTextCol(img, badgePt, 274*scale, chipY, 24*scale, chipH, "P", pal, chipTxtCol, scale)
-	drawKeyChipWithTextCol(img, badgePt, 303*scale, chipY, 31*scale, chipH, "SPC", pal, chipTxtCol, scale)
+	drawKeyChipStyled(img, badgePt, 206*scale, chipY, 34*scale, chipH, "TAB", pal.CellInactive, pal.Border, chipTxtCol, scale)
+	fFill, fBorder, fTxt := pal.CellInactive, pal.Border, chipTxtCol
+	if !vm.Processing && vm.PerImageControlsDisabled {
+		fFill = pal.CellDisabled
+		fBorder = pal.CellDisabled
+		fTxt = pal.TextDisabled
+	}
+	drawKeyChipStyled(img, badgePt, 245*scale, chipY, 24*scale, chipH, "F", fFill, fBorder, fTxt, scale)
+	drawKeyChipStyled(img, badgePt, 274*scale, chipY, 24*scale, chipH, "P", pal.CellInactive, pal.Border, chipTxtCol, scale)
+	drawKeyChipStyled(img, badgePt, 303*scale, chipY, 31*scale, chipH, "SPC", pal.CellInactive, pal.Border, chipTxtCol, scale)
 
 	// 4b. Blocking Processing Overlay (dims controls behind a translucent scrim + centered status message)
 	if vm.Processing {
@@ -294,8 +333,8 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	return img
 }
 
-func drawKeyChipWithTextCol(img *image.RGBA, ptSize, x, y, w, h float64, label string, pal Palette, txtCol color.NRGBA, scale float64) {
-	drawRoundedRect(img, x, y, w, h, 3*scale, pal.CellInactive, pal.Border, 0.7*scale)
+func drawKeyChipStyled(img *image.RGBA, ptSize, x, y, w, h float64, label string, fill, border, txtCol color.NRGBA, scale float64) {
+	drawRoundedRect(img, x, y, w, h, 3*scale, fill, border, 0.7*scale)
 	drawCenteredText(img, ptSize, label, x+w*0.5, y+h*0.5, txtCol)
 }
 

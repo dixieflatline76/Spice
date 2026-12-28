@@ -76,7 +76,7 @@ func TestAppPreferences_LeadingSidebarSubTabsAndPersistence(t *testing.T) {
 		"language",
 		"enableNotifications",
 		"enableDebugLogging",
-		"enableShortcuts",
+		"enableQuickBar",
 		"powerHUDTimeout",
 		"mcpAccessMode",
 		"mcpPort",

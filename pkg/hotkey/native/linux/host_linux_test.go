@@ -15,8 +15,6 @@ func TestLinuxStubHost(t *testing.T) {
 	h := NewHost()
 	assert.Equal(t, native.Capabilities(0), h.Capabilities())
 	require.NoError(t, h.Start(nil))
-	_, err := h.SetStage1Bindings(nil)
-	require.NoError(t, err)
 	require.NoError(t, h.SetStage2Trigger(true, keymap.TriggerCtrlAltBackslash))
 	require.NoError(t, h.ArmStage2AndShowHUD(native.HUDViewModel{}))
 	require.NoError(t, h.UpdateHUD(native.HUDViewModel{}))

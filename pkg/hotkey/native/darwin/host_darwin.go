@@ -30,13 +30,6 @@ func (cgoCarbonBridge) Register(id, keyCode, mods uint32) bool {
 func (cgoCarbonBridge) Unregister(id uint32) {
 	C.spice_hk_unregister(C.uint32_t(id))
 }
-func (cgoCarbonBridge) LookupASCII(lower byte) (uint16, bool) {
-	kc := int(C.spice_hk_lookup_ascii_keycode(C.uint8_t(lower)))
-	if kc < 0 {
-		return 0, false
-	}
-	return uint16(kc), true //nolint:gosec // G115: macOS virtual keycodes are 0..127
-}
 
 // Host implements native.HostAdapter on macOS using a single Carbon event handler (0 polling)
 // and a non-activating SpiceHUDPanel (0 Dock icon, 0 Accessibility prompts, App Sandbox safe).
@@ -55,7 +48,7 @@ func NewHost() *Host {
 }
 
 func (h *Host) Capabilities() native.Capabilities {
-	return native.CapStaticStage1 | native.CapStage2TriggerChord | native.CapNonActivatingHUD
+	return native.CapStage2TriggerChord | native.CapNonActivatingHUD
 }
 
 func (h *Host) Start(sink native.EventSink) error {
@@ -68,10 +61,6 @@ func (h *Host) Stop() error {
 	activeDarwinHost.CompareAndSwap(h, nil)
 	h.router.Stop(cgoCarbonBridge{})
 	return nil
-}
-
-func (h *Host) SetStage1Bindings(bindings []native.Stage1Binding) ([]native.BindingFailure, error) {
-	return h.router.SetStage1Bindings(bindings, cgoCarbonBridge{}), nil
 }
 
 func (h *Host) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) error {
@@ -147,12 +136,5 @@ func spiceDarwinOnOutsideClick() {
 func spiceDarwinOnAppFocusChanged() {
 	if h := activeDarwinHost.Load(); h != nil {
 		h.router.DispatchAppFocusChanged()
-	}
-}
-
-//export spiceDarwinOnLayoutChanged
-func spiceDarwinOnLayoutChanged() {
-	if h := activeDarwinHost.Load(); h != nil {
-		go h.router.OnLayoutChanged(cgoCarbonBridge{})
 	}
 }

@@ -2169,7 +2169,7 @@ func TestStore_DetermineSyncAction(t *testing.T) {
 	// Create a dummy master file so masterFileExists returns true
 	dummyID := "test_image"
 	masterPath, _ := fm.GetMasterPath(dummyID, ".jpg")
-	os.WriteFile(masterPath, []byte("fake"), 0644)
+	require.NoError(t, os.WriteFile(masterPath, []byte("fake"), 0600))
 
 	t.Run("Protect Favorites from Strict Mode", func(t *testing.T) {
 		img := provider.Image{

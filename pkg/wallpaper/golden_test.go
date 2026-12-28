@@ -123,7 +123,7 @@ func TestGoldenMaster(t *testing.T) {
 					i++
 				}
 			}
-			avg := uint32(sum / 64)
+			avg := uint32(sum / 64) //nolint:gosec // G115: sum is 64 gray values (0..255), so avg <= 255
 			var imgHash uint64
 			for j := 0; j < 64; j++ {
 				if grayVals[j] >= avg {
@@ -141,7 +141,7 @@ func TestGoldenMaster(t *testing.T) {
 				}
 			} else {
 				var expectedHash uint64
-				fmt.Sscanf(record.Hash, "%x", &expectedHash)
+				_, _ = fmt.Sscanf(record.Hash, "%x", &expectedHash)
 
 				// Hamming distance
 				dist := 0
@@ -165,7 +165,7 @@ func TestGoldenMaster(t *testing.T) {
 					_, err := fmt.Sscanf(record.FaceRect, "(%d,%d)-(%d,%d)", &wMinX, &wMinY, &wMaxX, &wMaxY)
 					if err != nil {
 						// Fallback if the golden record was saved with %+v instead of %v
-						fmt.Sscanf(record.FaceRect, "{Min:{X:%d Y:%d} Max:{X:%d Y:%d}}", &wMinX, &wMinY, &wMaxX, &wMaxY)
+						_, _ = fmt.Sscanf(record.FaceRect, "{Min:{X:%d Y:%d} Max:{X:%d Y:%d}}", &wMinX, &wMinY, &wMaxX, &wMaxY)
 					}
 
 					diff := func(a, b int) int {

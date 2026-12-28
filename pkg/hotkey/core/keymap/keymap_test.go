@@ -29,54 +29,22 @@ func TestCropAnchorMappingMatchesProviderValues(t *testing.T) {
 	assert.False(t, ok)
 }
 
-func TestDefaultStage1Specs_AllElevenActionsEnabledByDefault(t *testing.T) {
-	specs := DefaultStage1Specs()
-	require.Len(t, specs, 11)
+func TestStage2TriggerPresetsAndNormalization(t *testing.T) {
+	winPresets := Stage2TriggerPresets("windows")
+	require.Len(t, winPresets, 3)
+	assert.Equal(t, TriggerLeftModsTap, winPresets[0].ID)
+	assert.Equal(t, TriggerCtrlAltSpace, NormalizeStage2Trigger("windows", TriggerCtrlAltSpace))
+	assert.Equal(t, TriggerLeftModsTap, NormalizeStage2Trigger("windows", TriggerOptionTab))
 
-	byID := make(map[ActionID]Stage1Spec, len(specs))
-	for _, s := range specs {
-		byID[s.Action] = s
-	}
+	macPresets := Stage2TriggerPresets("darwin")
+	require.Len(t, macPresets, 3)
+	assert.Equal(t, TriggerOptionTab, macPresets[0].ID)
+	assert.Equal(t, TriggerCtrlCmdBackslash, NormalizeStage2Trigger("darwin", TriggerCtrlCmdBackslash))
+	assert.Equal(t, TriggerOptionTab, NormalizeStage2Trigger("darwin", TriggerLeftModsTap))
 
-	wantActions := []ActionID{
-		ActionNext,
-		ActionPrev,
-		ActionFavorite,
-		ActionBlock,
-		ActionFrame,
-		ActionPause,
-		ActionShuffle,
-		ActionInfo,
-		ActionFocusMode,
-		ActionPreferences,
-		ActionSync,
-	}
-	for _, a := range wantActions {
-		spec, ok := byID[a]
-		require.True(t, ok, "missing default Stage 1 spec for %s", a)
-		assert.True(t, spec.DefaultEnabled, "Stage 1 action %s must default ON for single-monitor control", a)
-	}
-
-	// Frame uses 'M' in Stage 1 to avoid macOS Ctrl+Cmd+F Full Screen
-	assert.Equal(t, byte('M'), byID[ActionFrame].Letter)
-	assert.Equal(t, uint16(0x4D), byID[ActionFrame].WinVK)
-	assert.Equal(t, uint16(46), byID[ActionFrame].DarwinFallbackKVK)
-
-	// Sync uses 'Y' in Stage 1 to avoid macOS Ctrl+Cmd+D Look Up
-	assert.Equal(t, byte('Y'), byID[ActionSync].Letter)
-	assert.Equal(t, byte('Z'), byID[ActionFocusMode].Letter)
-	assert.Equal(t, byte('O'), byID[ActionPreferences].Letter)
-
-	// Per-wallpaper curation/framing Stage 1 chords MUST be marked SingleDisplayOnly=true,
-	// while true global chords remain SingleDisplayOnly=false.
-	singleOnly := map[ActionID]bool{
-		ActionFavorite: true,
-		ActionBlock:    true,
-		ActionFrame:    true,
-	}
-	for _, s := range specs {
-		assert.Equal(t, singleOnly[s.Action], s.SingleDisplayOnly, "SingleDisplayOnly mismatch for %s", s.Action)
-	}
+	linuxPresets := Stage2TriggerPresets("linux")
+	require.Len(t, linuxPresets, 1)
+	assert.Equal(t, TriggerCtrlAltBackslash, NormalizeStage2Trigger("linux", "unknown"))
 }
 
 func TestStage2ActionMapping(t *testing.T) {

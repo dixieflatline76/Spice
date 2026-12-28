@@ -25,6 +25,8 @@ var (
 	shcore   = syscall.NewLazyDLL("shcore.dll")
 
 	procGetModuleHandleW          = kernel32.NewProc("GetModuleHandleW")
+	procGetCurrentThread          = kernel32.NewProc("GetCurrentThread")
+	procSetThreadPriority         = kernel32.NewProc("SetThreadPriority")
 	procRegisterClassExW          = user32.NewProc("RegisterClassExW")
 	procCreateWindowExW           = user32.NewProc("CreateWindowExW")
 	procDestroyWindow             = user32.NewProc("DestroyWindow")
@@ -67,6 +69,8 @@ var (
 )
 
 const (
+	threadPriorityAboveNormal = 1
+
 	wsPopup        = 0x80000000
 	wsExTopmost    = 0x00000008
 	wsExToolWindow = 0x00000080
@@ -80,11 +84,10 @@ const (
 	swpNoActivate = 0x0010
 	swpShowWindow = 0x0040
 
-	wmDestroy         = 0x0002
-	wmInputLangChange = 0x0051
-	wmInput           = 0x00FF
-	wmHotKey          = 0x0312
-	wmAppExec         = 0x8001
+	wmDestroy = 0x0002
+	wmInput   = 0x00FF
+	wmHotKey  = 0x0312
+	wmAppExec = 0x8001
 
 	ridInput       = 0x10000003
 	rimTypeMouse   = 0
@@ -133,25 +136,22 @@ type threadTask struct {
 	done chan struct{}
 }
 
-// Host implements native.HostAdapter using a single locked Win32 message-only window thread.
+// Host implements native.HostAdapter using a single locked Win32 message-only window thread
+// paired with a pre-spawned FIFO event worker for zero cold-goroutine latency on summon/keys.
 type Host struct {
-	mu      sync.Mutex
-	started bool
-	sink    native.EventSink
-	msgHwnd uintptr
-	hudHwnd uintptr
-	tasks   chan threadTask
-	stopped chan struct{}
+	mu          sync.Mutex
+	started     bool
+	sink        native.EventSink
+	msgHwnd     uintptr
+	hudHwnd     uintptr
+	tasks       chan threadTask
+	stopped     chan struct{}
+	eventCh     chan func()
+	eventStop   chan struct{}
+	eventExited chan struct{}
 
 	// Owned strictly by the locked Win32 message thread:
-	modGate          *gate.LeftModGate
-	lastHKL          uintptr
-	allStage1        []native.Stage1Binding
-	staticStage1     map[int]keymap.ActionID
-	dynamicStage1Def []native.Stage1Binding
-	dynamicStage1    map[int]keymap.ActionID
-	dynamicArmed     bool
-
+	modGate        *gate.LeftModGate
 	triggerEnabled bool
 	triggerPreset  keymap.Stage2TriggerID
 	triggerChordOn bool
@@ -184,17 +184,15 @@ var (
 // NewHost creates a Windows native HostAdapter.
 func NewHost() *Host {
 	return &Host{
-		modGate:       gate.New(gate.DefaultMaxTapDuration),
-		staticStage1:  make(map[int]keymap.ActionID),
-		dynamicStage1: make(map[int]keymap.ActionID),
-		stage2Specs:   defaultStage2Specs(),
-		stage2Armed:   make(map[int]keymap.PhysicalKey),
-		pulseMenuFn:   pulseMenuSuppressorWin,
+		modGate:     gate.New(gate.DefaultMaxTapDuration),
+		stage2Specs: defaultStage2Specs(),
+		stage2Armed: make(map[int]keymap.PhysicalKey),
+		pulseMenuFn: pulseMenuSuppressorWin,
 	}
 }
 
 func (h *Host) Capabilities() native.Capabilities {
-	return native.CapStaticStage1 | native.CapModifierTapGate | native.CapStage2TriggerChord | native.CapNonActivatingHUD
+	return native.CapModifierTapGate | native.CapStage2TriggerChord | native.CapNonActivatingHUD
 }
 
 func (h *Host) Start(sink native.EventSink) error {
@@ -207,18 +205,62 @@ func (h *Host) Start(sink native.EventSink) error {
 	h.sink = sink
 	h.tasks = make(chan threadTask, 32)
 	h.stopped = make(chan struct{})
+	eventCh := make(chan func(), 64)
+	eventStop := make(chan struct{})
+	eventExited := make(chan struct{})
+	h.eventCh = eventCh
+	h.eventStop = eventStop
+	h.eventExited = eventExited
 	ready := make(chan error, 1)
 	h.started = true
 	h.mu.Unlock()
 
+	go runFIFOEventWorker(eventCh, eventStop, eventExited)
 	go h.runMessageThread(ready)
 	if err := <-ready; err != nil {
+		close(eventStop)
+		<-eventExited
 		h.mu.Lock()
 		h.started = false
+		h.eventCh = nil
+		h.eventStop = nil
+		h.eventExited = nil
 		h.mu.Unlock()
 		return err
 	}
 	return nil
+}
+
+func runFIFOEventWorker(ch <-chan func(), stop <-chan struct{}, exited chan<- struct{}) {
+	defer close(exited)
+	for {
+		select {
+		case <-stop:
+			return
+		case fn := <-ch:
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+}
+
+func (h *Host) enqueueSinkEvent(fn func()) {
+	if fn == nil {
+		return
+	}
+	h.mu.Lock()
+	ch := h.eventCh
+	stop := h.eventStop
+	h.mu.Unlock()
+	if ch == nil || stop == nil {
+		return
+	}
+	select {
+	case ch <- fn:
+	case <-stop:
+	default:
+	}
 }
 
 func (h *Host) Stop() error {
@@ -229,6 +271,8 @@ func (h *Host) Stop() error {
 	}
 	hwnd := h.msgHwnd
 	stopped := h.stopped
+	eventStop := h.eventStop
+	eventExited := h.eventExited
 	h.mu.Unlock()
 
 	_ = h.runOnThread(func() {
@@ -238,23 +282,22 @@ func (h *Host) Stop() error {
 		}
 	})
 	<-stopped
+	if eventStop != nil {
+		close(eventStop)
+	}
+	if eventExited != nil {
+		<-eventExited
+	}
 
 	h.mu.Lock()
 	h.started = false
 	h.msgHwnd = 0
 	h.hudHwnd = 0
+	h.eventCh = nil
+	h.eventStop = nil
+	h.eventExited = nil
 	h.mu.Unlock()
 	return nil
-}
-
-func (h *Host) SetStage1Bindings(bindings []native.Stage1Binding) ([]native.BindingFailure, error) {
-	var failures []native.BindingFailure
-	err := h.runOnThread(func() {
-		h.allStage1 = append([]native.Stage1Binding(nil), bindings...)
-		failures = h.rebindStage1OnThread()
-		h.syncForegroundHookOnThread()
-	})
-	return failures, err
 }
 
 func (h *Host) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) error {
@@ -367,6 +410,12 @@ func (h *Host) runMessageThread(ready chan<- error) {
 	defer runtime.UnlockOSThread()
 	defer close(h.stopped)
 
+	// Elevate the dedicated hotkey message thread above normal-priority image-processing
+	// workers so WM_INPUT / WM_HOTKEY wakeups never starve under heavy 4K/8K decode/resize load.
+	if curThread, _, _ := procGetCurrentThread.Call(); curThread != 0 {
+		_, _, _ = procSetThreadPriority.Call(curThread, threadPriorityAboveNormal)
+	}
+
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	msgClass, _ := syscall.UTF16PtrFromString("SpicePowerHUDMsgClass")
 	hudClass, _ := syscall.UTF16PtrFromString("SpicePowerHUDPillClass")
@@ -463,71 +512,6 @@ func (h *Host) drainTasksOnThread() {
 	}
 }
 
-func (h *Host) rebindStage1OnThread() []native.BindingFailure {
-	for id := range h.staticStage1 {
-		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, uintptr(id)) //nolint:gosec // G115: bounded hotkey ID
-	}
-	clear(h.staticStage1)
-	h.disarmDynamicStage1OnThread()
-
-	hkl := activeKeyboardLayout()
-	h.lastHKL = hkl
-	staticSet, dynamicSet := partitionStage1ByAltGr(h.allStage1, func(vk uint16) bool {
-		return probeAltGrVK(hkl, vk)
-	})
-	h.dynamicStage1Def = dynamicSet
-
-	var failures []native.BindingFailure
-	for i, b := range staticSet {
-		id := hotkeyIDStage1Base + i
-		ok, _, _ := procRegisterHotKey.Call(
-			h.msgHwnd,
-			uintptr(id), //nolint:gosec // G115: bounded hotkey ID
-			uintptr(modCtrl|modAlt|modNoRepeat),
-			uintptr(b.WinVK),
-		)
-		if ok != 0 {
-			h.staticStage1[id] = b.Action
-		} else {
-			failures = append(failures, native.BindingFailure{Action: b.Action, Reason: "hotkey already registered"})
-		}
-	}
-
-	// Ensure keyboard raw-input sink is active if either tap gate OR AltGr-colliding dynamic Stage 1 needs it
-	h.syncKeyboardSinkOnThread()
-	return failures
-}
-
-func (h *Host) armDynamicStage1OnThread() {
-	if h.dynamicArmed || len(h.dynamicStage1Def) == 0 {
-		return
-	}
-	for i, b := range h.dynamicStage1Def {
-		id := hotkeyIDStage1DynBase + i
-		ok, _, _ := procRegisterHotKey.Call(
-			h.msgHwnd,
-			uintptr(id), //nolint:gosec // G115: bounded hotkey ID
-			uintptr(modCtrl|modAlt|modNoRepeat),
-			uintptr(b.WinVK),
-		)
-		if ok != 0 {
-			h.dynamicStage1[id] = b.Action
-		}
-	}
-	h.dynamicArmed = true
-}
-
-func (h *Host) disarmDynamicStage1OnThread() {
-	if !h.dynamicArmed && len(h.dynamicStage1) == 0 {
-		return
-	}
-	for id := range h.dynamicStage1 {
-		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, uintptr(id)) //nolint:gosec // G115: bounded hotkey ID
-	}
-	clear(h.dynamicStage1)
-	h.dynamicArmed = false
-}
-
 func (h *Host) rebindTriggerOnThread() {
 	if h.triggerChordOn {
 		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, hotkeyIDStage2Trigger)
@@ -545,7 +529,7 @@ func (h *Host) rebindTriggerOnThread() {
 }
 
 func (h *Host) syncKeyboardSinkOnThread() {
-	needKbd := (h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap) || len(h.dynamicStage1Def) > 0
+	needKbd := h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap
 	if needKbd == h.kbdSinkOn {
 		if needKbd {
 			h.ensureKeyboardSinkOnThread()
@@ -630,25 +614,11 @@ func (h *Host) setMouseSinkOnThread(enable bool) {
 	)
 }
 
-func (h *Host) refreshStage1IfLayoutChangedOnThread() {
-	if len(h.allStage1) == 0 {
-		return
-	}
-	fg, _, _ := procGetForegroundWindow.Call()
-	if fg == 0 && h.lastHKL != 0 {
-		return
-	}
-	if hkl := activeKeyboardLayout(); hkl != 0 && hkl != h.lastHKL {
-		_ = h.rebindStage1OnThread()
-	}
-}
-
 func (h *Host) onForegroundEventOnThread(hwnd uintptr) {
 	h.ensureKeyboardSinkOnThread()
-	h.refreshStage1IfLayoutChangedOnThread()
 	if h.hudVisible && hwnd != h.hudHwnd && hwnd != h.msgHwnd {
 		if sink := h.getSink(); sink != nil {
-			go sink.OnAppFocusChanged()
+			h.enqueueSinkEvent(sink.OnAppFocusChanged)
 		}
 	}
 }
@@ -664,7 +634,7 @@ func hostWinEventProc(hook, _, hwnd uintptr, _, _ int32, _, _ uint32) uintptr {
 }
 
 func (h *Host) syncForegroundHookOnThread() {
-	enable := h.hudVisible || h.kbdSinkOn || len(h.allStage1) > 0
+	enable := h.hudVisible || h.kbdSinkOn
 	if !enable {
 		if h.fgHook != 0 {
 			oldHook := h.fgHook
@@ -724,21 +694,14 @@ func (h *Host) disarmStage2OnThread() {
 
 func (h *Host) cleanupOnThread() {
 	h.disarmStage2OnThread()
-	h.disarmDynamicStage1OnThread()
-	for id := range h.staticStage1 {
-		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, uintptr(id)) //nolint:gosec // G115: bounded hotkey ID
-	}
-	clear(h.staticStage1)
 	if h.triggerChordOn {
 		_, _, _ = procUnregisterHotKey.Call(h.msgHwnd, hotkeyIDStage2Trigger)
 		h.triggerChordOn = false
 	}
 	h.setMouseSinkOnThread(false)
-	h.allStage1 = nil
 	h.hudShown.Store(false)
 	h.hudVisible = false
 	h.triggerEnabled = false
-	h.dynamicStage1Def = nil
 	h.syncKeyboardSinkOnThread()
 	h.syncForegroundHookOnThread()
 	if h.hudHwnd != 0 {
@@ -802,7 +765,7 @@ func (h *Host) handleRawInputOnThread(lParam uintptr) {
 			inside := pt.X >= h.hudRect.Left && pt.X <= h.hudRect.Right && pt.Y >= h.hudRect.Top && pt.Y <= h.hudRect.Bottom
 			if !inside {
 				if sink := h.getSink(); sink != nil {
-					go sink.OnOutsideClick()
+					h.enqueueSinkEvent(sink.OnOutsideClick)
 				}
 			}
 		}
@@ -825,37 +788,25 @@ func (h *Host) processRawKeyboardOnThread(makeCode, flags, vKey uint16, now time
 		return
 	}
 	if reconcileGateHardwareState(h.modGate, kind, now, isVKDown) {
-		log.Debugf("[Hotkey] Reconciled desynced modifier state via hardware key check")
+		log.Debugf("[Hotkey] Reconciled stale modifier state via hardware key check")
 	}
 
 	var eff gate.Effect
 	switch kind {
 	case rawLeftCtrlDown:
-		if !h.modGate.IsAnyHeld() {
-			h.refreshStage1IfLayoutChangedOnThread()
-		}
 		eff = h.modGate.OnLeftMod1Down(now)
 	case rawLeftCtrlUp:
 		eff = h.modGate.OnLeftMod1Up(now)
 	case rawLeftAltDown:
-		if !h.modGate.IsAnyHeld() {
-			h.refreshStage1IfLayoutChangedOnThread()
-		}
 		eff = h.modGate.OnLeftMod2Down(now)
 	case rawLeftAltUp:
 		eff = h.modGate.OnLeftMod2Up(now)
 	case rawRightModDown:
-		h.refreshStage1IfLayoutChangedOnThread()
 		h.modGate.OnRightModDown()
 	case rawOtherKeyDown:
-		h.modGate.OnOtherKeyDown()
-	}
-
-	// Dynamically arm AltGr-colliding Stage 1 letters ONLY while physical Left Ctrl+Alt are held
-	if h.modGate.IsBothHeld() {
-		h.armDynamicStage1OnThread()
-	} else {
-		h.disarmDynamicStage1OnThread()
+		h.modGate.OnOtherKeyDownAt(now)
+	case rawOtherKeyUp:
+		h.modGate.OnOtherKeyUp()
 	}
 
 	switch eff {
@@ -868,7 +819,7 @@ func (h *Host) processRawKeyboardOnThread(makeCode, flags, vKey uint16, now time
 		if h.triggerEnabled && h.triggerPreset == keymap.TriggerLeftModsTap {
 			log.Debugf("[Hotkey] Clean Left Ctrl + Left Alt tap detected; toggling quick bar")
 			if sink := h.getSink(); sink != nil {
-				go sink.OnStage2Trigger()
+				h.enqueueSinkEvent(sink.OnStage2Trigger)
 			}
 		}
 	case gate.EffectNone:
@@ -881,16 +832,6 @@ func (h *Host) processRawKeyboardOnThread(makeCode, flags, vKey uint16, now time
 	}
 }
 
-func (h *Host) noteStage1HotKeyOnThread(act keymap.ActionID) {
-	hadRawMod := h.modGate.IsAnyHeld()
-	h.modGate.NotifyStage1Fired()
-	if h.kbdSinkOn && !hadRawMod {
-		if !h.ensureKeyboardSinkOnThread() {
-			log.Debugf("[Hotkey] Stage 1 shortcut (%s) arrived without prior WM_INPUT (active window may be elevated under Windows UIPI or using right-hand modifiers)", act)
-		}
-	}
-}
-
 func (h *Host) handleHotKeyOnThread(id int) {
 	sink := h.getSink()
 	if sink == nil {
@@ -898,23 +839,17 @@ func (h *Host) handleHotKeyOnThread(id int) {
 	}
 	if id == hotkeyIDStage2Trigger {
 		log.Debugf("[Hotkey] Stage 2 chord triggered; toggling quick bar")
-		go sink.OnStage2Trigger()
-		return
-	}
-	if act, ok := h.staticStage1[id]; ok {
-		h.noteStage1HotKeyOnThread(act)
-		log.Debugf("[Hotkey] Stage 1 shortcut triggered: %s", act)
-		go sink.OnStage1Action(act)
-		return
-	}
-	if act, ok := h.dynamicStage1[id]; ok {
-		h.noteStage1HotKeyOnThread(act)
-		log.Debugf("[Hotkey] Dynamic Stage 1 shortcut triggered: %s", act)
-		go sink.OnStage1Action(act)
+		h.enqueueSinkEvent(sink.OnStage2Trigger)
 		return
 	}
 	if k, ok := h.stage2Armed[id]; ok {
-		go sink.OnStage2Key(k)
+		ts := h.lastMsgTime
+		if ts.IsZero() {
+			ts = time.Now()
+		}
+		h.modGate.OnOtherKeyDownAt(ts)
+		key := k
+		h.enqueueSinkEvent(func() { sink.OnStage2Key(key) })
 	}
 }
 
@@ -936,9 +871,6 @@ func hostWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 			return r
 		case wmHotKey:
 			h.handleHotKeyOnThread(int(wParam)) //nolint:gosec // G115: bounded hotkey ID
-			return 0
-		case wmInputLangChange:
-			_ = h.rebindStage1OnThread()
 			return 0
 		case wmDestroy:
 			_, _, _ = procPostQuitMessage.Call(0)

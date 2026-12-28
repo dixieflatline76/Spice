@@ -159,6 +159,7 @@ type MonitorController struct {
 	isRunning          bool
 	actorDone          chan struct{}
 	OnWallpaperChanged func(img provider.Image, monitorID int)
+	OnHUDStateChanged  func()
 	OnFavoriteRequest  func(img provider.Image)
 	OnFetchRequest     func()
 	OnNotifyUser       func(title, message string)
@@ -1491,6 +1492,9 @@ func (mc *MonitorController) syncState() {
 	if img, ok := mc.Store.GetByID(mc.State.CurrentID); ok {
 		log.Debugf("[Monitor %d] Metadata updated for %s (Favorited: %v)", mc.ID, img.ID, img.IsFavorited)
 		mc.State.CurrentImage = img
+		if mc.OnHUDStateChanged != nil {
+			go mc.OnHUDStateChanged()
+		}
 	}
 }
 

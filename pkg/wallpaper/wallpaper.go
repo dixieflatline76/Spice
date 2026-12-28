@@ -105,6 +105,7 @@ type Plugin struct {
 	activeTrayMonitorID   atomic.Int64                            // Monitor under the cursor (per-screen tray platforms only)
 	lastMissResync        atomic.Int64                            // UnixNano of the last cursor-miss-triggered SyncMonitors
 	onMonitorCountChanged atomic.Pointer[func(int)]               // Async notification when connected display count changes
+	hudSnapCache          atomic.Pointer[[]HUDMonitorSnapshot]    // Lock-free cached HUD monitor snapshots for instant summon under load
 	activeSettingsMgr     atomic.Pointer[setting.SettingsManager] // Live open Preferences SettingsManager for async RefreshUI
 
 	// Internal State
@@ -507,13 +508,14 @@ func (wp *Plugin) stopAllWorkers() {
 
 // defaultPipelineWorkers computes the default background image-processing worker count
 // from runtime.NumCPU() (OS logical processors / hardware threads).
-// Caps at min(numCPU/2, 8) with a floor of 2 (or 1 on single-vCPU hosts) so SMT desktops
-// and laptops stay responsive and quiet without manual tuning.
+// Because disintegration/imaging internally fans out across GOMAXPROCS per image,
+// capping workers at min(max(2, numCPU/4), 4) (1 on single-vCPU hosts) prevents
+// 8x CPU/GC oversubscription so interactive hotkey/HUD threads stay instant.
 func defaultPipelineWorkers(numCPU int) int {
 	if numCPU <= 1 {
 		return 1
 	}
-	return min(max(2, numCPU/2), 8)
+	return min(max(2, numCPU/4), 4)
 }
 
 func resolvePipelineWorkers(cfg *Config, numCPU int) int {
@@ -611,6 +613,7 @@ func (wp *Plugin) Activate() {
 		}
 		mc.IsGateSuppressed = wp.IsGateSuppressed
 		mc.ClaimImage = wp.claimImage
+		mc.OnHUDStateChanged = wp.refreshHUDSnapshotCache
 		mc.Start()
 		wp.Monitors[m.ID] = mc
 		log.Printf("Monitor Actor %d started: %s %v", m.ID, m.Name, m.Rect)
@@ -636,6 +639,7 @@ func (wp *Plugin) Activate() {
 		}
 	}
 	newMonitorCount := len(wp.Monitors)
+	wp.refreshHUDSnapshotCacheLocked()
 	wp.monMu.Unlock()
 	wp.notifyMonitorCountChanged(prevMonitorCount, newMonitorCount)
 	wp.focusModeActive.Store(false)
@@ -736,6 +740,7 @@ func (wp *Plugin) Deactivate() {
 	for _, mc := range wp.Monitors {
 		mc.Stop()
 	}
+	wp.hudSnapCache.Store(nil)
 	wp.monMu.Unlock()
 
 	// Safely drain background file operations with bounded timeout
@@ -956,8 +961,20 @@ func (wp *Plugin) SetTargetedShortcutsDisabled(disabled bool) {
 	wp.cfg.SetTargetedShortcutsDisabled(disabled)
 }
 
-func (wp *Plugin) IsPowerHUDEnabled() bool               { return wp.cfg.IsPowerHUDEnabled() }
-func (wp *Plugin) SetPowerHUDEnabled(enabled bool)       { wp.cfg.SetPowerHUDEnabled(enabled) }
+func (wp *Plugin) IsPowerHUDEnabled() bool         { return wp.cfg.IsPowerHUDEnabled() }
+func (wp *Plugin) SetPowerHUDEnabled(enabled bool) { wp.cfg.SetPowerHUDEnabled(enabled) }
+func (wp *Plugin) IsQuickBarShortcutEnabled() bool {
+	if wp == nil {
+		return true
+	}
+	return wp.cfg.IsQuickBarShortcutEnabled()
+}
+func (wp *Plugin) SetQuickBarShortcutEnabled(enabled bool) {
+	if wp == nil {
+		return
+	}
+	wp.cfg.SetQuickBarShortcutEnabled(enabled)
+}
 func (wp *Plugin) GetPowerHUDTimeoutSeconds() float64    { return wp.cfg.GetPowerHUDTimeoutSeconds() }
 func (wp *Plugin) SetPowerHUDTimeoutSeconds(sec float64) { wp.cfg.SetPowerHUDTimeoutSeconds(sec) }
 func (wp *Plugin) GetStage2TriggerPreset() string        { return wp.cfg.GetStage2TriggerPreset() }
@@ -1173,7 +1190,11 @@ func (wp *Plugin) ApplyTuningOptionsAndWait(ctx context.Context, monitorID int, 
 	}
 	wp.tuningBusyCount.Add(1)
 	defer wp.tuningBusyCount.Add(-1)
-	return mc.ApplyTuningAndWait(ctx, opts)
+	applied := mc.ApplyTuningAndWait(ctx, opts)
+	if wp.hudSnapCache.Load() != nil {
+		wp.refreshHUDSnapshotCache()
+	}
+	return applied
 }
 
 // SetCropAnchor dispatches a crop-anchor command to monitorID (or -1 for all displays)
@@ -1189,9 +1210,6 @@ func (wp *Plugin) SetCropAnchor(monitorID int, anchor provider.CropAnchor) {
 }
 
 func withDefaultTuningTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		return context.WithTimeout(context.Background(), tuningApplyTimeout)
-	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		return context.WithTimeout(ctx, tuningApplyTimeout)
 	}
@@ -1220,7 +1238,11 @@ func (wp *Plugin) SetCropAnchorAndWait(ctx context.Context, monitorID int, ancho
 		if !ok || mc == nil {
 			return false
 		}
-		return mc.ApplyAnchorAndWait(ctx, anchor)
+		applied := mc.ApplyAnchorAndWait(ctx, anchor)
+		if wp.hudSnapCache.Load() != nil {
+			wp.refreshHUDSnapshotCache()
+		}
+		return applied
 	}
 
 	controllers := wp.sortedMonitorControllers()
@@ -1239,6 +1261,9 @@ func (wp *Plugin) SetCropAnchorAndWait(ctx context.Context, monitorID int, ancho
 		}(mc)
 	}
 	wg.Wait()
+	if wp.hudSnapCache.Load() != nil {
+		wp.refreshHUDSnapshotCache()
+	}
 	return anyApplied.Load()
 }
 
@@ -1369,7 +1394,11 @@ func (wp *Plugin) ToggleVirtualFrameAndWait(ctx context.Context, monitorID int) 
 		if !ok || mc == nil {
 			return false
 		}
-		return mc.ApplyFrameModeAndWait(ctx, 0)
+		applied := mc.ApplyFrameModeAndWait(ctx, 0)
+		if wp.hudSnapCache.Load() != nil {
+			wp.refreshHUDSnapshotCache()
+		}
+		return applied
 	}
 
 	controllers, mode := wp.resolveAllDisplaysFrameModeAndNotify()
@@ -1388,6 +1417,9 @@ func (wp *Plugin) ToggleVirtualFrameAndWait(ctx context.Context, monitorID int) 
 		}(mc)
 	}
 	wg.Wait()
+	if wp.hudSnapCache.Load() != nil {
+		wp.refreshHUDSnapshotCache()
+	}
 	return anyApplied.Load()
 }
 
@@ -1412,11 +1444,43 @@ type HUDMonitorSnapshot struct {
 	LockFrame    bool
 }
 
-// SnapshotHUDMonitors snapshots all connected monitors sorted by ID under wp.monMu -> mc.mu.
+// SnapshotHUDMonitors returns all connected monitors sorted by ID.
+// When the lock-free hudSnapCache has been seeded (by Activate / SyncMonitors / state updates),
+// it returns a defensive copy with zero mutex acquisitions so hotkey summoning never stalls behind
+// OS wallpaper COM IPC or config disk saves.
 func (wp *Plugin) SnapshotHUDMonitors() []HUDMonitorSnapshot {
 	if wp == nil {
 		return nil
 	}
+	if cached := wp.hudSnapCache.Load(); cached != nil {
+		out := make([]HUDMonitorSnapshot, len(*cached))
+		copy(out, *cached)
+		return out
+	}
+	return wp.buildHUDMonitorsSnapshot()
+}
+
+func (wp *Plugin) refreshHUDSnapshotCache() {
+	if wp == nil {
+		return
+	}
+	snaps := wp.buildHUDMonitorsSnapshot()
+	wp.hudSnapCache.Store(&snaps)
+}
+
+// refreshHUDSnapshotCacheLocked snapshots wp.Monitors while the caller already holds wp.monMu.
+func (wp *Plugin) refreshHUDSnapshotCacheLocked() {
+	controllers := make([]*MonitorController, 0, len(wp.Monitors))
+	for _, mc := range wp.Monitors {
+		if mc != nil {
+			controllers = append(controllers, mc)
+		}
+	}
+	snaps := wp.buildHUDMonitorsFromControllers(controllers)
+	wp.hudSnapCache.Store(&snaps)
+}
+
+func (wp *Plugin) buildHUDMonitorsSnapshot() []HUDMonitorSnapshot {
 	wp.monMu.RLock()
 	controllers := make([]*MonitorController, 0, len(wp.Monitors))
 	for _, mc := range wp.Monitors {
@@ -1425,7 +1489,10 @@ func (wp *Plugin) SnapshotHUDMonitors() []HUDMonitorSnapshot {
 		}
 	}
 	wp.monMu.RUnlock()
+	return wp.buildHUDMonitorsFromControllers(controllers)
+}
 
+func (wp *Plugin) buildHUDMonitorsFromControllers(controllers []*MonitorController) []HUDMonitorSnapshot {
 	sort.Slice(controllers, func(i, j int) bool {
 		return controllers[i].ID < controllers[j].ID
 	})
@@ -1844,6 +1911,7 @@ func (wp *Plugin) SyncMonitors(force bool) {
 	// Always Refresh UI for active monitors if anything changed or forced
 	// (Original logic ran this force loop always if changed or forced)
 	if changed || force {
+		wp.refreshHUDSnapshotCacheLocked()
 		for id, mc := range wp.Monitors {
 			mc.mu.RLock()
 			img := mc.State.CurrentImage
@@ -1897,6 +1965,7 @@ func (wp *Plugin) createMonitorControllerLocked(m Monitor, force bool) {
 	}
 	mc.IsGateSuppressed = wp.IsGateSuppressed
 	mc.ClaimImage = wp.claimImage
+	mc.OnHUDStateChanged = wp.refreshHUDSnapshotCache
 	mc.Start()
 	wp.Monitors[m.ID] = mc
 	if wp.IsFocusModeActive() {
@@ -2098,6 +2167,7 @@ func (wp *Plugin) startMonitorWatcher() {
 }
 
 func (wp *Plugin) updateTrayMenuUI(_ provider.Image, _ int) {
+	go wp.refreshHUDSnapshotCache()
 	if wp.manager != nil {
 		wp.manager.RefreshTrayMenu()
 	}
