@@ -25,13 +25,14 @@ type Controller struct {
 	clock       native.Clock
 	idleTimeout time.Duration
 
-	active    bool
-	vm        native.HUDViewModel
-	monitors  []native.MonitorSnapshot
-	openedAt  time.Time
-	deadline  time.Time
-	tickTimer native.Timer
-	sessionID uint64
+	active     bool
+	processing bool
+	vm         native.HUDViewModel
+	monitors   []native.MonitorSnapshot
+	openedAt   time.Time
+	deadline   time.Time
+	tickTimer  native.Timer
+	sessionID  uint64
 }
 
 // New constructs a Controller wired strictly to pure-Go ports.
@@ -67,18 +68,35 @@ func (c *Controller) OnStage1Action(action keymap.ActionID) {
 	if c.wp == nil {
 		return
 	}
+	c.mu.Lock()
+	busy := c.processing
+	c.mu.Unlock()
+	if busy || c.wp.IsTuningBusy() {
+		return
+	}
+
 	target := -1
+	var stage1Snaps []native.MonitorSnapshot
 	switch action {
 	case keymap.ActionFavorite, keymap.ActionBlock, keymap.ActionFrame:
-		snaps := c.wp.SnapshotHUDMonitors()
-		if len(snaps) != 1 {
+		stage1Snaps = c.wp.SnapshotHUDMonitors()
+		if len(stage1Snaps) != 1 {
 			return
 		}
-		target = snaps[0].ID
+		target = stage1Snaps[0].ID
+	}
+
+	if action == keymap.ActionFrame {
+		c.handleStage1FrameAction(target, stage1Snaps)
+		return
 	}
 
 	var hudUpdate *native.HUDViewModel
 	c.mu.Lock()
+	if c.processing {
+		c.mu.Unlock()
+		return
+	}
 	if c.active {
 		switch action {
 		case keymap.ActionFocusMode, keymap.ActionPreferences, keymap.ActionInfo:
@@ -98,11 +116,203 @@ func (c *Controller) OnStage1Action(action keymap.ActionID) {
 	}
 }
 
+func (c *Controller) processingStatusText() string {
+	if c.wp != nil {
+		if txt := c.wp.ProcessingStatusText(); txt != "" {
+			return txt
+		}
+	}
+	return hudrender.DefaultProcessingFallback
+}
+
+func (c *Controller) willAnyMonitorToggleFrameLocked(target int) bool {
+	if target == -1 {
+		for _, m := range c.monitors {
+			if !m.FrameActive {
+				return true
+			}
+		}
+		for _, m := range c.monitors {
+			if !m.LockFrame {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range c.monitors {
+		if m.ID == target {
+			return !m.FrameActive || !m.LockFrame
+		}
+	}
+	return false
+}
+
+func (c *Controller) handleStage1FrameAction(target int, snaps []native.MonitorSnapshot) {
+	if c.wp == nil || c.wp.IsFocusModeActive() || !c.wp.IsFrameToggleAllowed() {
+		return
+	}
+	if len(snaps) == 1 && snaps[0].FrameActive && snaps[0].LockFrame {
+		c.wp.DispatchToggleVirtualFrame(target)
+		return
+	}
+
+	statusTxt := c.processingStatusText()
+
+	c.mu.Lock()
+	if c.processing {
+		c.mu.Unlock()
+		return
+	}
+	if c.active {
+		c.executeOpenSessionBlockingTuningLocked(target, true, 0, statusTxt)
+		return
+	}
+	host := c.host
+	wp := c.wp
+	c.mu.Unlock()
+
+	// Closed-HUD Stage 1 Frame shortcut (single-display): pop the single Hover Card in
+	// grayed-out "Processing, please wait..." mode and auto-dismiss once finished.
+	var cursor image.Point
+	var hasCursor bool
+	var rawLabels [9]string
+	if host != nil {
+		cursor, hasCursor, rawLabels = host.CursorAndGridLabels()
+	}
+	darkTheme := wp.IsDarkTheme()
+	spawnID, spawnBounds := resolveCursorMonitor(cursor, hasCursor, snaps)
+	mmInputs := make([]minimap.DisplayBounds, len(snaps))
+	for i, s := range snaps {
+		mmInputs[i] = minimap.DisplayBounds{ID: s.ID, Rect: s.Bounds}
+	}
+
+	c.mu.Lock()
+	if c.processing {
+		c.mu.Unlock()
+		return
+	}
+	if c.active {
+		c.executeOpenSessionBlockingTuningLocked(target, true, 0, statusTxt)
+		return
+	}
+	now := c.clock.Now()
+	c.sessionID++
+	sid := c.sessionID
+	c.active = true
+	c.processing = true
+	c.monitors = snaps
+	c.openedAt = now
+	c.deadline = now.Add(c.idleTimeout)
+	c.vm = native.HUDViewModel{
+		Visible:        true,
+		DarkTheme:      darkTheme,
+		SpawnMonitorID: spawnID,
+		SpawnBounds:    spawnBounds,
+		TargetID:       target,
+		Monitors:       append([]native.MonitorSnapshot(nil), snaps...),
+		MiniMapRects:   minimap.Normalize(mmInputs, hudrender.MiniMapWidth, hudrender.MiniMapHeight, 3),
+		GridLabels:     keymap.SanitizeGridLabels(rawLabels),
+		Processing:     true,
+		StatusText:     statusTxt,
+		IdleFraction:   1.0,
+		IdleRemaining:  c.idleTimeout,
+	}
+	c.syncViewModelForTargetLocked()
+	vmBusy := c.snapshotVMLocked()
+	c.mu.Unlock()
+
+	if host != nil {
+		if err := host.ArmStage2AndShowHUD(vmBusy); err != nil {
+			c.mu.Lock()
+			if c.sessionID == sid {
+				c.processing = false
+				c.vm.Processing = false
+				c.vm.StatusText = ""
+				if c.active {
+					c.closeLocked()
+				}
+			}
+			c.mu.Unlock()
+			return
+		}
+	}
+
+	_ = wp.ToggleVirtualFrameAndWait(target)
+
+	c.mu.Lock()
+	if c.sessionID == sid {
+		c.processing = false
+		c.vm.Processing = false
+		c.vm.StatusText = ""
+		if c.active {
+			c.closeLocked()
+		}
+	}
+	c.mu.Unlock()
+}
+
+func (c *Controller) executeOpenSessionBlockingTuningLocked(target int, isFrame bool, anchor int, statusTxt string) {
+	if c.tickTimer != nil {
+		c.tickTimer.Stop()
+		c.tickTimer = nil
+	}
+	c.processing = true
+	c.vm.OutOfRangeBump = false
+	c.vm.Processing = true
+	c.vm.StatusText = statusTxt
+	c.vm.IdleFraction = 1.0
+	sid := c.sessionID
+	vmBusy := c.snapshotVMLocked()
+	host := c.host
+	wp := c.wp
+	c.mu.Unlock()
+
+	if host != nil {
+		_ = host.UpdateHUD(vmBusy)
+	}
+
+	applied := false
+	if wp != nil {
+		if isFrame {
+			applied = wp.ToggleVirtualFrameAndWait(target)
+		} else {
+			applied = wp.SetCropAnchorAndWait(target, anchor)
+		}
+	}
+
+	c.mu.Lock()
+	if !c.active || c.sessionID != sid {
+		c.processing = false
+		c.mu.Unlock()
+		return
+	}
+	c.processing = false
+	c.vm.Processing = false
+	c.vm.StatusText = ""
+	if applied {
+		if isFrame {
+			c.applyOptimisticActionLocked(keymap.ActionFrame, target)
+		} else {
+			c.applyOptimisticAnchorLocked(target, anchor)
+		}
+	}
+	vmDone := c.resetTimerLocked()
+	c.mu.Unlock()
+
+	if host != nil {
+		_ = host.UpdateHUD(vmDone)
+	}
+}
+
 // OnStage2Trigger toggles the stationary cursor-monitor Stage 2 HUD pill open or closed.
 // If the HUD is already open on another display and the user moved their pointer to a different
 // monitor before summoning, it seamlessly relocates the HUD onto the pointer's current display.
 func (c *Controller) OnStage2Trigger() {
 	c.mu.Lock()
+	if c.processing {
+		c.mu.Unlock()
+		return
+	}
 	wp := c.wp
 	host := c.host
 	if c.active {
@@ -120,7 +330,7 @@ func (c *Controller) OnStage2Trigger() {
 		newSpawnID, newSpawnBounds := resolveCursorMonitor(cursor, hasCursor, monitorsCopy)
 
 		c.mu.Lock()
-		if !c.active || c.sessionID != prevSid {
+		if c.processing || !c.active || c.sessionID != prevSid {
 			c.mu.Unlock()
 			return
 		}
@@ -150,7 +360,7 @@ func (c *Controller) OnStage2Trigger() {
 	}
 	c.mu.Unlock()
 
-	if wp == nil || host == nil {
+	if wp == nil || host == nil || wp.IsTuningBusy() {
 		return
 	}
 	// Snapshot engine/OS/UI state outside Controller.mu so c.mu never nests over
@@ -169,6 +379,10 @@ func (c *Controller) OnStage2Trigger() {
 	}
 
 	c.mu.Lock()
+	if c.processing {
+		c.mu.Unlock()
+		return
+	}
 	if c.active {
 		c.closeLocked()
 		c.mu.Unlock()
@@ -211,7 +425,11 @@ func (c *Controller) OnStage2Trigger() {
 // OnStage2Key handles a single key press while Stage 2 HUD is active.
 func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 	c.mu.Lock()
-	if !c.active {
+	if !c.active || c.processing {
+		c.mu.Unlock()
+		return
+	}
+	if c.wp != nil && c.wp.IsTuningBusy() {
 		c.mu.Unlock()
 		return
 	}
@@ -258,18 +476,18 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 
 	// 2. Positional 3x3 Crop Anchor + Auto (G)
 	if anchor, isCrop := keymap.CropAnchorForKey(key); isCrop {
-		focusActive := c.wp != nil && c.wp.IsFocusModeActive()
-		if !focusActive {
-			c.applyOptimisticAnchorLocked(target, anchor)
+		focusActive := c.wp == nil || c.wp.IsFocusModeActive()
+		if focusActive {
+			vmCopy := c.resetTimerLocked()
+			host := c.host
+			c.mu.Unlock()
+			if host != nil {
+				_ = host.UpdateHUD(vmCopy)
+			}
+			return
 		}
-		vmCopy := c.resetTimerLocked()
-		c.mu.Unlock()
-		if !focusActive && c.wp != nil {
-			c.wp.SetCropAnchor(target, anchor)
-		}
-		if c.host != nil {
-			_ = c.host.UpdateHUD(vmCopy)
-		}
+		statusTxt := c.processingStatusText()
+		c.executeOpenSessionBlockingTuningLocked(target, false, anchor, statusTxt)
 		return
 	}
 
@@ -293,6 +511,32 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		return
 	}
 
+	if action == keymap.ActionFrame {
+		if c.wp == nil || c.wp.IsFocusModeActive() || !c.wp.IsFrameToggleAllowed() {
+			vmCopy := c.resetTimerLocked()
+			host := c.host
+			c.mu.Unlock()
+			if host != nil {
+				_ = host.UpdateHUD(vmCopy)
+			}
+			return
+		}
+		if !c.willAnyMonitorToggleFrameLocked(target) {
+			vmCopy := c.resetTimerLocked()
+			host := c.host
+			wp := c.wp
+			c.mu.Unlock()
+			wp.DispatchToggleVirtualFrame(target)
+			if host != nil {
+				_ = host.UpdateHUD(vmCopy)
+			}
+			return
+		}
+		statusTxt := c.processingStatusText()
+		c.executeOpenSessionBlockingTuningLocked(target, true, 0, statusTxt)
+		return
+	}
+
 	// Repeatable in-pill action: unlock immediately, dispatch wallpaper transition FIRST
 	// with zero GDI/HUD wait, and refresh the optimistic HUD pill outside c.mu.
 	c.applyOptimisticActionLocked(action, target)
@@ -308,7 +552,7 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 // OnOutsideClick dismisses the HUD immediately when the user clicks outside the pill.
 func (c *Controller) OnOutsideClick() {
 	c.mu.Lock()
-	if c.active {
+	if c.active && !c.processing {
 		c.closeLocked()
 	}
 	c.mu.Unlock()
@@ -317,7 +561,7 @@ func (c *Controller) OnOutsideClick() {
 // OnAppFocusChanged dismisses the HUD immediately on Alt+Tab / Cmd+Tab.
 func (c *Controller) OnAppFocusChanged() {
 	c.mu.Lock()
-	if c.active {
+	if c.active && !c.processing {
 		c.closeLocked()
 	}
 	c.mu.Unlock()
@@ -326,6 +570,10 @@ func (c *Controller) OnAppFocusChanged() {
 // Close forcefully disarms Stage 2 (used on service shutdown).
 func (c *Controller) Close() {
 	c.mu.Lock()
+	c.sessionID++
+	c.processing = false
+	c.vm.Processing = false
+	c.vm.StatusText = ""
 	if c.active {
 		c.closeLocked()
 	}
@@ -534,7 +782,7 @@ func (c *Controller) scheduleTickLocked(sid uint64) {
 
 func (c *Controller) onCountdownTick(sid uint64) {
 	c.mu.Lock()
-	if !c.active || c.sessionID != sid {
+	if !c.active || c.processing || c.sessionID != sid {
 		c.mu.Unlock()
 		return
 	}

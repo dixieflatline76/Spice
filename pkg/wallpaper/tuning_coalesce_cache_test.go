@@ -820,3 +820,115 @@ func TestApplyTuningAndWait_NeverWakesPrematurelyOnPriorAsyncTuning(t *testing.T
 	mc.mu.RUnlock()
 	assert.Equal(t, provider.AnchorBottomRight, gotAnchor)
 }
+
+func TestPlugin_BlockingFrameAndAnchorWait_BusyCountAndAllDisplaysConvergence(t *testing.T) {
+	mc0, mockStore0, _, mockIP0, _, cfg, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mc1, mockStore1, mockOS1, mockIP1, _, _, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mc1.ID = 1
+	mc1.Monitor.ID = 1
+	mockOS1.On("SetWallpaper", mock.Anything, 1).Return(nil).Maybe()
+
+	mockStore0.On("SetTuningOptions", "test_tune_img", "320x180", mock.Anything).Return(true)
+	mockStore1.On("SetTuningOptions", "test_tune_img", "320x180", mock.Anything).Return(true)
+	mockIP0.On("CheckCompatibility", mock.Anything, mock.Anything, 320, 180).Return(nil)
+	mockIP1.On("CheckCompatibility", mock.Anything, mock.Anything, 320, 180).Return(nil)
+
+	fitEntered := make(chan struct{})
+	releaseFit := make(chan struct{})
+	mockIP0.On("FitImage", mock.Anything, mock.Anything, 320, 180, mock.Anything).
+		Run(func(mock.Arguments) {
+			select {
+			case <-fitEntered:
+			default:
+				close(fitEntered)
+			}
+			<-releaseFit
+		}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil)
+	mockIP1.On("FitImage", mock.Anything, mock.Anything, 320, 180, mock.Anything).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil)
+
+	wp := &Plugin{
+		cfg:          cfg,
+		imgProcessor: mockIP0,
+		Monitors: map[int]*MonitorController{
+			0: mc0,
+			1: mc1,
+		},
+	}
+
+	// Verify withDefaultTuningTimeout handles nil, no-deadline, and explicit-deadline contexts
+	nilCtx, nilCancel := withDefaultTuningTimeout(nil) //nolint:staticcheck // SA1012: defensive nil-context guard test
+	_, hasNilDL := nilCtx.Deadline()
+	assert.True(t, hasNilDL)
+	nilCancel()
+	explicitCtx, explicitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer explicitCancel()
+	gotCtx, noopCancel := withDefaultTuningTimeout(explicitCtx)
+	assert.Equal(t, explicitCtx, gotCtx)
+	noopCancel()
+
+	var nilWP *Plugin
+	assert.False(t, nilWP.IsTuningBusy())
+	assert.False(t, nilWP.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{}))
+	assert.False(t, nilWP.ToggleVirtualFrameAndWait(context.Background(), 0))
+	assert.False(t, nilWP.SetCropAnchorAndWait(context.Background(), 0, provider.AnchorAuto))
+	assert.NotEmpty(t, wp.ProcessingStatusText())
+	assert.False(t, wp.SetCropAnchorAndWait(context.Background(), 0, provider.CropAnchor(999)))
+	assert.False(t, wp.SetCropAnchorAndWait(context.Background(), 99, provider.AnchorAuto))
+	assert.False(t, wp.ToggleVirtualFrameAndWait(context.Background(), 99))
+
+	emptyWP := &Plugin{cfg: cfg, imgProcessor: mockIP0, Monitors: map[int]*MonitorController{}}
+	assert.False(t, emptyWP.ToggleVirtualFrameAndWait(context.Background(), -1))
+	assert.False(t, emptyWP.SetCropAnchorAndWait(context.Background(), -1, provider.AnchorAuto))
+
+	mc0.Start()
+	mc1.Start()
+	defer mc0.Stop()
+	defer mc1.Stop()
+
+	// Buffer a pre-tuning command on mc0.Commands before ToggleVirtualFrameAndWait to verify preTuningCmdDrain
+	mc0.Commands <- CmdPauseOn
+
+	// 1. Single-monitor ToggleVirtualFrameAndWait raises IsTuningBusy() while mid-flight
+	frameRes := make(chan bool, 1)
+	go func() {
+		frameRes <- wp.ToggleVirtualFrameAndWait(context.Background(), 0)
+	}()
+	<-fitEntered
+	assert.True(t, wp.IsTuningBusy(), "IsTuningBusy must be true while reprocess is running")
+	close(releaseFit)
+	require.True(t, <-frameRes)
+	assert.False(t, wp.IsTuningBusy(), "IsTuningBusy must clear once reprocess returns")
+	mc0.mu.RLock()
+	pausedAfterDrain := mc0.State.Paused
+	mc0.mu.RUnlock()
+	assert.True(t, pausedAfterDrain, "pre-queued command on mc.Commands must execute before tuning request")
+
+	// 2. All-Displays (-1) ToggleVirtualFrameAndWait converges Monitor 1 ON (Monitor 0 was already ON)
+	require.True(t, wp.ToggleVirtualFrameAndWait(context.Background(), -1))
+	// And second All-Displays (-1) turns both OFF
+	require.True(t, wp.ToggleVirtualFrameAndWait(context.Background(), -1))
+
+	// 3. Single and All-Displays SetCropAnchorAndWait apply synchronously
+	require.True(t, wp.SetCropAnchorAndWait(explicitCtx, 0, provider.AnchorTopLeft))
+	require.True(t, wp.SetCropAnchorAndWait(context.Background(), -1, provider.AnchorBottomRight))
+
+	// 4. SmartFitOff & FocusMode guards return false cleanly
+	cfg.SetSmartFitMode(SmartFitOff)
+	assert.False(t, wp.ToggleVirtualFrameAndWait(context.Background(), 0))
+	cfg.SetSmartFitMode(SmartFitNormal)
+
+	wp.focusModeActive.Store(true)
+	assert.False(t, wp.ToggleVirtualFrameAndWait(context.Background(), 0))
+	assert.False(t, wp.SetCropAnchorAndWait(context.Background(), 0, provider.AnchorAuto))
+	mc0.Commands <- CmdFocusModeOn
+	assert.False(t, mc0.ApplyAnchorAndWait(context.Background(), provider.AnchorAuto))
+	wp.focusModeActive.Store(false)
+
+	// 5. resizeWithContext canceled context returns nil without leaking its worker goroutine
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	rz := &resizer{resampler: imaging.Lanczos}
+	assert.Nil(t, rz.resizeWithContext(canceledCtx, image.NewNRGBA(image.Rect(0, 0, 1200, 1200)), 800, 600))
+}

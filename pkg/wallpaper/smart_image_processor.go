@@ -454,7 +454,7 @@ func (r *resizer) Resize(img image.Image, width, height uint) image.Image {
 
 // resizeWithContext performs the resize operation with context awareness.
 func (r *resizer) resizeWithContext(ctx context.Context, img image.Image, width, height uint) image.Image {
-	resultChan := make(chan image.Image)
+	resultChan := make(chan image.Image, 1)
 
 	go func() {
 		//nolint:gosec // G115: integer overflow conversion (uint -> int). Images > 2B pixels unlikely.

@@ -466,3 +466,208 @@ func TestController_Stage1WhileHUDActiveAndCrossMonitorRelocation(t *testing.T) 
 	raceCtrl.OnStage2Trigger()
 	assert.False(t, cursorHost.Stage2Armed)
 }
+
+type emptyStatusPort struct {
+	*fakehost.SpyWallpaperPort
+}
+
+func (p *emptyStatusPort) ProcessingStatusText() string { return "" }
+
+func TestController_ProcessingLockout_CrossDisplayStayInPlaceAndClosedStage1Popup(t *testing.T) {
+	host := fakehost.NewFakeHost()
+	host.Cursor = image.Pt(500, 500) // Cursor on Display 1 (Monitor 0)
+	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
+	wp.StatusText = "Processing, please wait..."
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 13, 30, 0, 0, time.UTC))
+	ctrl := New(host, wp, clk)
+
+	// 1. Open Hover Card on Display 1 (Monitor 0), Tab twice to target unlocked Display 3 (Monitor 2), and hit F:
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+
+	ctrl.OnStage2Key(keymap.KeyTab) // Target -> Monitor 1
+	ctrl.OnStage2Key(keymap.KeyTab) // Target -> Monitor 2 (unlocked, unframed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.FrameActive)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	wp.BlockTuning = func(method string, monitorID, _ int) bool {
+		assert.Equal(t, "Frame", method)
+		assert.Equal(t, 2, monitorID)
+		close(entered)
+		<-release
+		return true
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctrl.OnStage2Key(keymap.KeyFrame)
+	}()
+	<-entered
+
+	// Hover Card stays on Display 1 (SpawnMonitorID == 0), grays out in place with StatusText, and freezes bar at 1.0
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	assert.True(t, host.LastVM.Processing)
+	assert.Equal(t, "Processing, please wait...", host.LastVM.StatusText)
+	assert.Equal(t, 1.0, host.LastVM.IdleFraction)
+
+	// Moving cursor to Display 2 and tapping Left Ctrl+Alt MUST DO NOTHING (no relocation, no close, no 2nd HUD)
+	host.Cursor = image.Pt(2500, 500)
+	ctrl.OnStage2Trigger()
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID, "Hover Card must never jump to Display 2 while processing")
+
+	// Tapping Left Ctrl+Alt on Display 1, clicking outside, switching focus, or spamming keys/chords MUST DO NOTHING
+	host.Cursor = image.Pt(500, 500)
+	ctrl.OnStage2Trigger()
+	ctrl.OnOutsideClick()
+	ctrl.OnAppFocusChanged()
+	ctrl.OnStage2Key(keymap.KeyNext)
+	ctrl.OnStage2Key(keymap.KeyPrev)
+	ctrl.OnStage2Key(keymap.KeyTab)
+	ctrl.OnStage2Key(keymap.KeyFrame)
+	ctrl.OnStage2Key(keymap.KeyGridTL)
+	ctrl.OnStage2Key(keymap.KeyCommitClose)
+	ctrl.OnStage1Action(keymap.ActionNext)
+	assert.Len(t, wp.GetCalls(), 1, "zero commands may queue while Processing lockout is active")
+
+	// Advancing clock 20s mid-processing MUST NOT auto-close the Hover Card
+	clk.Advance(20 * time.Second)
+	assert.True(t, host.Stage2Armed)
+	assert.True(t, host.LastVM.Processing)
+
+	// Release framing -> Hover Card remains on Display 1 with Target=Display 3 updated, un-grayed, and countdown restarted
+	close(release)
+	<-done
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.Processing)
+	assert.Empty(t, host.LastVM.StatusText)
+	assert.True(t, host.LastVM.FrameActive)
+
+	// Failed anchor reprocess (applied == false) un-grays cleanly without mutating ActiveAnchor
+	wp.BlockTuning = func(string, int, int) bool { return false }
+	prevAnchor := host.LastVM.ActiveAnchor
+	ctrl.OnStage2Key(keymap.KeyGridTR)
+	assert.False(t, host.LastVM.Processing)
+	assert.Equal(t, prevAnchor, host.LastVM.ActiveAnchor)
+	wp.BlockTuning = nil
+
+	// While external Tune Image Popup is busy (wp.TuningBusy == true), shortcuts and Hover Card triggers are ignored
+	ctrl.Close()
+	wp.TuningBusy = true
+	ctrl.OnStage2Trigger()
+	assert.False(t, host.Stage2Armed)
+	callsBefore := len(wp.GetCalls())
+	ctrl.OnStage1Action(keymap.ActionNext)
+	assert.Len(t, wp.GetCalls(), callsBefore)
+	wp.TuningBusy = false
+
+	// 2. Closed-HUD single-display Stage 1 ActionFrame pops processing Hover Card and auto-dismisses on completion
+	singleHost := fakehost.NewFakeHost()
+	singleWP := fakehost.NewSpyWallpaperPort(sampleMonitors()[0])
+	singleCtrl := New(singleHost, singleWP, clk)
+
+	s1Entered := make(chan struct{})
+	s1Release := make(chan struct{})
+	singleWP.BlockTuning = func(string, int, int) bool {
+		close(s1Entered)
+		<-s1Release
+		return true
+	}
+	s1Done := make(chan struct{})
+	go func() {
+		defer close(s1Done)
+		singleCtrl.OnStage1Action(keymap.ActionFrame)
+	}()
+	<-s1Entered
+	assert.True(t, singleHost.Stage2Armed, "closed-HUD Stage 1 Frame must pop processing Hover Card")
+	assert.True(t, singleHost.LastVM.Processing)
+	singleCtrl.OnStage2Trigger() // ignored while processing
+	assert.True(t, singleHost.Stage2Armed)
+
+	close(s1Release)
+	<-s1Done
+	assert.False(t, singleHost.Stage2Armed, "temporary processing Hover Card must auto-dismiss once finished")
+
+	// Aspect-locked single-display Stage 1 Frame dispatches notification path without popping stuck overlay
+	lockedWP := fakehost.NewSpyWallpaperPort(sampleMonitors()[1]) // FrameActive=true, LockFrame=true
+	lockedCtrl := New(singleHost, lockedWP, clk)
+	lockedCtrl.OnStage1Action(keymap.ActionFrame)
+	assert.False(t, singleHost.Stage2Armed)
+	require.Len(t, lockedWP.GetCalls(), 1)
+
+	// Open-HUD single-display Stage 1 ActionFrame reuses open session and keeps HUD open afterward
+	singleWP.BlockTuning = nil
+	singleCtrl.OnStage2Trigger()
+	require.True(t, singleHost.Stage2Armed)
+	singleCtrl.OnStage1Action(keymap.ActionFrame)
+	assert.True(t, singleHost.Stage2Armed)
+	assert.False(t, singleHost.LastVM.Processing)
+	assert.True(t, singleHost.LastVM.FrameActive)
+
+	// Close() mid-processing aborts session cleanly without resurrecting HUD on completion
+	closeEntered := make(chan struct{})
+	closeRelease := make(chan struct{})
+	singleWP.BlockTuning = func(string, int, int) bool {
+		close(closeEntered)
+		<-closeRelease
+		return true
+	}
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		singleCtrl.OnStage2Key(keymap.KeyGridMC)
+	}()
+	<-closeEntered
+	singleCtrl.Close()
+	assert.False(t, singleHost.Stage2Armed)
+	close(closeRelease)
+	<-closeDone
+	assert.False(t, singleHost.Stage2Armed)
+
+	// 3. Edge-case coverage: ArmErr rollback on closed-HUD Stage 1 Frame, FrameToggleAllow=false,
+	// empty StatusText fallback, FocusMode crop-anchor guard, and All-Displays (-1) all-locked guard
+	singleWP.BlockTuning = nil
+	singleHost.ArmErr = assert.AnError
+	singleCtrl.OnStage1Action(keymap.ActionFrame)
+	assert.False(t, singleHost.Stage2Armed, "ArmStage2AndShowHUD failure must roll back processing state")
+	singleHost.ArmErr = nil
+
+	singleWP.FrameToggleAllow = false
+	singleCtrl.OnStage1Action(keymap.ActionFrame)
+	assert.False(t, singleHost.Stage2Armed)
+	singleCtrl.OnStage2Trigger()
+	singleCtrl.OnStage2Key(keymap.KeyFrame)
+	assert.False(t, singleHost.LastVM.Processing)
+	singleWP.FocusModeActive = true
+	singleCtrl.OnStage2Key(keymap.KeyGridTL)
+	assert.False(t, singleHost.LastVM.Processing)
+	singleCtrl.Close()
+
+	fallbackPort := &emptyStatusPort{SpyWallpaperPort: fakehost.NewSpyWallpaperPort(sampleMonitors()[0])}
+	fallbackCtrl := New(singleHost, fallbackPort, clk)
+	fallbackCtrl.OnStage2Trigger()
+	fallbackCtrl.OnStage2Key(keymap.KeyFrame)
+	assert.True(t, singleHost.LastVM.FrameActive)
+	fallbackCtrl.Close()
+
+	allLockedWP := fakehost.NewSpyWallpaperPort(
+		native.MonitorSnapshot{ID: 0, Primary: true, Bounds: image.Rect(0, 0, 1920, 1080), FrameActive: true, LockFrame: true},
+		native.MonitorSnapshot{ID: 1, Primary: false, Bounds: image.Rect(1920, 0, 3840, 1080), FrameActive: true, LockFrame: true},
+	)
+	allLockedCtrl := New(singleHost, allLockedWP, clk)
+	allLockedCtrl.OnStage2Trigger()
+	allLockedCtrl.OnStage2Key(keymap.KeyDigit0) // Target = -1 (All Displays), all locked
+	allLockedCtrl.OnStage2Key(keymap.KeyFrame)
+	assert.False(t, singleHost.LastVM.Processing)
+	assert.True(t, singleHost.LastVM.FrameActive)
+	allLockedCtrl.Close()
+}

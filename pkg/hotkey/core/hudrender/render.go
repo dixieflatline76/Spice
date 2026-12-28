@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	PillLogicalWidth  = 348
-	PillLogicalHeight = 60
-	MiniMapWidth      = 84.0
-	MiniMapHeight     = 38.0
+	PillLogicalWidth          = 348
+	PillLogicalHeight         = 60
+	MiniMapWidth              = 84.0
+	MiniMapHeight             = 38.0
+	DefaultProcessingFallback = "Processing, please wait..."
 )
 
 // Palette defines Spice's theme-aware HUD colors matching ui/ui.go's Tune Image palette
@@ -135,10 +136,12 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	mmX := 12.0 * scale
 	mmY := 10.0 * scale
 	for i, r := range vm.MiniMapRects {
-		targeted := vm.TargetID == -1 || vm.TargetID == r.ID
+		targeted := !vm.Processing && (vm.TargetID == -1 || vm.TargetID == r.ID)
 		fill := pal.CellInactive
 		txt := pal.CellTextInact
-		if targeted {
+		if vm.Processing {
+			txt = pal.BadgeInactive
+		} else if targeted {
 			fill = pal.Accent
 			txt = pal.AccentText
 		}
@@ -169,7 +172,9 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 			anchorVal := keymap.AnchorTopLeft + idx
 			fill := pal.CellInactive
 			txt := pal.CellTextInact
-			if vm.ActiveAnchor == anchorVal {
+			if vm.Processing {
+				txt = pal.BadgeInactive
+			} else if vm.ActiveAnchor == anchorVal {
 				fill = pal.Accent
 				txt = pal.AccentText
 			}
@@ -187,7 +192,9 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	autoH := 18.0 * scale
 	autoFill := pal.CellInactive
 	autoTxt := pal.CellTextInact
-	if vm.ActiveAnchor == keymap.AnchorAuto || vm.ActiveAnchor == 0 {
+	if vm.Processing {
+		autoTxt = pal.BadgeInactive
+	} else if vm.ActiveAnchor == keymap.AnchorAuto || vm.ActiveAnchor == 0 {
 		autoFill = pal.Accent
 		autoTxt = pal.AccentText
 	}
@@ -202,19 +209,19 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	// Top row: Frame icon, Heart icon, Pause icon
 	badgeY := 12.0 * scale
 	frameCol := pal.BadgeInactive
-	if vm.FrameActive {
+	if !vm.Processing && vm.FrameActive {
 		frameCol = pal.Accent
 	}
 	drawFrameIcon(img, 206*scale, badgeY, 15*scale, 12*scale, frameCol, scale)
 
 	heartCol := pal.BadgeInactive
-	if vm.Favorited {
+	if !vm.Processing && vm.Favorited {
 		heartCol = pal.HeartActive
 	}
 	drawHeartIcon(img, 232*scale, badgeY, 13*scale, heartCol)
 
 	pauseCol := pal.BadgeInactive
-	if vm.Paused {
+	if !vm.Processing && vm.Paused {
 		pauseCol = pal.Accent
 	}
 	drawPauseIcon(img, 256*scale, badgeY, 11*scale, 12*scale, pauseCol, scale)
@@ -231,18 +238,37 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 		}
 		targetChip = fmt.Sprintf("#%d", slot)
 	}
+	targetChipCol := pal.Accent
+	chipTxtCol := pal.CellTextInact
+	if vm.Processing {
+		targetChipCol = pal.BadgeInactive
+		chipTxtCol = pal.BadgeInactive
+	}
 	drawRoundedRect(img, 294*scale, 9*scale, 40*scale, 17*scale, 4*scale, pal.CellInactive, pal.Border, 0.8*scale)
-	drawCenteredText(img, badgePt, targetChip, 314*scale, 17.5*scale, pal.Accent)
+	drawCenteredText(img, badgePt, targetChip, 314*scale, 17.5*scale, targetChipCol)
 
 	// Bottom row: compact universal keycap chips ("TAB" / "F" / "SPC")
 	chipY := 32.0 * scale
 	chipH := 15.0 * scale
-	drawKeyChip(img, badgePt, 206*scale, chipY, 34*scale, chipH, "TAB", pal, scale)
-	drawKeyChip(img, badgePt, 245*scale, chipY, 24*scale, chipH, "F", pal, scale)
-	drawKeyChip(img, badgePt, 274*scale, chipY, 24*scale, chipH, "P", pal, scale)
-	drawKeyChip(img, badgePt, 303*scale, chipY, 31*scale, chipH, "SPC", pal, scale)
+	drawKeyChipWithTextCol(img, badgePt, 206*scale, chipY, 34*scale, chipH, "TAB", pal, chipTxtCol, scale)
+	drawKeyChipWithTextCol(img, badgePt, 245*scale, chipY, 24*scale, chipH, "F", pal, chipTxtCol, scale)
+	drawKeyChipWithTextCol(img, badgePt, 274*scale, chipY, 24*scale, chipH, "P", pal, chipTxtCol, scale)
+	drawKeyChipWithTextCol(img, badgePt, 303*scale, chipY, 31*scale, chipH, "SPC", pal, chipTxtCol, scale)
 
-	// 5. Bottom 2px countdown hairline (drains from full width to 0)
+	// 4b. Blocking Processing Overlay (dims controls behind a translucent scrim + centered status message)
+	if vm.Processing {
+		inset := 1.4 * scale
+		scrimCol := color.NRGBA{R: 22, G: 22, B: 27, A: 204}
+		statusTxtCol := color.NRGBA{R: 242, G: 242, B: 247, A: 255}
+		if !vm.DarkTheme {
+			scrimCol = color.NRGBA{R: 242, G: 242, B: 246, A: 212}
+			statusTxtCol = color.NRGBA{R: 30, G: 30, B: 35, A: 255}
+		}
+		drawRoundedRect(img, inset, inset, float64(w)-2*inset, float64(h)-2*inset, 12.6*scale, scrimCol, color.NRGBA{}, 0)
+		drawFittedStatusText(img, scale, vm.StatusText, float64(w)*0.5, float64(h)*0.46, float64(w)-28*scale, statusTxtCol)
+	}
+
+	// 5. Bottom 2px countdown hairline (full Warm Amber bar while Processing, drains to 0 when idle)
 	barH := max(2, int(math.Round(2*scale)))
 	barPadX := int(math.Round(16 * scale))
 	barMaxW := w - 2*barPadX
@@ -250,6 +276,9 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	if barMaxW > 0 {
 		fillSolidRect(img, barPadX, barY, barMaxW, barH, pal.BarTrack)
 		frac := vm.IdleFraction
+		if vm.Processing {
+			frac = 1.0
+		}
 		if frac < 0 {
 			frac = 0
 		}
@@ -265,9 +294,9 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	return img
 }
 
-func drawKeyChip(img *image.RGBA, ptSize, x, y, w, h float64, label string, pal Palette, scale float64) {
+func drawKeyChipWithTextCol(img *image.RGBA, ptSize, x, y, w, h float64, label string, pal Palette, txtCol color.NRGBA, scale float64) {
 	drawRoundedRect(img, x, y, w, h, 3*scale, pal.CellInactive, pal.Border, 0.7*scale)
-	drawCenteredText(img, ptSize, label, x+w*0.5, y+h*0.5, pal.CellTextInact)
+	drawCenteredText(img, ptSize, label, x+w*0.5, y+h*0.5, txtCol)
 }
 
 func drawFrameIcon(img *image.RGBA, x, y, w, h float64, c color.NRGBA, scale float64) {
@@ -353,6 +382,53 @@ func fillSolidRect(img *image.RGBA, rx, ry, rw, rh int, c color.NRGBA) {
 			blendPixel(img, px, py, c)
 		}
 	}
+}
+
+func faceSupportsAllRunes(face font.Face, s string) bool {
+	for _, r := range s {
+		if _, _, ok := face.GlyphBounds(r); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func drawFittedStatusText(img *image.RGBA, scale float64, rawText string, cx, cy, maxWidth float64, c color.NRGBA) {
+	fontFaceMu.Lock()
+	defer fontFaceMu.Unlock()
+
+	probeFace := getCachedFaceLocked(10.5 * scale)
+	if probeFace == nil {
+		return
+	}
+	text := rawText
+	if text == "" || !faceSupportsAllRunes(probeFace, text) {
+		text = DefaultProcessingFallback
+	}
+
+	selectedFace := probeFace
+	for _, basePt := range []float64{10.5, 9.5, 8.5, 7.5} {
+		selectedFace = getCachedFaceLocked(basePt * scale)
+		_, adv := font.BoundString(selectedFace, text)
+		if float64(adv)/64.0 <= maxWidth || maxWidth <= 0 {
+			break
+		}
+	}
+
+	bounds, adv := font.BoundString(selectedFace, text)
+	textW := float64(adv) / 64.0
+	ascent := float64(-bounds.Min.Y) / 64.0
+	descent := float64(bounds.Max.Y) / 64.0
+	dotX := cx - textW*0.5
+	dotY := cy + (ascent-descent)*0.5
+
+	d := &font.Drawer{
+		Dst:  img,
+		Src:  image.NewUniform(c),
+		Face: selectedFace,
+		Dot:  fixed.P(int(math.Round(dotX)), int(math.Round(dotY))),
+	}
+	d.DrawString(text)
 }
 
 func drawCenteredText(img *image.RGBA, ptSize float64, text string, cx, cy float64, c color.NRGBA) {

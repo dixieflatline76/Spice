@@ -102,6 +102,8 @@ Once the quick bar appears, tap plain single keys with your left hand:
 | **`I` / `O` / `H`** | Open Info Page / Open Preferences / Toggle Focus Mode *(closes bar)* |
 | **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after the idle delay — configurable 2.0s–5.0s, default 3.5s)* |
 
+> **Note:** While Spice re-renders a Virtual Museum Frame toggle (**`F`**/**`M`**, or **`Ctrl` + `Alt` + `M`** / **`⌃` + `⌘` + `M`** on single-display setups) or Crop Anchor adjustment on high-resolution archival wallpapers, the Quick Bar stays pinned in a dimmed **"Processing, please wait..."** state and ignores additional shortcut inputs until reprocessing finishes.
+
 ### Customizing Shortcuts
 Open **Preferences → App → Shortcuts** to:
 - Disable all global shortcuts, or disable only the floating per-display quick bar.

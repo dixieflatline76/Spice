@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"context"
 	"image"
 	"testing"
 
@@ -15,6 +16,8 @@ type spyEngine struct {
 	focusActive  bool
 	focusAllowed bool
 	frameAllowed bool
+	tuningBusy   bool
+	statusText   string
 	calls        []string
 	lastAnchor   provider.CropAnchor
 	lastID       int
@@ -24,6 +27,8 @@ func (s *spyEngine) SnapshotHUDMonitors() []wallpaper.HUDMonitorSnapshot { retur
 func (s *spyEngine) IsFocusModeActive() bool                             { return s.focusActive }
 func (s *spyEngine) IsFocusModeAllowed() bool                            { return s.focusAllowed }
 func (s *spyEngine) IsFrameToggleShortcutAllowed() bool                  { return s.frameAllowed }
+func (s *spyEngine) IsTuningBusy() bool                                  { return s.tuningBusy }
+func (s *spyEngine) ProcessingStatusText() string                        { return s.statusText }
 func (s *spyEngine) SetNextWallpaper(id int, force bool) {
 	s.lastID = id
 	s.calls = append(s.calls, "next")
@@ -50,10 +55,21 @@ func (s *spyEngine) DispatchToggleVirtualFrame(id int) {
 	s.lastID = id
 	s.calls = append(s.calls, "frame")
 }
+func (s *spyEngine) ToggleVirtualFrameAndWait(_ context.Context, id int) bool {
+	s.lastID = id
+	s.calls = append(s.calls, "frame_wait")
+	return true
+}
 func (s *spyEngine) SetCropAnchor(id int, a provider.CropAnchor) {
 	s.lastID = id
 	s.lastAnchor = a
 	s.calls = append(s.calls, "anchor")
+}
+func (s *spyEngine) SetCropAnchorAndWait(_ context.Context, id int, a provider.CropAnchor) bool {
+	s.lastID = id
+	s.lastAnchor = a
+	s.calls = append(s.calls, "anchor_wait")
+	return true
 }
 func (s *spyEngine) EvictTuningCaches()      { s.calls = append(s.calls, "evict") }
 func (s *spyEngine) SyncMonitors(force bool) { s.calls = append(s.calls, "sync") }
@@ -68,6 +84,8 @@ func TestWallpaperExecutor_AllMethodsAndTheme(t *testing.T) {
 	eng := &spyEngine{
 		focusAllowed: true,
 		frameAllowed: true,
+		tuningBusy:   true,
+		statusText:   "Wird verarbeitet, bitte warten...",
 		snaps: []wallpaper.HUDMonitorSnapshot{
 			{ID: 0, Name: "Main", Primary: true, Bounds: image.Rect(0, 0, 1920, 1080), ActiveAnchor: provider.AnchorTopLeft, FrameActive: true},
 		},
@@ -78,6 +96,10 @@ func TestWallpaperExecutor_AllMethodsAndTheme(t *testing.T) {
 	assert.False(t, exec.IsFocusModeActive())
 	assert.True(t, exec.IsFocusModeAllowed())
 	assert.True(t, exec.IsFrameToggleAllowed())
+	assert.True(t, exec.IsTuningBusy())
+	assert.Equal(t, "Wird verarbeitet, bitte warten...", exec.ProcessingStatusText())
+	eng.statusText = ""
+	assert.Equal(t, "Processing, please wait...", exec.ProcessingStatusText())
 
 	snaps := exec.SnapshotHUDMonitors()
 	require.Len(t, snaps, 1)
@@ -92,14 +114,16 @@ func TestWallpaperExecutor_AllMethodsAndTheme(t *testing.T) {
 	exec.TriggerShuffle(-1)
 	exec.ViewCurrentImageOnWeb(0)
 	exec.DispatchToggleVirtualFrame(0)
+	assert.True(t, exec.ToggleVirtualFrameAndWait(0))
 	exec.SetCropAnchor(0, int(provider.AnchorBottomRight))
+	assert.True(t, exec.SetCropAnchorAndWait(0, int(provider.AnchorTopCenter)))
 	exec.EvictTuningCaches()
 	exec.SyncMonitors()
 	exec.ToggleFocusMode()
 	exec.OpenSettings()
 
-	assert.Equal(t, provider.AnchorBottomRight, eng.lastAnchor)
-	assert.Equal(t, []string{"next", "prev", "fav", "block", "pause", "shuffle", "info", "frame", "anchor", "evict", "sync", "focus", "settings"}, eng.calls)
+	assert.Equal(t, provider.AnchorTopCenter, eng.lastAnchor)
+	assert.Equal(t, []string{"next", "prev", "fav", "block", "pause", "shuffle", "info", "frame", "frame_wait", "anchor", "anchor_wait", "evict", "sync", "focus", "settings"}, eng.calls)
 
 	// Nil engine & nil theme & zero-struct safe defaults
 	assert.True(t, (&WallpaperExecutor{}).IsDarkTheme())
@@ -109,6 +133,10 @@ func TestWallpaperExecutor_AllMethodsAndTheme(t *testing.T) {
 	assert.False(t, nilExec.IsFocusModeActive())
 	assert.False(t, nilExec.IsFocusModeAllowed())
 	assert.False(t, nilExec.IsFrameToggleAllowed())
+	assert.False(t, nilExec.IsTuningBusy())
+	assert.Equal(t, "Processing, please wait...", nilExec.ProcessingStatusText())
+	assert.False(t, nilExec.ToggleVirtualFrameAndWait(0))
+	assert.False(t, nilExec.SetCropAnchorAndWait(0, 200))
 	nilExec.SetNextWallpaper(0)
 	nilExec.SetPreviousWallpaper(0)
 	nilExec.TriggerFavorite(0)

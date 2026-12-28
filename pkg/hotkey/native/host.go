@@ -61,6 +61,8 @@ type HUDViewModel struct {
 	Paused         bool
 	Favorited      bool
 	OutOfRangeBump bool
+	Processing     bool    // True while a blocking frame/crop reprocess is running
+	StatusText     string  // Localized status banner rendered over dimmed controls while Processing is true
 	IdleFraction   float64 // 1.0 -> 0.0 for the 2px bottom countdown hairline
 	IdleRemaining  time.Duration
 }
@@ -94,6 +96,8 @@ type WallpaperPort interface {
 	IsFocusModeActive() bool
 	IsFocusModeAllowed() bool
 	IsFrameToggleAllowed() bool
+	IsTuningBusy() bool
+	ProcessingStatusText() string
 	SetNextWallpaper(monitorID int)
 	SetPreviousWallpaper(monitorID int)
 	TriggerFavorite(monitorID int)
@@ -102,7 +106,9 @@ type WallpaperPort interface {
 	TriggerShuffle(monitorID int)
 	ViewCurrentImageOnWeb(monitorID int)
 	DispatchToggleVirtualFrame(monitorID int)
+	ToggleVirtualFrameAndWait(monitorID int) bool
 	SetCropAnchor(monitorID int, anchor int)
+	SetCropAnchorAndWait(monitorID int, anchor int) bool
 	EvictTuningCaches()
 	SyncMonitors()
 	ToggleFocusMode()

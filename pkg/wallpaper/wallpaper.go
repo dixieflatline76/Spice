@@ -86,6 +86,7 @@ type Plugin struct {
 	gateSuppressed     *util.SafeFlag // Set while ActivityGate holds rotation/downloads in pause
 	gate               *ActivityGate  // Decision engine for gaming/battery pausing
 	focusModeActive    atomic.Bool    // Set while Focus Mode holds neutral screen across all displays
+	tuningBusyCount    atomic.Int32   // Non-zero while a blocking frame/crop reprocess is actively running
 
 	// Session State (Local Navigation)
 	lastTriggeredSeenCount   int         // Anti-loop state
@@ -1147,16 +1148,31 @@ func (wp *Plugin) SetTuningOptions(monitorID int, opts provider.TuningOptions) {
 	}
 }
 
+// IsTuningBusy reports whether any blocking frame/crop tuning reprocess is currently active.
+func (wp *Plugin) IsTuningBusy() bool {
+	return wp != nil && wp.tuningBusyCount.Load() > 0
+}
+
+// ProcessingStatusText returns the localized status message displayed on the Hover Card while processing.
+func (wp *Plugin) ProcessingStatusText() string {
+	return i18n.T("Processing, please wait...")
+}
+
 // ApplyTuningOptionsAndWait dispatches tuning options to monitorID and waits for the actor
 // to finish processing (including early error/skip paths) without mutating callbacks.
 func (wp *Plugin) ApplyTuningOptionsAndWait(ctx context.Context, monitorID int, opts provider.TuningOptions) bool {
 	log.Debugf("ApplyTuningOptionsAndWait called for monitor %d, tuning %v", monitorID, opts)
+	if wp == nil {
+		return false
+	}
 	wp.monMu.RLock()
 	mc, ok := wp.Monitors[monitorID]
 	wp.monMu.RUnlock()
 	if !ok {
 		return false
 	}
+	wp.tuningBusyCount.Add(1)
+	defer wp.tuningBusyCount.Add(-1)
 	return mc.ApplyTuningAndWait(ctx, opts)
 }
 
@@ -1170,6 +1186,137 @@ func (wp *Plugin) SetCropAnchor(monitorID int, anchor provider.CropAnchor) {
 		return
 	}
 	wp.dispatch(monitorID, Command(anchor))
+}
+
+func withDefaultTuningTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), tuningApplyTimeout)
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		return context.WithTimeout(ctx, tuningApplyTimeout)
+	}
+	return ctx, func() {}
+}
+
+// SetCropAnchorAndWait applies a crop anchor to monitorID (or -1 for all displays)
+// and blocks until every targeted monitor actor completes reprocessing.
+func (wp *Plugin) SetCropAnchorAndWait(ctx context.Context, monitorID int, anchor provider.CropAnchor) bool {
+	if wp == nil || wp.IsFocusModeActive() {
+		return false
+	}
+	if anchor < provider.AnchorAuto || anchor > provider.AnchorBottomRight {
+		return false
+	}
+	ctx, cancel := withDefaultTuningTimeout(ctx)
+	defer cancel()
+
+	wp.tuningBusyCount.Add(1)
+	defer wp.tuningBusyCount.Add(-1)
+
+	if monitorID >= 0 {
+		wp.monMu.RLock()
+		mc, ok := wp.Monitors[monitorID]
+		wp.monMu.RUnlock()
+		if !ok || mc == nil {
+			return false
+		}
+		return mc.ApplyAnchorAndWait(ctx, anchor)
+	}
+
+	controllers := wp.sortedMonitorControllers()
+	if len(controllers) == 0 {
+		return false
+	}
+	var anyApplied atomic.Bool
+	var wg sync.WaitGroup
+	for _, mc := range controllers {
+		wg.Add(1)
+		go func(ctrl *MonitorController) {
+			defer wg.Done()
+			if ctrl.ApplyAnchorAndWait(ctx, anchor) {
+				anyApplied.Store(true)
+			}
+		}(mc)
+	}
+	wg.Wait()
+	return anyApplied.Load()
+}
+
+func (wp *Plugin) sortedMonitorControllers() []*MonitorController {
+	wp.monMu.RLock()
+	controllers := make([]*MonitorController, 0, len(wp.Monitors))
+	for _, mc := range wp.Monitors {
+		if mc != nil {
+			controllers = append(controllers, mc)
+		}
+	}
+	wp.monMu.RUnlock()
+
+	sort.Slice(controllers, func(i, j int) bool {
+		return controllers[i].ID < controllers[j].ID
+	})
+	return controllers
+}
+
+func (wp *Plugin) resolveAllDisplaysFrameModeAndNotify() ([]*MonitorController, int) {
+	controllers := wp.sortedMonitorControllers()
+	type monFrameSnap struct {
+		id         int
+		imgW, imgH int
+		monW, monH int
+		framed     bool
+	}
+	snaps := make([]monFrameSnap, 0, len(controllers))
+	anyUnframed := false
+	for _, mc := range controllers {
+		// Extract strictly scalar values and map lookups BEFORE releasing mc.mu.RLock()
+		// (provider.Image contains reference maps mutated in place by reprocessWithTuning).
+		mc.mu.RLock()
+		imgID := mc.State.CurrentImage.ID
+		imgW, imgH := mc.State.CurrentImage.Width, mc.State.CurrentImage.Height
+		monW, monH := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
+		var opts provider.TuningOptions
+		var autoFramed bool
+		if imgID != "" && monW > 0 && monH > 0 {
+			resKey := fmt.Sprintf("%dx%d", monW, monH)
+			opts = mc.State.CurrentImage.GetTuning(resKey)
+			autoFramed = mc.State.CurrentImage.ProcessingFlags["VirtualFramed:"+resKey]
+		}
+		mc.mu.RUnlock()
+
+		if imgID == "" || monW <= 0 || monH <= 0 {
+			continue
+		}
+		framed := opts.FrameOverride == provider.FrameOverrideForceOn ||
+			(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
+		if !framed {
+			anyUnframed = true
+		}
+		snaps = append(snaps, monFrameSnap{
+			id: mc.ID, imgW: imgW, imgH: imgH, monW: monW, monH: monH, framed: framed,
+		})
+	}
+
+	if len(snaps) == 0 || anyUnframed {
+		return controllers, 1
+	}
+
+	// Turning OFF across all displays: emit at most ONE combined refusal notification for locked monitors.
+	if wp.imgProcessor != nil && wp.manager != nil {
+		var lockedLabels []string
+		for _, s := range snaps {
+			if wp.imgProcessor.CheckCompatibility(s.imgW, s.imgH, s.monW, s.monH) != nil {
+				lockedLabels = append(lockedLabels, fmt.Sprintf("%d", s.id+1))
+			}
+		}
+		if len(lockedLabels) > 0 {
+			wp.manager.NotifyUser(
+				i18n.T("Virtual Museum Frame"),
+				i18n.Tf("Display {{.ID}}: Frame Required (Aspect Ratio)", map[string]any{"ID": strings.Join(lockedLabels, ", ")}),
+			)
+		}
+	}
+	return controllers, -1
 }
 
 // DispatchToggleVirtualFrame dispatches a serialized frame command to monitorID
@@ -1186,80 +1333,62 @@ func (wp *Plugin) DispatchToggleVirtualFrame(monitorID int) {
 		return
 	}
 	if monitorID == -1 {
-		wp.monMu.RLock()
-		controllers := make([]*MonitorController, 0, len(wp.Monitors))
-		for _, mc := range wp.Monitors {
-			if mc != nil {
-				controllers = append(controllers, mc)
-			}
-		}
-		wp.monMu.RUnlock()
-
-		sort.Slice(controllers, func(i, j int) bool {
-			return controllers[i].ID < controllers[j].ID
-		})
-
-		type monFrameSnap struct {
-			id         int
-			imgW, imgH int
-			monW, monH int
-			framed     bool
-		}
-		snaps := make([]monFrameSnap, 0, len(controllers))
-		anyUnframed := false
-		for _, mc := range controllers {
-			// Extract strictly scalar values and map lookups BEFORE releasing mc.mu.RLock()
-			// (provider.Image contains reference maps mutated in place by reprocessWithTuning).
-			mc.mu.RLock()
-			imgID := mc.State.CurrentImage.ID
-			imgW, imgH := mc.State.CurrentImage.Width, mc.State.CurrentImage.Height
-			monW, monH := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
-			var opts provider.TuningOptions
-			var autoFramed bool
-			if imgID != "" && monW > 0 && monH > 0 {
-				resKey := fmt.Sprintf("%dx%d", monW, monH)
-				opts = mc.State.CurrentImage.GetTuning(resKey)
-				autoFramed = mc.State.CurrentImage.ProcessingFlags["VirtualFramed:"+resKey]
-			}
-			mc.mu.RUnlock()
-
-			if imgID == "" || monW <= 0 || monH <= 0 {
-				continue
-			}
-			framed := opts.FrameOverride == provider.FrameOverrideForceOn ||
-				(opts.FrameOverride == provider.FrameOverrideInherit && autoFramed)
-			if !framed {
-				anyUnframed = true
-			}
-			snaps = append(snaps, monFrameSnap{
-				id: mc.ID, imgW: imgW, imgH: imgH, monW: monW, monH: monH, framed: framed,
-			})
-		}
-
-		if len(snaps) == 0 || anyUnframed {
+		_, mode := wp.resolveAllDisplaysFrameModeAndNotify()
+		if mode > 0 {
 			wp.dispatch(-1, CmdFrameOn)
-			return
+		} else {
+			wp.dispatch(-1, CmdFrameOff)
 		}
-
-		// Turning OFF across all displays: emit at most ONE combined refusal notification for locked monitors.
-		if wp.imgProcessor != nil && wp.manager != nil {
-			var lockedLabels []string
-			for _, s := range snaps {
-				if wp.imgProcessor.CheckCompatibility(s.imgW, s.imgH, s.monW, s.monH) != nil {
-					lockedLabels = append(lockedLabels, fmt.Sprintf("%d", s.id+1))
-				}
-			}
-			if len(lockedLabels) > 0 {
-				wp.manager.NotifyUser(
-					i18n.T("Virtual Museum Frame"),
-					i18n.Tf("Display {{.ID}}: Frame Required (Aspect Ratio)", map[string]any{"ID": strings.Join(lockedLabels, ", ")}),
-				)
-			}
-		}
-		wp.dispatch(-1, CmdFrameOff)
 		return
 	}
 	wp.dispatch(monitorID, CmdToggleFrame)
+}
+
+// ToggleVirtualFrameAndWait toggles Virtual Frame on monitorID (or -1 for uniform All Displays
+// convergence) and blocks until every targeted monitor actor completes reprocessing.
+func (wp *Plugin) ToggleVirtualFrameAndWait(ctx context.Context, monitorID int) bool {
+	if wp == nil || !wp.IsFrameToggleShortcutAllowed() || wp.IsFocusModeActive() {
+		return false
+	}
+	if wp.cfg != nil && wp.cfg.GetSmartFitMode() == SmartFitOff {
+		if wp.manager != nil {
+			wp.manager.NotifyUser(i18n.T("Virtual Museum Frame"), i18n.T("Enable Smart Fit to use Virtual Framing"))
+		}
+		return false
+	}
+	ctx, cancel := withDefaultTuningTimeout(ctx)
+	defer cancel()
+
+	wp.tuningBusyCount.Add(1)
+	defer wp.tuningBusyCount.Add(-1)
+
+	if monitorID >= 0 {
+		wp.monMu.RLock()
+		mc, ok := wp.Monitors[monitorID]
+		wp.monMu.RUnlock()
+		if !ok || mc == nil {
+			return false
+		}
+		return mc.ApplyFrameModeAndWait(ctx, 0)
+	}
+
+	controllers, mode := wp.resolveAllDisplaysFrameModeAndNotify()
+	if len(controllers) == 0 {
+		return false
+	}
+	var anyApplied atomic.Bool
+	var wg sync.WaitGroup
+	for _, mc := range controllers {
+		wg.Add(1)
+		go func(ctrl *MonitorController) {
+			defer wg.Done()
+			if ctrl.ApplyFrameModeAndWait(ctx, mode) {
+				anyApplied.Store(true)
+			}
+		}(mc)
+	}
+	wg.Wait()
+	return anyApplied.Load()
 }
 
 // EvictTuningCaches dispatches CmdEvictTuningCache to all monitors so decoded master buffers

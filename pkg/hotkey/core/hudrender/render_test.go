@@ -118,3 +118,37 @@ func TestRenderPill_ConcurrentCachedFontFaces_ThreadSafe(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRenderPill_ProcessingOverlayDimsControlsFitsLongTextAndFallbacksCJK(t *testing.T) {
+	normalVM := sampleHUDViewModel(true, keymap.AnchorTopLeft, 0.2)
+	imgNormal := RenderPill(normalVM, 1.0)
+
+	busyVM := normalVM
+	busyVM.Processing = true
+	busyVM.StatusText = "Traitement en cours, veuillez patienter..."
+	imgBusy := RenderPill(busyVM, 1.0)
+	assert.NotEqual(t, imgNormal.Pix, imgBusy.Pix)
+
+	// While Processing is true, bottom bar renders full 100% Warm Amber even if IdleFraction was 0.2
+	barY := PillLogicalHeight - 3
+	rightBarX := PillLogicalWidth - 24
+	assert.Less(t, imgNormal.RGBAAt(rightBarX, barY).R, uint8(100))
+	assert.Greater(t, imgBusy.RGBAAt(rightBarX, barY).R, uint8(200))
+
+	// Light theme + CJK StatusText falls back cleanly to DefaultProcessingFallback without tofu boxes
+	lightCJK := sampleHUDViewModel(false, keymap.AnchorAuto, 0.5)
+	lightCJK.Processing = true
+	lightCJK.StatusText = "正在處理，請稍候..."
+	imgLightCJK := RenderPill(lightCJK, 1.5)
+
+	lightEmpty := lightCJK
+	lightEmpty.StatusText = ""
+	imgLightEmpty := RenderPill(lightEmpty, 1.5)
+	assert.Equal(t, imgLightCJK.Pix, imgLightEmpty.Pix, "CJK text missing from gobold.TTF must fall back to DefaultProcessingFallback")
+
+	// Very long Latin translation steps down through 10.5 -> 9.5 -> 8.5 -> 7.5pt cleanly
+	veryLong := busyVM
+	veryLong.StatusText = "Elaborazione di un capolavoro ad altissima risoluzione, attendere..."
+	imgVeryLong := RenderPill(veryLong, 1.0)
+	assert.NotNil(t, imgVeryLong)
+}

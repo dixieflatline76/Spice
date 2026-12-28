@@ -1,6 +1,7 @@
 package hotkey
 
 import (
+	"context"
 	"image"
 	"sync"
 	"sync/atomic"
@@ -222,19 +223,25 @@ func (s *stubActiveSource) IsFrameToggleShortcutAllowed() bool {
 	defer s.mu.Unlock()
 	return s.frameAllowed
 }
-func (s *stubActiveSource) SetNextWallpaper(int, bool)             {}
-func (s *stubActiveSource) SetPreviousWallpaper(int, bool)         {}
-func (s *stubActiveSource) TriggerFavorite(int)                    {}
-func (s *stubActiveSource) DeleteCurrentImage(int)                 {}
-func (s *stubActiveSource) TogglePauseMonitorAction(int)           {}
-func (s *stubActiveSource) TriggerShuffle(int)                     {}
-func (s *stubActiveSource) ViewCurrentImageOnWeb(int)              {}
-func (s *stubActiveSource) DispatchToggleVirtualFrame(int)         {}
-func (s *stubActiveSource) SetCropAnchor(int, provider.CropAnchor) {}
-func (s *stubActiveSource) EvictTuningCaches()                     {}
-func (s *stubActiveSource) SyncMonitors(bool)                      {}
-func (s *stubActiveSource) ToggleFocusMode() error                 { return nil }
-func (s *stubActiveSource) TriggerOpenSettings()                   {}
+func (s *stubActiveSource) IsTuningBusy() bool                                  { return false }
+func (s *stubActiveSource) ProcessingStatusText() string                        { return "" }
+func (s *stubActiveSource) SetNextWallpaper(int, bool)                          {}
+func (s *stubActiveSource) SetPreviousWallpaper(int, bool)                      {}
+func (s *stubActiveSource) TriggerFavorite(int)                                 {}
+func (s *stubActiveSource) DeleteCurrentImage(int)                              {}
+func (s *stubActiveSource) TogglePauseMonitorAction(int)                        {}
+func (s *stubActiveSource) TriggerShuffle(int)                                  {}
+func (s *stubActiveSource) ViewCurrentImageOnWeb(int)                           {}
+func (s *stubActiveSource) DispatchToggleVirtualFrame(int)                      {}
+func (s *stubActiveSource) ToggleVirtualFrameAndWait(context.Context, int) bool { return true }
+func (s *stubActiveSource) SetCropAnchor(int, provider.CropAnchor)              {}
+func (s *stubActiveSource) SetCropAnchorAndWait(context.Context, int, provider.CropAnchor) bool {
+	return true
+}
+func (s *stubActiveSource) EvictTuningCaches()     {}
+func (s *stubActiveSource) SyncMonitors(bool)      {}
+func (s *stubActiveSource) ToggleFocusMode() error { return nil }
+func (s *stubActiveSource) TriggerOpenSettings()   {}
 
 type countingFakeHost struct {
 	*fakehost.FakeHost

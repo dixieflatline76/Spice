@@ -1,6 +1,8 @@
 package adapters
 
 import (
+	"context"
+
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
@@ -12,6 +14,8 @@ type WallpaperEngine interface {
 	IsFocusModeActive() bool
 	IsFocusModeAllowed() bool
 	IsFrameToggleShortcutAllowed() bool
+	IsTuningBusy() bool
+	ProcessingStatusText() string
 	SetNextWallpaper(monitorID int, forceImmediate bool)
 	SetPreviousWallpaper(monitorID int, forceImmediate bool)
 	TriggerFavorite(monitorID int)
@@ -20,7 +24,9 @@ type WallpaperEngine interface {
 	TriggerShuffle(monitorID int)
 	ViewCurrentImageOnWeb(monitorID int)
 	DispatchToggleVirtualFrame(monitorID int)
+	ToggleVirtualFrameAndWait(ctx context.Context, monitorID int) bool
 	SetCropAnchor(monitorID int, anchor provider.CropAnchor)
+	SetCropAnchorAndWait(ctx context.Context, monitorID int, anchor provider.CropAnchor) bool
 	EvictTuningCaches()
 	SyncMonitors(force bool)
 	ToggleFocusMode() error
@@ -92,6 +98,19 @@ func (e *WallpaperExecutor) IsFrameToggleAllowed() bool {
 	return e.engine != nil && e.engine.IsFrameToggleShortcutAllowed()
 }
 
+func (e *WallpaperExecutor) IsTuningBusy() bool {
+	return e.engine != nil && e.engine.IsTuningBusy()
+}
+
+func (e *WallpaperExecutor) ProcessingStatusText() string {
+	if e.engine != nil {
+		if txt := e.engine.ProcessingStatusText(); txt != "" {
+			return txt
+		}
+	}
+	return "Processing, please wait..."
+}
+
 func (e *WallpaperExecutor) SetNextWallpaper(monitorID int) {
 	if e.engine != nil {
 		e.engine.SetNextWallpaper(monitorID, true)
@@ -140,10 +159,24 @@ func (e *WallpaperExecutor) DispatchToggleVirtualFrame(monitorID int) {
 	}
 }
 
+func (e *WallpaperExecutor) ToggleVirtualFrameAndWait(monitorID int) bool {
+	if e.engine == nil {
+		return false
+	}
+	return e.engine.ToggleVirtualFrameAndWait(context.Background(), monitorID)
+}
+
 func (e *WallpaperExecutor) SetCropAnchor(monitorID int, anchor int) {
 	if e.engine != nil {
 		e.engine.SetCropAnchor(monitorID, provider.CropAnchor(anchor))
 	}
+}
+
+func (e *WallpaperExecutor) SetCropAnchorAndWait(monitorID int, anchor int) bool {
+	if e.engine == nil {
+		return false
+	}
+	return e.engine.SetCropAnchorAndWait(context.Background(), monitorID, provider.CropAnchor(anchor))
 }
 
 func (e *WallpaperExecutor) EvictTuningCaches() {

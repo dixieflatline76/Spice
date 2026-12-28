@@ -10,7 +10,10 @@ import (
 	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
-const tuningUIThrottle = 4000 * time.Millisecond
+const (
+	tuningUIThrottle   = 4000 * time.Millisecond
+	tuningApplyTimeout = 90 * time.Second
+)
 
 // anchorLabels maps each grid position to its display label.
 var anchorLabels = [9]string{"↖", "↑", "↗", "←", "●", "→", "↙", "↓", "↘"}
@@ -110,7 +113,7 @@ func (wp *Plugin) showTuneImagePopup(monitorID int) {
 			log.Debugf("showTuneImagePopup: User selected options %v for monitor %d", opts, monitorID)
 			go func() {
 				start := time.Now()
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), tuningApplyTimeout)
 				applied := wp.ApplyTuningOptionsAndWait(ctx, monitorID, opts)
 				if !applied && ctx.Err() != nil {
 					log.Printf("[WARN] Tuning reprocessing timed out for monitor %d", monitorID)
