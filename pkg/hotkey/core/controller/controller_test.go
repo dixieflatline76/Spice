@@ -36,6 +36,7 @@ func TestController_MultiDisplayOpensOnAll_TabRingAndDisabledPerImageActions(t *
 	assert.Equal(t, 1, host.LastVM.SpawnMonitorID)
 	assert.Equal(t, -1, host.LastVM.TargetID)
 	assert.True(t, host.LastVM.PerImageControlsDisabled)
+	assert.False(t, host.LastVM.Paused, "mixed pause state (1 paused, 2 playing) must show unpaused on ALL")
 	assert.False(t, host.LastVM.OutOfRangeBump)
 
 	// 2. While on ALL (2+ displays), all per-wallpaper keys (Crop grid, G, F, Up/Fav, Down/Block, I) are SILENT NO-OPS:
@@ -75,18 +76,25 @@ func TestController_MultiDisplayOpensOnAll_TabRingAndDisabledPerImageActions(t *
 	assert.True(t, host.LastVM.PerImageControlsDisabled)
 
 	// 4. Global actions (Next, Prev, Pause, Shuffle) DO work on ALL (-1)
+	assert.False(t, host.LastVM.Paused, "ALL Pause badge starts unlit while any monitor is still playing")
 	ctrl.OnStage2Key(keymap.KeyNext)
 	ctrl.OnStage2Key(keymap.KeyPrev)
 	ctrl.OnStage2Key(keymap.KeyPause)
+	assert.True(t, host.LastVM.Paused, "first P press on ALL converges mixed monitors to paused and lights Pause badge")
+	ctrl.OnStage2Key(keymap.KeyPause)
+	assert.False(t, host.LastVM.Paused, "second P press on ALL resumes all monitors and clears Pause badge")
+	ctrl.OnStage2Key(keymap.KeyPause)
+	assert.True(t, host.LastVM.Paused)
 	ctrl.OnStage2Key(keymap.KeyShuffle)
 	calls := wp.GetCalls()
-	require.Len(t, calls, 5) // Frame(locked toast on 1) + Next/Prev/Pause/Shuffle on -1
+	require.Len(t, calls, 7) // Frame(locked toast on 1) + Next/Prev/3xPause/Shuffle on -1
 	assert.Equal(t, fakehost.RecordedCall{Method: "Frame", MonitorID: 1}, calls[0])
 	assert.Equal(t, fakehost.RecordedCall{Method: "Next", MonitorID: -1}, calls[1])
 	assert.Equal(t, fakehost.RecordedCall{Method: "Prev", MonitorID: -1}, calls[2])
 	assert.Equal(t, fakehost.RecordedCall{Method: "Pause", MonitorID: -1}, calls[3])
-	assert.Equal(t, fakehost.RecordedCall{Method: "Shuffle", MonitorID: -1}, calls[4])
-	assert.True(t, host.LastVM.Paused, "All Displays Pause must converge mixed monitors to paused")
+	assert.Equal(t, fakehost.RecordedCall{Method: "Pause", MonitorID: -1}, calls[4])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Pause", MonitorID: -1}, calls[5])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Shuffle", MonitorID: -1}, calls[6])
 
 	// 5. Shift+Tab reverses: ALL -> #3 (2) -> #2 (1) -> #1 (0) -> ALL (-1)
 	ctrl.OnStage2Key(keymap.KeyShiftTab)

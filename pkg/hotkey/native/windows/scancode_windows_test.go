@@ -270,12 +270,16 @@ func TestHost_ProcessRawKeyboardHotKeyAndWndProcRouting(t *testing.T) {
 	}
 
 	// Open-HUD regression: Stage 2 WM_HOTKEY firing 15ms before Left Ctrl + Left Alt bottom out
+	// (30s after opening HUD with stale lastMsgTime=t0, advanced purely via kernel curMsgTimeMs!)
 	// must NOT toggle/dismiss HUD!
 	tOpen := t0.Add(30 * time.Second)
 	require.NoError(t, h.runOnThread(func() {
 		h.hudVisible = true
 		h.stage2Armed[hotkeyIDStage2Base+23] = keymap.KeyNext
-		h.lastMsgTime = tOpen
+		h.hasMsgClock = true
+		h.lastMsgTickMs = 10_000
+		h.lastMsgTime = t0      // 30s stale before WM_HOTKEY arrives!
+		h.curMsgTimeMs = 40_000 // +30,000ms kernel message timestamp -> advances lastMsgTime to tOpen
 		h.handleHotKeyOnThread(hotkeyIDStage2Base + 23)
 		h.processRawKeyboardOnThread(0x1D, 0, 0x11, tOpen.Add(12*time.Millisecond), func(uint16) bool { return true })
 		h.processRawKeyboardOnThread(0x38, 0, 0x12, tOpen.Add(20*time.Millisecond), func(uint16) bool { return true })

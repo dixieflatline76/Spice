@@ -776,10 +776,15 @@ func (h *Host) handleRawInputOnThread(lParam uintptr) {
 		return
 	}
 	kbd := (*rawKeyboard)(unsafe.Pointer(&buf[unsafe.Sizeof(rawInputHeader{})])) //nolint:gosec // G103: Win32 RAWKEYBOARD offset
+	now := h.currentMsgTimestampOnThread()
+	h.processRawKeyboardOnThread(kbd.MakeCode, kbd.Flags, kbd.VKey, now, isWinVKPhysicallyDown)
+}
+
+func (h *Host) currentMsgTimestampOnThread() time.Time {
 	var now time.Time
 	now, h.lastMsgTickMs, h.hasMsgClock = advanceMsgClock(h.hasMsgClock, h.lastMsgTickMs, h.lastMsgTime, h.curMsgTimeMs, time.Now)
 	h.lastMsgTime = now
-	h.processRawKeyboardOnThread(kbd.MakeCode, kbd.Flags, kbd.VKey, now, isWinVKPhysicallyDown)
+	return now
 }
 
 func (h *Host) processRawKeyboardOnThread(makeCode, flags, vKey uint16, now time.Time, isVKDown func(uint16) bool) {
@@ -843,10 +848,7 @@ func (h *Host) handleHotKeyOnThread(id int) {
 		return
 	}
 	if k, ok := h.stage2Armed[id]; ok {
-		ts := h.lastMsgTime
-		if ts.IsZero() {
-			ts = time.Now()
-		}
+		ts := h.currentMsgTimestampOnThread()
 		h.modGate.OnOtherKeyDownAt(ts)
 		key := k
 		h.enqueueSinkEvent(func() { sink.OnStage2Key(key) })

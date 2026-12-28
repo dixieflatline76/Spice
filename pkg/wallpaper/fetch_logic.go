@@ -183,6 +183,9 @@ func (wp *Plugin) RefreshImagesAndPulse() {
 
 		// Robust Sync: Reconcile store and invalidate stale derivatives
 		wp.syncStoreWithConfig()
+		if wp.hudSnapCache.Load() != nil {
+			wp.refreshHUDSnapshotCache()
+		}
 
 		// Rebuild per-monitor shuffle decks immediately against updated query display targets
 		wp.dispatch(-1, CmdUpdateShuffle)

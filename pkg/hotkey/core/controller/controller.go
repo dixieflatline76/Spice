@@ -701,14 +701,15 @@ func (c *Controller) syncViewModelForTargetLocked() {
 	c.vm.Monitors = append(c.vm.Monitors[:0], c.monitors...)
 	c.vm.PerImageControlsDisabled = c.isAllDisplaysMultiLocked()
 	if c.vm.TargetID == -1 {
-		anyPaused := false
+		allPaused := len(c.monitors) > 0
 		for _, m := range c.monitors {
-			if m.Paused {
-				anyPaused = true
+			if !m.Paused {
+				allPaused = false
+				break
 			}
 		}
 		c.vm.ActiveAnchor = -1
-		c.vm.Paused = anyPaused
+		c.vm.Paused = allPaused
 		c.vm.Favorited = false
 		c.vm.FrameActive = false
 		return

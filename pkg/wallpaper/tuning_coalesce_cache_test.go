@@ -15,6 +15,7 @@ import (
 
 	"github.com/disintegration/imaging"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -990,4 +991,98 @@ func TestSnapshotHUDMonitors_LockFreeCacheReturnsImmediatelyUnderContendedLocks(
 	case <-time.After(100 * time.Millisecond):
 		t.Fatal("SnapshotHUDMonitors blocked on contended mc.mu / cfg.mu instead of using lock-free atomic cache!")
 	}
+}
+
+func TestRefreshImagesAndPulse_ImmediatelyRefreshesHUDSnapshotCacheOnSmartFitModeChange(t *testing.T) {
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	cfg.SetEditionPolicy(DefaultEditionPolicy())
+	cfg.SetSmartFit(true)
+	cfg.SetSmartFitMode(SmartFitNormal)
+
+	mockOS := new(MockOS)
+	proc := NewSmartImageProcessor(mockOS, cfg, nil)
+
+	// 2200x2200 square painting on a 1920x1080 landscape monitor passes Never-Upscale
+	// (2200 >= 1920 && 2200 >= 1080) but exceeds SmartFitNormal crop-loss tolerance (43.8%),
+	// so LockFrame is true while SmartFitNormal is active and false once switched to SmartFitOff.
+	mc := &MonitorController{
+		ID:       0,
+		Monitor:  Monitor{ID: 0, Name: "Display 1", Primary: true, Rect: image.Rect(0, 0, 1920, 1080)},
+		Commands: make(chan Command, 10),
+		State: &MonitorState{
+			CurrentID: "sq_painting",
+			CurrentImage: provider.Image{
+				ID:     "sq_painting",
+				Width:  2200,
+				Height: 2200,
+				ProcessingFlags: map[string]bool{
+					"VirtualFramed:1920x1080": true,
+				},
+			},
+		},
+	}
+
+	releaseWait := make(chan struct{})
+	mockStore := new(MockImageStore)
+	mockStore.On("Sync", mock.Anything, mock.Anything, mock.Anything).Return().Once()
+	mockStore.On("WaitForImages", mock.Anything).Run(func(_ mock.Arguments) {
+		<-releaseWait
+	}).Return(context.DeadlineExceeded).Once()
+
+	mockPM := new(MockPluginManager)
+	mockPM.On("RebuildTrayMenu").Return().Once()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	wp := &Plugin{
+		ctx:                ctx,
+		cfg:                cfg,
+		os:                 mockOS,
+		fm:                 NewFileManager(t.TempDir()),
+		store:              mockStore,
+		manager:            mockPM,
+		imgProcessor:       proc,
+		Monitors:           map[int]*MonitorController{0: mc},
+		queryContexts:      make(map[string]context.Context),
+		queryCancelFuncs:   make(map[string]context.CancelFunc),
+		fetchingInProgress: util.NewSafeBool(),
+	}
+
+	// Seed lock-free HUD snapshot cache under SmartFitNormal -> LockFrame must be true
+	wp.refreshHUDSnapshotCache()
+	before := wp.SnapshotHUDMonitors()
+	require.Len(t, before, 1)
+	assert.True(t, before[0].FrameActive)
+	assert.True(t, before[0].LockFrame, "square painting must lock unframing under SmartFitNormal")
+
+	// User switches Smart Fit Mode to Off (or Flexibility) and clicks Apply Changes ->
+	// RefreshImagesAndPulse must refresh hudSnapCache immediately after syncStoreWithConfig(),
+	// BEFORE WaitForImages / CmdNext completes!
+	cfg.SetSmartFitMode(SmartFitOff)
+	wp.RefreshImagesAndPulse()
+
+	select {
+	case cmd := <-mc.Commands:
+		assert.Equal(t, CmdUpdateShuffle, cmd)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for CmdUpdateShuffle from RefreshImagesAndPulse")
+	}
+
+	// While WaitForImages is still blocked (no CmdNext yet!), HUD cache must already reflect LockFrame=false
+	afterSync := wp.SnapshotHUDMonitors()
+	require.Len(t, afterSync, 1)
+	assert.True(t, afterSync[0].FrameActive)
+	assert.False(t, afterSync[0].LockFrame, "hudSnapCache must reflect updated SmartFitMode immediately after syncStoreWithConfig")
+
+	close(releaseWait)
+	select {
+	case cmd := <-mc.Commands:
+		assert.Equal(t, CmdNext, cmd)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fallback CmdNext from RefreshImagesAndPulse")
+	}
+	mockStore.AssertExpectations(t)
+	mockPM.AssertExpectations(t)
 }
