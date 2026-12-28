@@ -49,10 +49,10 @@ jobs:
            GOGC: 100
            CGO_ENABLED: 1
 
-      - name: Run tests (Full & Lite)
+      - name: Run tests (Full Extended & Lite)
         run: |
           go test ./...
-          go test -tags lite ./...
+          go test -short -tags lite ./...
 
       - name: Check i18n integrity
         run: make check-i18n

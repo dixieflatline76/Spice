@@ -63,11 +63,12 @@ Execute these checks sequentially (do **not** run multiple `golangci-lint` invoc
    $env:NO_PROXY="127.0.0.1,localhost"
    make test
    ```
+   *(Note: `make test` runs `go test -short ./...`, skipping the multi-photo `testdata/golden/` `pigo` corpus scans that CI runs automatically via `go test ./...`. Only run `make test-extended` locally when modifying crop, framing, or face-detection math in `smart_image_processor.go`, `virtual_framer.go`, `tuning.go`, or `testdata/golden/`.)*
 5. **Race Detector on Modified Packages**:
    ```powershell
-   go test -race <modified_packages>
+   go test -race -short <modified_packages>
    ```
-   *(When Store build tags `msstore` or `appstore` are touched, also run `go test -race -tags msstore <modified_packages>` on Windows or `-tags appstore` on macOS.)*
+   *(When Store build tags `msstore` or `appstore` are touched, also run `go test -race -short -tags msstore <modified_packages>` on Windows or `-tags appstore` on macOS.)*
 6. **Production & Store Binary Packaging via `make`**:
    - **On Windows**:
      ```powershell
@@ -94,7 +95,7 @@ Before finishing any feature, refactor, or bug fix:
    $env:HTTP_PROXY="http://127.0.0.1:1"
    $env:HTTPS_PROXY="http://127.0.0.1:1"
    $env:NO_PROXY="127.0.1.1,127.0.0.1,localhost"
-   go test -coverprofile="$cov" <modified_packages>
+   go test -short -coverprofile="$cov" <modified_packages>
    go tool cover -func="$cov"
    ```
 2. **Enforce the `90%` Threshold**:

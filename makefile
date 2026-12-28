@@ -395,6 +395,9 @@ security:
 	go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m --enable gosec --tests=false ./...
 
 test:
+	go test -short ./...
+
+test-extended:
 	go test ./...
 
 test-coverage:
@@ -503,4 +506,4 @@ notarize-mac-arm64:
 	@echo "Stapling notarization ticket to DMG..."
 	xcrun stapler staple "dist/Spice-Lite-$(VERSION)-arm64.dmg"
 
-.PHONY: build-win-amd64 build-win-console-amd64 build-win-arm64 build-linux-amd64 build-darwin-amd64 build-darwin-arm64 build-darwin-lite-arm64 build-msix build-msix-dev install-msix-dev build-win-amd64-dev build-win-console-amd64-dev build-win-lite-dev build-win-console-lite-dev run-win-lite-sandbox build-darwin-lite-arm64-dev run-darwin-lite-sandbox build-linux-amd64-dev gen-i18n check-i18n lint test update-patch-deps update-minor-deps list-updates win-amd64 win-amd64-dev linux-amd64 linux-amd64-dev darwin-amd64 darwin-amd64-dev darwin-arm64 darwin-arm64-dev clean build-version-bump bump-patch bump-minor bump-major notarize-mac-arm64 coverage
+.PHONY: build-win-amd64 build-win-console-amd64 build-win-arm64 build-linux-amd64 build-darwin-amd64 build-darwin-arm64 build-darwin-lite-arm64 build-msix build-msix-dev install-msix-dev build-win-amd64-dev build-win-console-amd64-dev build-win-lite-dev build-win-console-lite-dev run-win-lite-sandbox build-darwin-lite-arm64-dev run-darwin-lite-sandbox build-linux-amd64-dev gen-i18n check-i18n lint test test-extended update-patch-deps update-minor-deps list-updates win-amd64 win-amd64-dev linux-amd64 linux-amd64-dev darwin-amd64 darwin-amd64-dev darwin-arm64 darwin-arm64-dev clean build-version-bump bump-patch bump-minor bump-major notarize-mac-arm64 coverage

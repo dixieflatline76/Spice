@@ -27,8 +27,8 @@ func TestStoreSync_FairShareWaterFillingEviction(t *testing.T) {
 	require.NoError(t, fm.EnsureDirs())
 
 	store := NewImageStore()
+	defer store.Close()
 	store.SetAsyncSave(false)
-	store.SetFileManager(fm, filepath.Join(tmpDir, "cache.json"))
 
 	addTestImg := func(id, prov, qid string, fav bool) {
 		t.Helper()
@@ -72,6 +72,7 @@ func TestStoreSync_FairShareWaterFillingEviction(t *testing.T) {
 
 	// Sync to limit=65: ALL 10 MetMuseum, ALL 10 Getty, and ALL 5 Favorites must survive (0 paintings evicted!),
 	// while Wallhaven is trimmed oldest-first down to 40 (Wallhaven_135..Wallhaven_174).
+	store.SetFileManager(fm, filepath.Join(tmpDir, "cache.json"))
 	store.Sync(65, nil, nil)
 	assert.Equal(t, 65, store.Count())
 

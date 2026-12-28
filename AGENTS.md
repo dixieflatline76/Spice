@@ -160,7 +160,7 @@ Never declare a coding task complete based only on targeted `go test` or `go bui
    - `make check-i18n`
    - `golangci-lint run --timeout=10m ./...`
    - `make security` (`gosec`)
-   - Hermetic dead-proxy `make test` (`HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost make test`) + `go test -race` on all modified packages (including `-tags msstore` / `-tags appstore` when Store code is touched).
+   - Hermetic dead-proxy `make test` (`HTTP_PROXY=http://127.0.0.1:1 HTTPS_PROXY=http://127.0.0.1:1 NO_PROXY=127.0.0.1,localhost make test`, which runs `go test -short ./...`; also run `make test-extended` when crop, framing, or face-detection math in `smart_image_processor.go`, `virtual_framer.go`, `tuning.go`, or `testdata/golden/` is modified) + `go test -race -short` on all modified packages (including `-tags msstore` / `-tags appstore` when Store code is touched).
    - Platform `make` builds (`make build-win-amd64` and `make build-msix` / `make build-msix-dev` on Windows; `make build-darwin-arm64` / `make build-darwin-appstore-arm64` on macOS).
 3. **Enforce the `>= 90%` Test Coverage Threshold (Real Production Builders, Every Modified Package)**:
    - Measure coverage on **every modified package (including `./ui`)** with `go test -coverprofile` + `go tool cover -func` (saving `.out` files to `<artifactDir>/scratch/`, outside the repo). UI preference tests must invoke the real production builder (`CreatePrefsSchema` / `rebuildPreferencesContent`), never a synthetic copy-pasted `schema.PanelSchema` literal inside `*_test.go`.
