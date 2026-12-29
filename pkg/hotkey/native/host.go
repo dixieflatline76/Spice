@@ -23,6 +23,7 @@ type MonitorSnapshot struct {
 	Name         string
 	Primary      bool
 	Bounds       image.Rectangle
+	ImageID      string
 	Paused       bool
 	Favorited    bool
 	ActiveAnchor int // 200..209 (keymap.AnchorAuto..AnchorBottomRight)
@@ -44,6 +45,7 @@ type HUDViewModel struct {
 	FrameActive              bool
 	Paused                   bool
 	Favorited                bool
+	FocusModeActive          bool // True while Focus Mode hides desktop wallpapers (highlights H chip & dims wallpaper controls)
 	PerImageControlsDisabled bool // True on 2+ displays when TargetID == -1 (All Displays)
 	OutOfRangeBump           bool
 	Processing               bool    // True while a blocking frame/crop reprocess is running

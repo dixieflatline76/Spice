@@ -12,10 +12,16 @@ import (
 )
 
 const (
-	DefaultIdleTimeout   = 3500 * time.Millisecond
-	countdownTickStep    = 100 * time.Millisecond
-	externalBusyPollStep = 50 * time.Millisecond
+	DefaultIdleTimeout     = 3500 * time.Millisecond
+	countdownTickStep      = 100 * time.Millisecond
+	externalBusyPollStep   = 50 * time.Millisecond
+	pendingImageSyncWindow = 1500 * time.Millisecond
 )
+
+type pendingImageTransition struct {
+	prevImageID string
+	deadline    time.Time
+}
 
 // Controller is the pure-Go state machine coordinating Quick Bar (Stage 2) HUD sessions,
 // multi-display ALL -> #1 -> #2 -> ALL targeting, optimistic state updates, and countdown lifecycle.
@@ -26,14 +32,15 @@ type Controller struct {
 	clock       native.Clock
 	idleTimeout time.Duration
 
-	active     bool
-	processing bool
-	vm         native.HUDViewModel
-	monitors   []native.MonitorSnapshot
-	openedAt   time.Time
-	deadline   time.Time
-	tickTimer  native.Timer
-	sessionID  uint64
+	active           bool
+	processing       bool
+	vm               native.HUDViewModel
+	monitors         []native.MonitorSnapshot
+	pendingImageSync map[int]pendingImageTransition
+	openedAt         time.Time
+	deadline         time.Time
+	tickTimer        native.Timer
+	sessionID        uint64
 }
 
 // New constructs a Controller wired strictly to pure-Go ports.
@@ -176,6 +183,7 @@ func (c *Controller) OnStage2Trigger() {
 		c.mu.Unlock()
 
 		cursor, hasCursor, rawLabels := host.CursorAndGridLabels()
+		focusActive := wp != nil && wp.IsFocusModeActive()
 		newSpawnID, newSpawnBounds := resolveCursorMonitor(cursor, hasCursor, monitorsCopy)
 
 		c.mu.Lock()
@@ -191,6 +199,7 @@ func (c *Controller) OnStage2Trigger() {
 		c.vm.SpawnMonitorID = newSpawnID
 		c.vm.SpawnBounds = newSpawnBounds
 		c.vm.TargetID = defaultTargetForMonitors(c.monitors)
+		c.vm.FocusModeActive = focusActive
 		c.vm.OutOfRangeBump = false
 		c.vm.GridLabels = keymap.SanitizeGridLabels(rawLabels)
 		c.syncViewModelForTargetLocked()
@@ -220,6 +229,7 @@ func (c *Controller) OnStage2Trigger() {
 	}
 	cursor, hasCursor, rawLabels := host.CursorAndGridLabels()
 	darkTheme := wp.IsDarkTheme()
+	focusActive := wp.IsFocusModeActive()
 	externalBusy := wp.IsTuningBusy()
 	statusTxt := ""
 	if externalBusy {
@@ -243,21 +253,23 @@ func (c *Controller) OnStage2Trigger() {
 	c.active = true
 	c.processing = externalBusy
 	c.monitors = snaps
+	clear(c.pendingImageSync)
 	c.openedAt = now
 	c.deadline = now.Add(c.idleTimeout)
 	c.vm = native.HUDViewModel{
-		Visible:        true,
-		DarkTheme:      darkTheme,
-		SpawnMonitorID: spawnID,
-		SpawnBounds:    spawnBounds,
-		TargetID:       defaultTargetForMonitors(snaps),
-		Monitors:       append([]native.MonitorSnapshot(nil), snaps...),
-		MiniMapRects:   buildMiniMapRects(snaps),
-		GridLabels:     keymap.SanitizeGridLabels(rawLabels),
-		Processing:     externalBusy,
-		StatusText:     statusTxt,
-		IdleFraction:   1.0,
-		IdleRemaining:  c.idleTimeout,
+		Visible:         true,
+		DarkTheme:       darkTheme,
+		FocusModeActive: focusActive,
+		SpawnMonitorID:  spawnID,
+		SpawnBounds:     spawnBounds,
+		TargetID:        defaultTargetForMonitors(snaps),
+		Monitors:        append([]native.MonitorSnapshot(nil), snaps...),
+		MiniMapRects:    buildMiniMapRects(snaps),
+		GridLabels:      keymap.SanitizeGridLabels(rawLabels),
+		Processing:      externalBusy,
+		StatusText:      statusTxt,
+		IdleFraction:    1.0,
+		IdleRemaining:   c.idleTimeout,
 	}
 	c.syncViewModelForTargetLocked()
 	vmCopy := c.snapshotVMLocked()
@@ -312,8 +324,10 @@ func (c *Controller) onExternalBusyPoll(sid uint64) {
 	}
 
 	var freshSnaps []native.MonitorSnapshot
+	var focusActive bool
 	if wp != nil {
 		freshSnaps = wp.SnapshotHUDMonitors()
+		focusActive = wp.IsFocusModeActive()
 	}
 
 	c.mu.Lock()
@@ -326,6 +340,7 @@ func (c *Controller) onExternalBusyPoll(sid uint64) {
 		c.vm.MiniMapRects = buildMiniMapRects(freshSnaps)
 		c.clampTargetsLocked()
 	}
+	c.vm.FocusModeActive = focusActive
 	c.processing = false
 	c.vm.Processing = false
 	c.vm.StatusText = ""
@@ -344,6 +359,20 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 	if !c.active || c.processing {
 		c.mu.Unlock()
 		return
+	}
+	if len(c.pendingImageSync) > 0 && c.wp != nil {
+		sid := c.sessionID
+		wp := c.wp
+		c.mu.Unlock()
+
+		freshSnaps := wp.SnapshotHUDMonitors()
+
+		c.mu.Lock()
+		if !c.active || c.processing || c.sessionID != sid {
+			c.mu.Unlock()
+			return
+		}
+		c.reconcilePendingImageSyncLocked(freshSnaps, c.clock.Now())
 	}
 	if c.wp != nil && c.wp.IsTuningBusy() {
 		c.mu.Unlock()
@@ -475,6 +504,7 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		if wp != nil {
 			wp.SyncMonitors()
 			freshSnaps := wp.SnapshotHUDMonitors()
+			focusActive := wp.IsFocusModeActive()
 			c.mu.Lock()
 			if !c.active || c.processing || c.sessionID != sid {
 				c.mu.Unlock()
@@ -486,6 +516,8 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 				return
 			}
 			c.monitors = freshSnaps
+			clear(c.pendingImageSync)
+			c.vm.FocusModeActive = focusActive
 			c.vm.MiniMapRects = buildMiniMapRects(freshSnaps)
 			c.clampTargetsLocked()
 			c.syncViewModelForTargetLocked()
@@ -689,12 +721,66 @@ func (c *Controller) applyOptimisticActionLocked(action keymap.ActionID, target 
 		case keymap.ActionFavorite:
 			c.monitors[i].Favorited = !c.monitors[i].Favorited
 		case keymap.ActionNext, keymap.ActionPrev, keymap.ActionBlock:
+			if c.pendingImageSync == nil {
+				c.pendingImageSync = make(map[int]pendingImageTransition)
+			}
+			c.pendingImageSync[c.monitors[i].ID] = pendingImageTransition{
+				prevImageID: c.monitors[i].ImageID,
+				deadline:    c.clock.Now().Add(pendingImageSyncWindow),
+			}
 			c.monitors[i].ActiveAnchor = keymap.AnchorAuto
 			c.monitors[i].Favorited = false
+			c.monitors[i].FrameActive = false
 			c.monitors[i].LockFrame = false
 		}
 	}
 	c.syncViewModelForTargetLocked()
+}
+
+func (c *Controller) reconcilePendingImageSyncLocked(freshSnaps []native.MonitorSnapshot, now time.Time) bool {
+	if len(c.pendingImageSync) == 0 {
+		return false
+	}
+	changed := false
+	for monID, pend := range c.pendingImageSync {
+		var fm native.MonitorSnapshot
+		found := false
+		for _, s := range freshSnaps {
+			if s.ID == monID {
+				fm = s
+				found = true
+				break
+			}
+		}
+		if !found {
+			delete(c.pendingImageSync, monID)
+			continue
+		}
+		transitioned := fm.ImageID != "" && fm.ImageID != pend.prevImageID
+		expired := !now.Before(pend.deadline)
+		if !transitioned && !expired {
+			continue
+		}
+		delete(c.pendingImageSync, monID)
+		if fm.ImageID == "" {
+			continue
+		}
+		for i := range c.monitors {
+			if c.monitors[i].ID == monID {
+				c.monitors[i].ImageID = fm.ImageID
+				c.monitors[i].Favorited = fm.Favorited
+				c.monitors[i].ActiveAnchor = fm.ActiveAnchor
+				c.monitors[i].FrameActive = fm.FrameActive
+				c.monitors[i].LockFrame = fm.LockFrame
+				changed = true
+				break
+			}
+		}
+	}
+	if changed {
+		c.syncViewModelForTargetLocked()
+	}
+	return changed
 }
 
 func (c *Controller) syncViewModelForTargetLocked() {
@@ -760,11 +846,29 @@ func (c *Controller) onCountdownTick(sid uint64) {
 		c.mu.Unlock()
 		return
 	}
-	rem := c.deadline.Sub(c.clock.Now())
+	needSync := len(c.pendingImageSync) > 0
+	wp := c.wp
+	c.mu.Unlock()
+
+	var freshSnaps []native.MonitorSnapshot
+	if needSync && wp != nil {
+		freshSnaps = wp.SnapshotHUDMonitors()
+	}
+
+	c.mu.Lock()
+	if !c.active || c.processing || c.sessionID != sid {
+		c.mu.Unlock()
+		return
+	}
+	now := c.clock.Now()
+	rem := c.deadline.Sub(now)
 	if rem <= 0 {
 		c.closeLocked()
 		c.mu.Unlock()
 		return
+	}
+	if needSync {
+		c.reconcilePendingImageSyncLocked(freshSnaps, now)
 	}
 	c.vm.IdleRemaining = rem
 	c.vm.IdleFraction = float64(rem) / float64(c.idleTimeout)
@@ -782,6 +886,7 @@ func (c *Controller) closeLocked() {
 		c.tickTimer.Stop()
 		c.tickTimer = nil
 	}
+	clear(c.pendingImageSync)
 	c.active = false
 	c.vm.Visible = false
 	if c.host != nil {

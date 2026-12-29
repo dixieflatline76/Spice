@@ -1536,6 +1536,20 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 							return v == nil || v.(bool)
 						},
 					},
+				},
+			},
+			{
+				Title:       i18n.T("Quick Bar Key Reference"),
+				Description: i18n.T("Once summoned, tap single keys to control all displays or a targeted screen:"),
+				Compact:     true,
+				Items: []schema.ItemSchema{
+					shortcutLegendRow("Tab / Shift+Tab / 0–9", i18n.T("Cycle target (ALL → #1 → #2) or jump directly (0 = ALL)"), true),
+					shortcutLegendRow("← / →  (V / B)", i18n.T("Previous / Next wallpaper (ALL or targeted display)"), true),
+					shortcutLegendRow("P / R", i18n.T("Pause or resume rotation / Shuffle deck (ALL or targeted display)"), true),
+					shortcutLegendRow("↑ / ↓", i18n.T("Favorite or unfavorite / Delete & block image (targeted display)"), true),
+					shortcutLegendRow("Q W E / A S D / Z X C, G", i18n.T("9-way crop anchor grid and Auto smart crop (targeted display)"), true),
+					shortcutLegendRow("F (M) / I", i18n.T("Toggle virtual gallery frame / Open image source in browser (targeted display)"), true),
+					shortcutLegendRow("H / O / Space, Esc", i18n.T("Toggle Focus Mode / Open Preferences / Close quick bar"), false),
 					schema.HyperlinkItem{
 						ID:   "shortcutsLink",
 						Text: i18n.T("View all shortcuts →"),
@@ -1754,6 +1768,16 @@ func (sa *SpiceApp) buildMCPPreferencesSection(sm setting.SettingsManager, wp *w
 				Text: i18n.T("View MCP setup guide →"),
 				URL:  "https://github.com/dixieflatline76/Spice/blob/main/docs/user_guide.md#model-context-protocol-mcp-server",
 			},
+		},
+	}
+}
+
+func shortcutLegendRow(keys, desc string, showSep bool) schema.HorizontalRowItem {
+	return schema.HorizontalRowItem{
+		ShowSeparator: showSep,
+		Items: []schema.ItemSchema{
+			schema.LabelItem{Text: keys, IsTitle: true},
+			schema.LabelItem{Text: desc},
 		},
 	}
 }

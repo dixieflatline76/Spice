@@ -13,6 +13,7 @@ import (
 	"unsafe"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/gate"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/hudrender"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
 	"github.com/dixieflatline76/Spice/v3/util/log"
@@ -456,7 +457,7 @@ func (h *Host) runMessageThread(ready chan<- error) {
 		wsExNoActivate|wsExTopmost|wsExToolWindow|wsExLayered,
 		uintptr(unsafe.Pointer(hudClass)), //nolint:gosec // G103: Win32 syscall ABI
 		0, wsPopup,
-		0, 0, 348, 60,
+		0, 0, hudrender.PillLogicalWidth, hudrender.PillLogicalHeight,
 		0, 0, hInst, 0,
 	)
 	if hudHwnd == 0 {

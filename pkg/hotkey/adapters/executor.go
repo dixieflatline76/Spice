@@ -69,6 +69,7 @@ func (e *WallpaperExecutor) SnapshotHUDMonitors() []native.MonitorSnapshot {
 			Name:         m.Name,
 			Primary:      m.Primary,
 			Bounds:       m.Bounds,
+			ImageID:      m.ImageID,
 			Paused:       m.Paused,
 			Favorited:    m.Favorited,
 			ActiveAnchor: int(m.ActiveAnchor),

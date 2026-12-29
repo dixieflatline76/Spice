@@ -87,7 +87,7 @@ func TestWallpaperExecutor_AllMethodsAndTheme(t *testing.T) {
 		tuningBusy:   true,
 		statusText:   "Wird verarbeitet, bitte warten...",
 		snaps: []wallpaper.HUDMonitorSnapshot{
-			{ID: 0, Name: "Main", Primary: true, Bounds: image.Rect(0, 0, 1920, 1080), ActiveAnchor: provider.AnchorTopLeft, FrameActive: true},
+			{ID: 0, Name: "Main", Primary: true, Bounds: image.Rect(0, 0, 1920, 1080), ImageID: "img_42", ActiveAnchor: provider.AnchorTopLeft, FrameActive: true},
 		},
 	}
 
@@ -103,6 +103,7 @@ func TestWallpaperExecutor_AllMethodsAndTheme(t *testing.T) {
 
 	snaps := exec.SnapshotHUDMonitors()
 	require.Len(t, snaps, 1)
+	assert.Equal(t, "img_42", snaps[0].ImageID)
 	assert.Equal(t, int(provider.AnchorTopLeft), snaps[0].ActiveAnchor)
 	assert.True(t, snaps[0].FrameActive)
 

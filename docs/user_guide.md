@@ -82,7 +82,7 @@ Once the quick bar appears, tap plain single keys with your left hand:
 | **`1`–`9`** / **`0`** | All | Jump to Display **`1`–`9`** (`0` = **`ALL`** on `2+` displays, `#1` on 1 display) |
 | **`←` / `→`** *(or `V` / `B`)* | `ALL` or `#N` | Previous / Next wallpaper |
 | **`P` / `R` / `Y`** | `ALL` or `#N` | Pause / Shuffle / Sync Displays |
-| **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar)* |
+| **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar; **`H`** lights Warm Amber while Focus Mode is active)* |
 | **`Q W E` / `A S D` / `Z X C`** *(physical position)* | `#N` only | **9-way Crop Anchor Grid** (`S` = Center; keeps its `3×3` shape on QWERTZ & AZERTY) |
 | **`G`** | `#N` only | **Auto** Crop Anchor (Smart Fit / Face Crop) |
 | **`↑` / `↓`** | `#N` only | Favorite / Delete & Block current wallpaper |
@@ -97,6 +97,7 @@ Open **Preferences → App → Shortcuts** to:
 - Enable or disable the floating **Quick bar shortcut**.
 - Choose an alternate **Quick bar trigger** preset (`Tap Left Ctrl + Left Alt`, `Ctrl + Alt + \`, or `Ctrl + Alt + Space` on Windows; `Option + Tab`, `⌃⌥Space`, or `⌃⌘\` on macOS — useful inside VMs or if you run a third-party `Option+Tab` window switcher).
 - Adjust the **Quick bar auto-close delay** (`2.0s`–`5.0s` in `0.5s` increments, default `3.5s`).
+- View the built-in **Quick Bar Key Reference** table directly inside Preferences (works offline without opening a browser).
 
 ---
 

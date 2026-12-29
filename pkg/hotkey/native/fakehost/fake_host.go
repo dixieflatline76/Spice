@@ -238,6 +238,12 @@ func (s *SpyWallpaperPort) GetCalls() []RecordedCall {
 	return out
 }
 
+func (s *SpyWallpaperPort) SetMonitors(monitors ...native.MonitorSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Monitors = append([]native.MonitorSnapshot(nil), monitors...)
+}
+
 func (s *SpyWallpaperPort) SnapshotHUDMonitors() []native.MonitorSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()

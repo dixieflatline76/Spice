@@ -16,11 +16,20 @@ import (
 )
 
 const (
-	PillLogicalWidth          = 348
+	PillLogicalWidth          = 462
 	PillLogicalHeight         = 60
 	MiniMapWidth              = 84.0
 	MiniMapHeight             = 38.0
 	DefaultProcessingFallback = "Processing, please wait..."
+)
+
+type arrowDir uint8
+
+const (
+	arrowUp arrowDir = iota
+	arrowDown
+	arrowLeft
+	arrowRight
 )
 
 // Palette defines Spice's theme-aware HUD colors matching ui/ui.go's Tune Image palette
@@ -137,20 +146,25 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 
 	smallPt := 9.0 * scale
 	badgePt := 8.5 * scale
+	focusDim := vm.FocusModeActive
+	perImgDim := vm.PerImageControlsDisabled || vm.FocusModeActive
 
 	// 2. Left Zone: Spatial Monitor Mini-Map (x: 12..96, y: 10..48)
 	// When ALL is active across 2+ displays, wrap the Mini-Map in a Warm Amber group halo.
-	if !vm.Processing && vm.TargetID == -1 && len(vm.MiniMapRects) > 1 {
+	if !vm.Processing && !focusDim && vm.TargetID == -1 && len(vm.MiniMapRects) > 1 {
 		drawRoundedRect(img, 8*scale, 6*scale, 92*scale, 46*scale, 6*scale, color.NRGBA{}, pal.Accent, 1.2*scale)
 	}
 	mmX := 12.0 * scale
 	mmY := 10.0 * scale
 	for i, r := range vm.MiniMapRects {
-		targeted := !vm.Processing && (vm.TargetID == -1 || vm.TargetID == r.ID)
+		targeted := !vm.Processing && !focusDim && (vm.TargetID == -1 || vm.TargetID == r.ID)
 		fill := pal.CellInactive
 		txt := pal.CellTextInact
 		if vm.Processing {
 			txt = pal.BadgeInactive
+		} else if focusDim {
+			fill = pal.CellDisabled
+			txt = pal.TextDisabled
 		} else if targeted {
 			fill = pal.Accent
 			txt = pal.AccentText
@@ -169,7 +183,7 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	// Vertical divider 1
 	fillSolidRect(img, int(math.Round(104*scale)), int(math.Round(12*scale)), max(1, int(math.Round(scale))), int(math.Round(34*scale)), pal.Border)
 
-	// 3. Center Zone: Positional 3x3 Crop Grid + [G] Auto cell
+	// 3. Crop Zone: Positional 3x3 Crop Grid + [G] Auto cell (x: 114..184)
 	labels := keymap.SanitizeGridLabels(vm.GridLabels)
 	cell := 13.0 * scale
 	gap := 2.5 * scale
@@ -184,7 +198,7 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 			txt := pal.CellTextInact
 			if vm.Processing {
 				txt = pal.BadgeInactive
-			} else if vm.PerImageControlsDisabled {
+			} else if perImgDim {
 				fill = pal.CellDisabled
 				txt = pal.TextDisabled
 			} else if vm.ActiveAnchor == anchorVal {
@@ -207,7 +221,7 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	autoTxt := pal.CellTextInact
 	if vm.Processing {
 		autoTxt = pal.BadgeInactive
-	} else if vm.PerImageControlsDisabled {
+	} else if perImgDim {
 		autoFill = pal.CellDisabled
 		autoTxt = pal.TextDisabled
 	} else if vm.ActiveAnchor == keymap.AnchorAuto || vm.ActiveAnchor == 0 {
@@ -218,37 +232,63 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	drawCenteredText(img, smallPt, "G", autoX+autoW*0.5, autoY+autoH*0.5, autoTxt)
 
 	// Vertical divider 2
-	div2X := int(math.Round(194 * scale))
-	fillSolidRect(img, div2X, int(math.Round(12*scale)), max(1, int(math.Round(scale))), int(math.Round(34*scale)), pal.Border)
+	fillSolidRect(img, int(math.Round(192*scale)), int(math.Round(12*scale)), max(1, int(math.Round(scale))), int(math.Round(34*scale)), pal.Border)
 
-	// 4. Right Zone: Pure Vector Status Badges (Frame, Heart, Pause) + Keycap Legend
-	// Top row: Frame icon, Heart icon, Pause icon
+	// 4. Navigation & Rating Zone: Inverted-T Arrow Key Cluster (x: 202..274)
+	// Left/Right (Prev/Next) remain active on ALL; Up (Favorite) & Down (Delete & Block) dim when perImgDim.
+	chipStyle := func(disabled bool) (fill, border, txt color.NRGBA) {
+		if vm.Processing {
+			return pal.CellInactive, pal.Border, pal.BadgeInactive
+		}
+		if disabled {
+			return pal.CellDisabled, pal.CellDisabled, pal.TextDisabled
+		}
+		return pal.CellInactive, pal.Border, pal.CellTextInact
+	}
+
+	aw := 22.0 * scale
+	ah := 18.0 * scale
+	lrFill, lrBorder, lrGlyph := chipStyle(focusDim)
+	udFill, udBorder, udGlyph := chipStyle(perImgDim)
+	drawArrowKeyChip(img, 227*scale, 9*scale, aw, ah, arrowUp, udFill, udBorder, udGlyph, scale)
+	drawArrowKeyChip(img, 202*scale, 30*scale, aw, ah, arrowLeft, lrFill, lrBorder, lrGlyph, scale)
+	drawArrowKeyChip(img, 227*scale, 30*scale, aw, ah, arrowDown, udFill, udBorder, udGlyph, scale)
+	drawArrowKeyChip(img, 252*scale, 30*scale, aw, ah, arrowRight, lrFill, lrBorder, lrGlyph, scale)
+
+	// Vertical divider 3
+	fillSolidRect(img, int(math.Round(284*scale)), int(math.Round(12*scale)), max(1, int(math.Round(scale))), int(math.Round(34*scale)), pal.Border)
+
+	// 5. Right Zone: Pure Vector Status Badges (Frame, Heart, Pause) + Target Pill + Core Action Chips (x: 294..450)
 	badgeY := 12.0 * scale
 	frameCol := pal.BadgeInactive
 	if !vm.Processing {
-		if vm.PerImageControlsDisabled {
+		if perImgDim {
 			frameCol = pal.TextDisabled
 		} else if vm.FrameActive {
 			frameCol = pal.Accent
 		}
 	}
-	drawFrameIcon(img, 206*scale, badgeY, 15*scale, 12*scale, frameCol, scale)
+	drawFrameIcon(img, 296*scale, badgeY, 15*scale, 12*scale, frameCol, scale)
 
 	heartCol := pal.BadgeInactive
 	if !vm.Processing {
-		if vm.PerImageControlsDisabled {
+		if perImgDim {
 			heartCol = pal.TextDisabled
 		} else if vm.Favorited {
 			heartCol = pal.HeartActive
 		}
 	}
-	drawHeartIcon(img, 232*scale, badgeY, 13*scale, heartCol)
+	drawHeartIcon(img, 320*scale, badgeY, 13*scale, heartCol)
 
 	pauseCol := pal.BadgeInactive
-	if !vm.Processing && vm.Paused {
-		pauseCol = pal.Accent
+	if !vm.Processing {
+		if focusDim {
+			pauseCol = pal.TextDisabled
+		} else if vm.Paused {
+			pauseCol = pal.Accent
+		}
 	}
-	drawPauseIcon(img, 256*scale, badgeY, 11*scale, 12*scale, pauseCol, scale)
+	drawPauseIcon(img, 342*scale, badgeY, 11*scale, 12*scale, pauseCol, scale)
 
 	// Target indicator chip on top-right ("ALL" solid Warm Amber pill vs "#N" outlined Warm Amber pill)
 	targetChip := "ALL"
@@ -266,33 +306,36 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 	targetBorder := pal.Accent
 	targetBorderW := 1.2 * scale
 	targetChipCol := pal.Accent
-	chipTxtCol := pal.CellTextInact
 	if vm.Processing {
 		targetBorder = pal.Border
 		targetBorderW = 0.8 * scale
 		targetChipCol = pal.BadgeInactive
-		chipTxtCol = pal.BadgeInactive
 	} else if vm.TargetID == -1 {
 		targetFill = pal.Accent
 		targetBorder = pal.Accent
 		targetChipCol = pal.AccentText
 	}
-	drawRoundedRect(img, 294*scale, 9*scale, 40*scale, 17*scale, 4*scale, targetFill, targetBorder, targetBorderW)
-	drawCenteredText(img, badgePt, targetChip, 314*scale, 17.5*scale, targetChipCol)
+	drawRoundedRect(img, 408*scale, 9*scale, 42*scale, 17*scale, 4*scale, targetFill, targetBorder, targetBorderW)
+	drawCenteredText(img, badgePt, targetChip, 429*scale, 17.5*scale, targetChipCol)
 
-	// Bottom row: compact universal keycap chips ("TAB" / "F" / "P" / "SPC")
+	// Bottom row: core action keycaps ("TAB" / "F" / "P" / "R" / "I" / "H")
 	chipY := 32.0 * scale
 	chipH := 15.0 * scale
-	drawKeyChipStyled(img, badgePt, 206*scale, chipY, 34*scale, chipH, "TAB", pal.CellInactive, pal.Border, chipTxtCol, scale)
-	fFill, fBorder, fTxt := pal.CellInactive, pal.Border, chipTxtCol
-	if !vm.Processing && vm.PerImageControlsDisabled {
-		fFill = pal.CellDisabled
-		fBorder = pal.CellDisabled
-		fTxt = pal.TextDisabled
+	tabFill, tabBorder, tabTxt := chipStyle(false)
+	perFill, perBorder, perTxt := chipStyle(perImgDim)
+	glbFill, glbBorder, glbTxt := chipStyle(focusDim)
+	hFill, hBorder, hTxt := chipStyle(false)
+	if !vm.Processing && vm.FocusModeActive {
+		hFill = pal.Accent
+		hBorder = pal.Accent
+		hTxt = pal.AccentText
 	}
-	drawKeyChipStyled(img, badgePt, 245*scale, chipY, 24*scale, chipH, "F", fFill, fBorder, fTxt, scale)
-	drawKeyChipStyled(img, badgePt, 274*scale, chipY, 24*scale, chipH, "P", pal.CellInactive, pal.Border, chipTxtCol, scale)
-	drawKeyChipStyled(img, badgePt, 303*scale, chipY, 31*scale, chipH, "SPC", pal.CellInactive, pal.Border, chipTxtCol, scale)
+	drawKeyChipStyled(img, badgePt, 294*scale, chipY, 32*scale, chipH, "TAB", tabFill, tabBorder, tabTxt, scale)
+	drawKeyChipStyled(img, badgePt, 330*scale, chipY, 20*scale, chipH, "F", perFill, perBorder, perTxt, scale)
+	drawKeyChipStyled(img, badgePt, 354*scale, chipY, 20*scale, chipH, "P", glbFill, glbBorder, glbTxt, scale)
+	drawKeyChipStyled(img, badgePt, 378*scale, chipY, 20*scale, chipH, "R", glbFill, glbBorder, glbTxt, scale)
+	drawKeyChipStyled(img, badgePt, 402*scale, chipY, 20*scale, chipH, "I", perFill, perBorder, perTxt, scale)
+	drawKeyChipStyled(img, badgePt, 426*scale, chipY, 24*scale, chipH, "H", hFill, hBorder, hTxt, scale)
 
 	// 4b. Blocking Processing Overlay (dims controls behind a translucent scrim + centered status message)
 	if vm.Processing {
@@ -336,6 +379,74 @@ func RenderPill(vm native.HUDViewModel, scale float64) *image.RGBA {
 func drawKeyChipStyled(img *image.RGBA, ptSize, x, y, w, h float64, label string, fill, border, txtCol color.NRGBA, scale float64) {
 	drawRoundedRect(img, x, y, w, h, 3*scale, fill, border, 0.7*scale)
 	drawCenteredText(img, ptSize, label, x+w*0.5, y+h*0.5, txtCol)
+}
+
+func drawArrowKeyChip(img *image.RGBA, x, y, w, h float64, dir arrowDir, fill, border, glyphCol color.NRGBA, scale float64) {
+	drawRoundedRect(img, x, y, w, h, 3.5*scale, fill, border, 0.7*scale)
+	cx := x + w*0.5
+	cy := y + h*0.5
+	arm := 4.0 * scale
+	wing := 2.9 * scale
+	radius := math.Max(0.72, 0.82*scale)
+
+	var sx0, sy0, sx1, sy1 float64
+	var wx0, wy0, wx1, wy1 float64
+	var vx0, vy0, vx1, vy1 float64
+	switch dir {
+	case arrowLeft:
+		sx0, sy0, sx1, sy1 = cx-arm, cy, cx+arm, cy
+		wx0, wy0, wx1, wy1 = cx-arm, cy, cx-arm+wing, cy-wing
+		vx0, vy0, vx1, vy1 = cx-arm, cy, cx-arm+wing, cy+wing
+	case arrowRight:
+		sx0, sy0, sx1, sy1 = cx-arm, cy, cx+arm, cy
+		wx0, wy0, wx1, wy1 = cx+arm, cy, cx+arm-wing, cy-wing
+		vx0, vy0, vx1, vy1 = cx+arm, cy, cx+arm-wing, cy+wing
+	case arrowUp:
+		sx0, sy0, sx1, sy1 = cx, cy-arm, cx, cy+arm
+		wx0, wy0, wx1, wy1 = cx, cy-arm, cx-wing, cy-arm+wing
+		vx0, vy0, vx1, vy1 = cx, cy-arm, cx+wing, cy-arm+wing
+	default: // arrowDown
+		sx0, sy0, sx1, sy1 = cx, cy-arm, cx, cy+arm
+		wx0, wy0, wx1, wy1 = cx, cy+arm, cx-wing, cy+arm-wing
+		vx0, vy0, vx1, vy1 = cx, cy+arm, cx+wing, cy+arm-wing
+	}
+
+	pad := arm + radius + 2
+	x0 := max(0, int(math.Floor(cx-pad)))
+	y0 := max(0, int(math.Floor(cy-pad)))
+	x1 := min(img.Bounds().Dx()-1, int(math.Ceil(cx+pad)))
+	y1 := min(img.Bounds().Dy()-1, int(math.Ceil(cy+pad)))
+	for py := y0; py <= y1; py++ {
+		for px := x0; px <= x1; px++ {
+			fx := float64(px) + 0.5
+			fy := float64(py) + 0.5
+			d := math.Min(
+				distPointToSegment(fx, fy, sx0, sy0, sx1, sy1),
+				math.Min(
+					distPointToSegment(fx, fy, wx0, wy0, wx1, wy1),
+					distPointToSegment(fx, fy, vx0, vy0, vx1, vy1),
+				),
+			) - radius
+			if d > 0.75 {
+				continue
+			}
+			col := glyphCol
+			col.A = uint8(math.Round(float64(col.A) * clamp01(0.5-d)))
+			blendPixel(img, px, py, col)
+		}
+	}
+}
+
+func distPointToSegment(px, py, ax, ay, bx, by float64) float64 {
+	dx := bx - ax
+	dy := by - ay
+	lenSq := dx*dx + dy*dy
+	if lenSq <= 1e-9 {
+		return math.Hypot(px-ax, py-ay)
+	}
+	t := ((px-ax)*dx + (py-ay)*dy) / lenSq
+	t = math.Max(0, math.Min(1, t))
+	return math.Hypot(px-(ax+t*dx), py-(ay+t*dy))
 }
 
 func drawFrameIcon(img *image.RGBA, x, y, w, h float64, c color.NRGBA, scale float64) {

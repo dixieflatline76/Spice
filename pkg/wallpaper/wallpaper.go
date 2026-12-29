@@ -1437,6 +1437,7 @@ type HUDMonitorSnapshot struct {
 	Name         string
 	Primary      bool
 	Bounds       image.Rectangle
+	ImageID      string
 	Paused       bool
 	Favorited    bool
 	ActiveAnchor provider.CropAnchor
@@ -1529,6 +1530,7 @@ func (wp *Plugin) buildHUDMonitorsFromControllers(controllers []*MonitorControll
 			Name:         mon.Name,
 			Primary:      mon.Primary,
 			Bounds:       bounds,
+			ImageID:      imgID,
 			Paused:       paused,
 			Favorited:    favorited,
 			ActiveAnchor: opts.Anchor,

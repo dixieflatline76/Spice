@@ -176,9 +176,9 @@ func TestRenderPill_AllDisplaysVisualHaloAndDisabledPerImageControls(t *testing.
 		assert.Greater(t, haloAll.R, uint8(200), "ALL mode must draw Warm Amber group halo around Mini-Map")
 		assert.NotEqual(t, haloSingle, haloAll)
 
-		// 2. Top-right ALL badge is solid Warm Amber fill at interior corner (297, 12), whereas #1 is outlined dark/light cell
-		pillAll := imgAll.RGBAAt(297, 12)
-		pillSingle := imgSingle.RGBAAt(297, 12)
+		// 2. Top-right ALL badge is solid Warm Amber fill at interior corner (412, 12), whereas #1 is outlined dark/light cell
+		pillAll := imgAll.RGBAAt(412, 12)
+		pillSingle := imgSingle.RGBAAt(412, 12)
 		assert.Greater(t, pillAll.R, uint8(220), "ALL target pill interior must be solid Warm Amber")
 		assert.NotEqual(t, pillAll, pillSingle)
 
@@ -190,5 +190,22 @@ func TestRenderPill_AllDisplaysVisualHaloAndDisabledPerImageControls(t *testing.
 		if dark {
 			assert.Less(t, cellAll.R, uint8(60), "disabled crop cell on Dark ALL must be dimly muted")
 		}
+
+		// 4. Inverted-T Arrow Cluster: Left (205, 33) & Right (255, 33) stay active in ALL mode,
+		// while Up (230, 12), Down (230, 33), and Info chip I (404, 34) dim when PerImageControlsDisabled!
+		assert.Equal(t, imgSingle.RGBAAt(205, 33), imgAll.RGBAAt(205, 33), "Left arrow must stay active on ALL")
+		assert.Equal(t, imgSingle.RGBAAt(255, 33), imgAll.RGBAAt(255, 33), "Right arrow must stay active on ALL")
+		assert.NotEqual(t, imgSingle.RGBAAt(230, 12), imgAll.RGBAAt(230, 12), "Up (Favorite) arrow must dim on ALL")
+		assert.NotEqual(t, imgSingle.RGBAAt(230, 33), imgAll.RGBAAt(230, 33), "Down (Block) arrow must dim on ALL")
+		assert.NotEqual(t, imgSingle.RGBAAt(404, 34), imgAll.RGBAAt(404, 34), "Info (I) chip must dim on ALL")
+
+		// 5. FocusModeActive lights the H chip (429, 34) in solid Warm Amber and dims wallpaper arrows
+		vmFocus := vmSingle
+		vmFocus.FocusModeActive = true
+		imgFocus := RenderPill(vmFocus, 1.0)
+		assert.Greater(t, imgFocus.RGBAAt(429, 34).R, uint8(220), "H chip must light Warm Amber while Focus Mode is active")
+		assert.NotEqual(t, imgSingle.RGBAAt(429, 34), imgFocus.RGBAAt(429, 34))
+		assert.NotEqual(t, imgSingle.RGBAAt(205, 33), imgFocus.RGBAAt(205, 33), "Left arrow must dim while Focus Mode is active")
 	}
+	assert.InDelta(t, 5.0, distPointToSegment(3, 4, 0, 0, 0, 0), 1e-6)
 }

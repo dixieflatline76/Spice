@@ -117,6 +117,7 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 	require.True(t, ok)
 	slider, ok := sm.allWidgets["powerHUDTimeout"].(*widget.Slider)
 	require.True(t, ok)
+	assert.NotNil(t, sm.allWidgets["shortcutsLink"], "offline shortcut reference section must include View all shortcuts link")
 
 	assert.Equal(t, 2.0, slider.Min)
 	assert.Equal(t, 5.0, slider.Max)

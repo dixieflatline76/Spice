@@ -661,3 +661,101 @@ func TestController_ProcessingLockoutAndExternalBusySummon(t *testing.T) {
 	assert.True(t, singleHost.LastVM.FrameActive)
 	fallbackCtrl.Close()
 }
+
+func TestController_LiveBadgeSyncOnNextPrevBlockAndFocusModeVM(t *testing.T) {
+	host := fakehost.NewFakeHost()
+	host.Cursor = image.Pt(500, 500)
+	mon0 := native.MonitorSnapshot{
+		ID:           0,
+		Name:         "Display 1",
+		Primary:      true,
+		Bounds:       image.Rect(0, 0, 1920, 1080),
+		ImageID:      "img_A",
+		Favorited:    true,
+		ActiveAnchor: keymap.AnchorTopLeft,
+		FrameActive:  true,
+	}
+	mon1 := native.MonitorSnapshot{
+		ID:      1,
+		Name:    "Display 2",
+		Bounds:  image.Rect(1920, 0, 3840, 1080),
+		ImageID: "img_X",
+	}
+	wp := fakehost.NewSpyWallpaperPort(mon0, mon1)
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 29, 1, 10, 0, 0, time.UTC))
+	ctrl := New(host, wp, clk)
+
+	// 1. FocusModeActive propagates onto HUDViewModel on summon and relocation
+	wp.FocusModeActive = true
+	ctrl.OnStage2Trigger()
+	assert.True(t, host.LastVM.FocusModeActive)
+	host.Cursor = image.Pt(2400, 500)
+	wp.FocusModeActive = false
+	ctrl.OnStage2Trigger()
+	assert.False(t, host.LastVM.FocusModeActive)
+
+	// 2. Target #1 (Monitor 0) shows img_A's initial badges (Favorited, FrameActive, AnchorTopLeft)
+	ctrl.OnStage2Key(keymap.KeyDigit1)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	assert.True(t, host.LastVM.Favorited)
+	assert.True(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorTopLeft, host.LastVM.ActiveAnchor)
+
+	// 3. User presses Next (->): optimistic state clears badges while transition is in flight
+	ctrl.OnStage2Key(keymap.KeyNext)
+	assert.False(t, host.LastVM.Favorited)
+	assert.False(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorAuto, host.LastVM.ActiveAnchor)
+
+	// First 100ms tick before engine updates ImageID keeps optimistic state (no stale flicker back to img_A)
+	clk.Advance(100 * time.Millisecond)
+	assert.False(t, host.LastVM.Favorited)
+	assert.False(t, host.LastVM.FrameActive)
+
+	// Engine finishes applying img_B (favorited, unframed, bottom-right crop) -> next 100ms tick syncs live badges!
+	mon0B := mon0
+	mon0B.ImageID = "img_B"
+	mon0B.Favorited = true
+	mon0B.FrameActive = false
+	mon0B.ActiveAnchor = keymap.AnchorBottomRight
+	wp.SetMonitors(mon0B, mon1)
+	clk.Advance(100 * time.Millisecond)
+	assert.True(t, host.LastVM.Favorited, "HUD Heart badge must light automatically once Next lands on favorited img_B")
+	assert.False(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorBottomRight, host.LastVM.ActiveAnchor)
+
+	// 4. Fast follow-up key press BEFORE 100ms tick: Prev (<-) lands on locked-frame portrait img_C in 20ms,
+	// then immediate KeyFrame press reconciles LockFrame=true and fires locked-frame toast instead of reprocessing!
+	ctrl.OnStage2Key(keymap.KeyPrev)
+	mon0C := mon0
+	mon0C.ImageID = "img_C"
+	mon0C.Favorited = false
+	mon0C.FrameActive = true
+	mon0C.LockFrame = true
+	mon0C.ActiveAnchor = keymap.AnchorMiddleCenter
+	wp.SetMonitors(mon0C, mon1)
+
+	blockingCalled := false
+	wp.BlockTuning = func(string, int, int) bool {
+		blockingCalled = true
+		return true
+	}
+	ctrl.OnStage2Key(keymap.KeyFrame)
+	assert.False(t, blockingCalled, "immediate KeyFrame must see reconciled LockFrame=true without launching reprocess")
+	assert.True(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorMiddleCenter, host.LastVM.ActiveAnchor)
+	wp.BlockTuning = nil
+
+	// 5. 1-image folder no-op deadline fallback: Block/Next where ImageID remains img_C restores img_C badges after 1.5s
+	ctrl.OnStage2Key(keymap.KeyBlock)
+	assert.False(t, host.LastVM.FrameActive)
+	clk.Advance(pendingImageSyncWindow + 100*time.Millisecond)
+	assert.True(t, host.LastVM.FrameActive, "1-image no-op transition must restore live badges once sync window expires")
+
+	// 6. Unplugged monitor during pending sync cleans up safely without panicking
+	ctrl.OnStage2Key(keymap.KeyDigit2)
+	ctrl.OnStage2Key(keymap.KeyNext)
+	wp.SetMonitors(mon0C) // Monitor 1 unplugged mid-transition
+	clk.Advance(100 * time.Millisecond)
+	ctrl.Close()
+}
