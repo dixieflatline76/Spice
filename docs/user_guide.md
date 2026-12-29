@@ -336,7 +336,7 @@ Spice fully supports any number of connected monitors. Each display is managed i
 When Spice starts, it detects all connected displays automatically. If you connect or disconnect a display while Spice is running:
 
 1. Open **Preferences → Wallpaper → General → Refresh Displays**, or
-2. Use the hotkey `Ctrl` + `Alt` + `Y` (Windows) / `⌃` + `⌘` + `Y` (macOS).
+2. Summon the Quick Bar (**Tap `Left Ctrl + Left Alt`** on Windows / **`Option + Tab`** on macOS) and press **`Y`**.
 
 ### Per-Display Control
 

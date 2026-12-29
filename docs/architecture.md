@@ -5,7 +5,7 @@ title: Architecture
 
 # Spice Architecture Documentation
 
-> **Status**: Current as of v2.6.3+
+> **Status**: Current as of v3.x
 > **Scope**: System design, data flow, and component roles
 
 ## 1. Executive Summary
@@ -131,7 +131,7 @@ The thread-safe data repository.
 - **Writers**: Pipeline (hot path: `Add`, `MarkSeen`) and Plugin (admin: `Remove`, `Wipe`, `Sync`, `RemoveByQueryID`)
 - **FIFO Cache Management (`Sync`)**: The store enforces a global, user-configured cache size limit (e.g., 50 images). The `Sync` method acts as a strict **FIFO (First-In, First-Out)** queue. As the Pipeline downloads new images, they are appended to the `s.images` slice. During the nightly or periodic sync, if `len(s.images) > limit`, the Store slices off the *oldest* excess images from the front of the array and permanently deletes their physical `.jpg` files from disk via an asynchronous background job.
 	- **Architectural Rule**: Because the Store manages its own cache via FIFO truncation, **Providers must never randomly shuffle their returned API arrays.** Providers must return deterministic pages so the Store can predictably ingest the newest API items while deleting the oldest. The `MonitorController` manages all actual wallpaper shuffling for display.
-- **Master Preservation & Baked Derivatives**: When an image is downloaded, the untouched original is saved as a "Master" file. When processing layers (like `SmartImageProcessor` or `VirtualFramer`) crop or frame the image, the output is saved as a resolution-specific "Derivative" (e.g., `1920x1080.jpg`). 
+- **Master Preservation & Format-Preserving Derivatives**: When an image is downloaded, the untouched upstream bytes and original extension (`.jpg`, `.jpeg`, `.png`, `.webp`) are preserved as a "Master" file. When processing layers (`SmartImageProcessor` or `VirtualFramer`) crop or frame the image, the monitor-specific derivative preserves lossless `.png` Masters as lossless `.png` and encodes `.jpg` Masters at quality `95`—never downgrading lossless `.png` derivatives to `.jpg`.
 - **Processing Hash & Cache Invalidation**: The Store tracks a `targetFlags` map (the Processing Hash) consisting of all settings that alter image pixels (e.g., SmartFit, FaceCrop, Framing rules). When `Sync()` is called, if the current flags do not match the flags used when an image was cached, the Store automatically invalidates and deletes the stale derivative file. This forces the Pipeline to dynamically re-generate a fresh derivative from the preserved Master image using the new settings.
 
 ### 4.3 Pipeline (`pipeline.go`)
@@ -139,7 +139,8 @@ The thread-safe data repository.
 The background processing engine.
 
 - **Dispatcher**: Creates a per-provider `pump` goroutine that enforces API rate limits *before* releasing jobs to the shared worker channel. Prevents Head-of-Line blocking between fast and slow providers
-- **Worker Pool**: `runtime.NumCPU()` goroutines (configurable) that download, decode, and smart-fit images
+- **Worker Pool**: `min(max(2, runtime.NumCPU()/4), 4)` goroutines by default (overridable via `MaxConcurrentProcessors`), preventing `disintegration/imaging` internal goroutine fan-out from oversubscribing OS CPU threads or starving interactive hotkey wakeups
+- **Source-Balanced Rotation & Fair Quota**: `MonitorController` supports `Balance by Source` *(default)*, `Balance by Collection`, and `Combined Pool` deck construction while `ImageStore.Sync` protects minority active providers from FIFO cache eviction by high-volume sources
 - **State Manager Loop**: Single goroutine consuming `resultChan` and `cmdChan`, serializing writes to the Store. Calls `runtime.Gosched()` after each operation to prevent starving UI readers
 
 ### 4.4 Fetch & Pagination System
@@ -368,6 +369,9 @@ Spice features a robust **Curation Engine** (`pkg/curation/manager.go`) that man
 | **Scheduler** | `pkg/wallpaper/scheduler.go` | Nightly maintenance, refresh cycles |
 | **ActivityGate** | `pkg/wallpaper/activity_gate.go` | Automatic game/fullscreen/battery suppression engine |
 | **Activity** | `pkg/activity/activity.go` | Pure OS fullscreen, process allowlist, battery & GPU 3D load detection |
+| **Hotkey Core** | `pkg/hotkey/core/{controller,gate,hudrender,keymap}` | Pure-Go Quick Bar HUD state machine, `LeftModGate`, 4-zone vector pill renderer, and keymap |
+| **Hotkey Native** | `pkg/hotkey/native/{windows,darwin,linux}` | Dedicated Win32 `THREAD_PRIORITY_ABOVE_NORMAL` Raw Input/Layered HUD & lock-free macOS Carbon/NSPanel adapters |
+| **MCP Server** | `pkg/api/mcp*.go` & `pkg/wallpaper/mcp_*.go` | Opt-in stateless Streamable-HTTP MCP server, capability-based search routing, one-shot museum preview, and `(AI Added)` packs |
 | **Schema** | `pkg/ui/schema/schema.go` | PORT: Framework-agnostic UI contract |
 | **Settings** | `pkg/ui/setting/setting_manager.go` | PORT: SettingsManager interface |
 | **Engine** | `ui/settings_manager.go` | ADAPTER: Fyne rendering engine |

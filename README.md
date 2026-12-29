@@ -56,6 +56,7 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
     *   **Flexibility Mode:** Accepts high-res images with a "Safe Fallback" for ultrawide monitors.
 *   **🧑‍🤝‍🧑 Face Boost:** Uses confidence-weighted scaling to ensure subjects are perfectly framed without zooming in on phantom shadows or knees.
 *   **⚡ Ultra-Responsive:** Engineered for zero-lag performance, ensuring the UI stays snappy even while handling high-resolution 4K content.
+*   **⚖️ Balanced Source Mix:** Choose **Balance by Source** *(default)*, **Balance by Collection**, or **Combined Pool** so massive local folders or community feeds never drown out curated museum artworks or personal Favorites—applied instantly without re-downloading.
 *   **🖥️ Independent Multi-Monitor Suite & Per-Display Sources:** Detects every connected display with its hardware name (e.g., `Display 1 (U34G2G1)` or `Display 2 (Studio Display)`), assigns each display an autonomous controller, and lets you pin specific collections, folders, or moods to individual monitors (*Full Edition*).
 *   **🎮 Activity Gate & Battery Saver:** Automatically pauses wallpaper rotation and background downloads whenever you are playing fullscreen or borderless-windowed games, presenting, driving sustained 3D GPU load, running allowlisted apps, or on low battery—without ever overwriting your manual per-display pause state.
 *   **🎯 Focus Mode:** Swap every connected display in an instant to a clean, understated slate-gray backdrop and pause wallpaper changes for calls, presentations, or focused work, then restore your exact prior wallpapers when done (*Full Edition*).
@@ -76,13 +77,13 @@ Summon a non-activating floating quick bar at the bottom-center of the monitor u
 | :--- | :--- | :--- |
 | **`Tab` / `Shift + Tab`** *(or `1`–`9`, `0` = `ALL`)* | `2+` displays | Cycle target **`ALL → #1 → #2 → … → ALL`** on the spatial mini-map |
 | **`←` / `→`** *(or `V` / `B`)* · **`P` / `R` / `Y`** | `ALL` or `#N` | Previous / Next · Pause / Shuffle / Sync Displays |
-| **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar)* |
+| **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar; **`H`** lights Warm Amber while Focus Mode is active)* |
 | **`Q W E` / `A S D` / `Z X C`** *(physical grid)* + **`G`** | `#N` only | **9-way Crop Anchor Grid** (`S` = Center, `G` = Auto; preserves `3×3` geometry on QWERTZ & AZERTY) |
 | **`↑` / `↓`** · **`F`** *(or `M`)* · **`I`** | `#N` only | Favorite / Delete & Block · Toggle Frame · Open Info *(closes bar)* |
 | **`Space` / `Enter` / `Esc`** *(or re-trigger)* | All | Commit & close immediately *(also closes on outside click, `Alt+Tab`/`⌘Tab`, or idle timeout: configurable 2.0s–5.0s, default 3.5s)* |
 
 > [!TIP]
-> **Zero macOS Permissions & Easy Customization:** Spice's Quick Bar runs natively inside the Mac App Store Sandbox with **zero** Accessibility or Input Monitoring prompts (and ignores European right-hand `AltGr` on Windows). You can enable/disable the shortcut, switch the quick bar trigger, or adjust the auto-close delay (`2.0s`–`5.0s`) in **Preferences → App → Shortcuts**.
+> **Zero macOS Permissions & Easy Customization:** Spice's Quick Bar runs natively inside the Mac App Store Sandbox with **zero** Accessibility or Input Monitoring prompts (and ignores European right-hand `AltGr` on Windows). You can enable/disable the shortcut, switch the quick bar trigger, adjust the auto-close delay (`2.0s`–`5.0s`), or view the built-in offline key reference in **Preferences → App → Shortcuts**.
 *   **🏷️ Instant Attribution:** See the artist/photographer name via the tray menu in real-time.
 *   **⏯️ Per-Display Pause:** Pause rotation on a specific monitor while keeping others moving, or stop all rotation via the "Never" frequency setting.
 *   **⛔ Blocklist:** Trash a wallpaper once, and it's gone forever.
@@ -132,7 +133,7 @@ We have big plans for Spice!
 
 * **Linux & Intel Mac Support:** While we currently focus on Apple Silicon (arm64), we plan to expand our official builds to Intel Macs and Linux.
 * **More Providers:** Adding support for other wallpaper sources like **Pixabay**.
-* **Customizable Keyboard Shortcuts:** Full control over modifier keys and hotkey combinations to avoid OS-level conflicts.
+* **In-App Natural-Language Command Bar:** An instant, zero-bloat Spotlight-style tray command bar for searching and controlling displays in plain English without an external AI client.
 
 ## ⚠️ Known Limitations
 
