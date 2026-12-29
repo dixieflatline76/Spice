@@ -388,7 +388,9 @@ The Spice Browser Extension is the ultimate companion for discovery. It bridges 
 Spice is available for all major desktop browsers:
 - **Chrome / Edge / Brave**: Install from the [Chrome Web Store](https://chromewebstore.google.com).
 - **Firefox**: Install from [Firefox AMO](https://addons.mozilla.org).
-- **Safari (macOS)**: Included inside `Spice-Lite-<version>-macos-arm64.dmg` on GitHub Releases as **`Spice Wallpaper Manager Extension.app`** (works with both **Spice Full Edition** from the Mac App Store and **Spice Lite**). Drag **`Spice Wallpaper Manager Extension.app`** into `/Applications`, open it once, and activate it in **Safari → Settings → Extensions**.
+- **Safari (macOS)**:
+  - **Mac App Store (Spice Full Edition)**: Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**.
+  - **GitHub Releases (Spice Lite DMG)**: Included inside `Spice-Lite-<version>-macos-arm64.dmg` as **`Spice Wallpaper Manager Extension.app`**. Drag it into `/Applications`, open it once, and activate it in **Safari → Settings → Extensions**.
 
 ### Supported Sites
 The extension is pre-tuned for high-resolution discovery on:

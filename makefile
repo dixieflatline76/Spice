@@ -252,12 +252,53 @@ build-darwin-appstore-arm64: build-extension
 		cp embedded.provisionprofile "Spice.app/Contents/embedded.provisionprofile"; \
 	fi
 
+	@mkdir -p build
+	@cp Spice-AppStore-Extension.entitlements build/Spice-AppStore-Extension.resolved.entitlements
+	@if [ -n "$(APPLE_TEAM_ID)" ]; then \
+		/usr/libexec/PlistBuddy -c "Set :com.apple.application-identifier $(APPLE_TEAM_ID).com.dixieflatline76.spice.safari-extension" build/Spice-AppStore-Extension.resolved.entitlements || \
+		/usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $(APPLE_TEAM_ID).com.dixieflatline76.spice.safari-extension" build/Spice-AppStore-Extension.resolved.entitlements; \
+		/usr/libexec/PlistBuddy -c "Set :com.apple.developer.team-identifier $(APPLE_TEAM_ID)" build/Spice-AppStore-Extension.resolved.entitlements || \
+		/usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $(APPLE_TEAM_ID)" build/Spice-AppStore-Extension.resolved.entitlements; \
+	fi
+
+	@if [ -d "Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" ]; then \
+		echo "Embedding Safari Web Extension (.appex) into Spice.app/Contents/PlugIns/..."; \
+		mkdir -p "Spice.app/Contents/PlugIns"; \
+		cp -R "Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"; \
+		APPEX_PLIST="Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Info.plist"; \
+		SHORT_VER="$$(echo $(VERSION) | sed 's/^v//')"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.dixieflatline76.spice.safari-extension" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $$SHORT_VER" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD_NUMBER)" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 12.0" "$$APPEX_PLIST" || \
+		/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 12.0" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Spice Wallpaper Manager" "$$APPEX_PLIST" || \
+		/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Spice Wallpaper Manager" "$$APPEX_PLIST"; \
+		if [ -f "embedded_extension.provisionprofile" ]; then \
+			echo "Embedding Safari Extension provisioning profile..."; \
+			cp embedded_extension.provisionprofile "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/embedded.provisionprofile"; \
+		fi; \
+	else \
+		echo "Warning: Safari Extension .appex not found; building Spice.app without embedded Safari extension."; \
+	fi
+
 	@if [ -n "$(SIGNING_IDENTITY)" ]; then \
+		if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex" ]; then \
+			if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Frameworks" ]; then \
+				echo "Signing embedded Safari Extension frameworks..."; \
+				codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Frameworks/"*.dylib; \
+			fi; \
+			echo "Signing embedded Safari Extension (.appex) with sandbox..."; \
+			codesign --force --options=runtime --entitlements build/Spice-AppStore-Extension.resolved.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"; \
+		fi; \
 		echo "Signing the inner binary with sandbox..."; \
 		codesign --force --options=runtime --entitlements Spice-AppStore.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp Spice.app/Contents/MacOS/Spice-darwin-appstore-arm64; \
 		echo "Signing the application bundle with sandbox..."; \
 		codesign --force --options=runtime --entitlements Spice-AppStore.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp Spice.app; \
+		echo "Verifying signed App Store bundle..."; \
+		codesign --verify --deep --strict --verbose=2 Spice.app; \
 	fi
+	@rm -f build/Spice-AppStore-Extension.resolved.entitlements
 
 	@echo "Creating final .pkg for App Store..."
 	@if [ -n "$(INSTALLER_IDENTITY)" ]; then \
