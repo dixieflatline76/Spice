@@ -62,7 +62,9 @@ When two or more displays are connected, Spice adapts its tray menu to your oper
 
 ## Keyboard Shortcuts
 
-Spice does **not** use persistent global action hotkeys (`Ctrl+Alt+Arrow`, `Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked). Instead, **all** keyboard control happens through a single, non-activating **Floating Quick Bar** HUD — with **zero macOS Accessibility permissions required** (works natively inside the Mac App Store App Sandbox).
+Spice gives you fast, one-handed keyboard control through a lightweight **Floating Quick Bar** that pops up on whichever screen your mouse is on—without stealing focus from your active app or conflicting with other apps' shortcuts, and with **zero macOS Accessibility permissions required**.
+
+> **Upgrading from `v3.0` or earlier?** Starting in `v3.1`, the older direct global shortcuts (`Ctrl+Alt+Arrow`, `⌃⌘Arrow`, etc.) were replaced by the single Floating Quick Bar below so Spice never clashes with other apps or European `AltGr` keys.
 
 ### Summoning & Dismissing the Quick Bar
 Summon the floating Quick Bar near the bottom-center of whichever monitor your mouse cursor is on (without stealing focus from your active app or game):
