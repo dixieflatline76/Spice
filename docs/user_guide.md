@@ -62,35 +62,50 @@ When two or more displays are connected, Spice adapts its tray menu to your oper
 
 ## Keyboard Shortcuts
 
-Spice uses a single **Quick Bar** floating HUD designed for fast, one-handed control with zero global shortcut clutter (`Ctrl+Alt+Arrow`, `Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked) and **zero macOS Accessibility permissions required** (works seamlessly inside the Mac App Store App Sandbox).
+Spice does **not** use persistent global action hotkeys (`Ctrl+Alt+Arrow`, `Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked). Instead, **all** keyboard control happens through a single, non-activating **Floating Quick Bar** HUD — with **zero macOS Accessibility permissions required** (works natively inside the Mac App Store App Sandbox).
 
-### Floating Quick Bar & 9-Way Crop Grid
-Summon the non-activating floating quick bar on the monitor currently under your mouse pointer (without stealing focus from your active app):
+### Summoning & Dismissing the Quick Bar
+Summon the floating Quick Bar near the bottom-center of whichever monitor your mouse cursor is on (without stealing focus from your active app or game):
 
 * **Windows (default):** Quick tap and release of physical **`Left Ctrl` + `Left Alt`** (`<= 650ms`; ignores right-hand `AltGr`)
 * **macOS (default):** **`Option` + `Tab`** (`⌥` + `⇥`; zero background polling / zero idle battery impact)
 
-**Default Target:**
-* **Multi-display setups (`2+` displays):** The Quick Bar opens targeting **`ALL`** (solid Warm Amber `ALL` badge + Warm Amber halo around all monitors on the mini-map). Global actions work immediately across all displays, while per-wallpaper controls (Crop Grid, Frame, Favorite, Delete & Block, Info) are dimmed and safely disabled until you press **`Tab`** (or **`1`–`9`**) to target a specific display.
-* **Single-display setups (`1` display):** The Quick Bar opens directly on **`#1`** with all per-wallpaper and global controls immediately active.
+Once open:
+* **Move to another monitor:** Move your cursor to a different display and trigger the shortcut again to relocate the Quick Bar onto that display (only one Quick Bar is ever open at a time).
+* **Close immediately:** Press **`Space`**, **`Enter`**, or **`Esc`**, re-trigger on the same display, click anywhere outside the bar, switch apps (`Alt+Tab`/`⌘Tab`), or let the bottom Warm Amber countdown bar finish (default `3.5s`, configurable `2.0s`–`5.0s`).
 
-Once the quick bar appears, tap plain single keys with your left hand:
+### Reading the 4 Zones of the Quick Bar (Left to Right)
+
+1. **Spatial Monitor Mini-Map (Left):** Shows your physical display arrangement.
+   * On **`2+` displays**, the Quick Bar opens targeting **`ALL`** (a Warm Amber halo wraps all screens in the mini-map and the top-right badge shows a solid Warm Amber **`ALL`** chip). All-display actions (`←`, `→`, `P`, `R`, `Y`, `H`, `O`) work immediately, while per-wallpaper controls (`3×3` Crop Grid, `G`, `↑`, `↓`, `F`, `I`) are dimmed and safely ignored until you pick a single display.
+   * Press **`Tab`** / **`Shift + Tab`** (or number keys **`1`–`9`**, **`0`** for **`ALL`**) to cycle **`ALL → #1 → #2 → … → ALL`**. When a single display is targeted (the default on `1`-display setups), the mini-map highlights only that screen, the top-right chip switches to an outlined **`#1`** / **`#2`**, and all per-wallpaper controls light up with that display's live state.
+2. **9-Way Crop Anchor Grid + `G` Auto (Center-Left):** Physical **`Q W E` / `A S D` / `Z X C`** keys plus **`G`** (Auto smart crop). Active only when targeting a single display (`#N`); the current crop anchor is highlighted in Warm Amber.
+3. **Directional Arrow Cluster (`← ↑ ↓ →`) (Center-Right):**
+   * **`←` / `→`** *(or left-hand **`V` / `B`**)* — Previous / Next wallpaper on **`ALL`** or `#N`. As you flip through wallpapers while the Quick Bar stays open, the Heart, Frame, and Crop Grid badges automatically sync to the newly displayed image.
+   * **`↑` / `↓`** — Favorite / Delete & Block on the targeted display (`#N` only; dimmed on **`ALL`**).
+4. **Status Badges & Core Action Chips (Right):**
+   * **Top row:** Live vector indicators for **Virtual Frame** (Warm Amber), **Favorite** (Chili Red heart), and **Pause** (Warm Amber), followed by the **`ALL` / `#N`** target chip. *(On `ALL` with mixed pause states, the Pause icon stays unlit until all displays are paused — pressing **`P`** once pauses all displays, and pressing **`P`** again resumes them.)*
+   * **Bottom row:** **`TAB`** (cycle target), **`F`** (toggle Virtual Museum Frame, `#N` only), **`P`** (pause/resume rotation), **`R`** (reshuffle upcoming wallpaper order without replacing the image currently on screen), **`I`** (open image source webpage, `#N` only), and **`H`** (toggle Focus Mode — lights up **Warm Amber** while Focus Mode is active and dims wallpaper controls until you press **`H`** again to exit).
+
+### Quick Bar Key Reference
+
+Once the Quick Bar is open, tap plain single keys:
 
 | Key | Scope | Action |
 | :--- | :--- | :--- |
-| **`Tab`** / **`Shift + Tab`** | `2+` displays | Cycle target **`ALL → #1 → #2 → … → ALL`** (pill stays stationary; spatial mini-map highlights active target) |
-| **`1`–`9`** / **`0`** | All | Jump to Display **`1`–`9`** (`0` = **`ALL`** on `2+` displays, `#1` on 1 display) |
-| **`←` / `→`** *(or `V` / `B`)* | `ALL` or `#N` | Previous / Next wallpaper |
-| **`P` / `R` / `Y`** | `ALL` or `#N` | Pause / Shuffle / Sync Displays |
+| **`Tab`** / **`Shift + Tab`** | `2+` displays | Cycle target **`ALL → #1 → #2 → … → ALL`** (mini-map highlights active target) |
+| **`1`–`9`** / **`0`** | Any | Jump to Display **`1`–`9`** (`0` = **`ALL`** on `2+` displays, `#1` on 1 display) |
+| **`←` / `→`** *(or `V` / `B`)* | `ALL` or `#N` | Previous / Next wallpaper *(live-syncs HUD badges as the new wallpaper loads)* |
+| **`P` / `R` / `Y`** | `ALL` or `#N` | Pause or resume rotation / Reshuffle upcoming queue / Sync displays |
 | **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar; **`H`** lights Warm Amber while Focus Mode is active)* |
-| **`Q W E` / `A S D` / `Z X C`** *(physical position)* | `#N` only | **9-way Crop Anchor Grid** (`S` = Center; keeps its `3×3` shape on QWERTZ & AZERTY) |
+| **`Q W E` / `A S D` / `Z X C`** *(physical grid)* | `#N` only | **9-way Crop Anchor Grid** (`S` = Center; preserves `3×3` shape on QWERTZ & AZERTY) |
 | **`G`** | `#N` only | **Auto** Crop Anchor (Smart Fit / Face Crop) |
-| **`↑` / `↓`** | `#N` only | Favorite / Delete & Block current wallpaper |
+| **`↑` / `↓`** | `#N` only | Favorite or unfavorite / Delete & Block current wallpaper |
 | **`F`** or **`M`** | `#N` only | Toggle Virtual Museum Frame |
 | **`I`** | `#N` only | Open Info Page for targeted display *(closes bar)* |
-| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | All | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after the idle delay — configurable 2.0s–5.0s, default 3.5s)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Any | Close Quick Bar immediately *(all actions apply live as you press them)* |
 
-> **Note:** While Spice re-renders a Virtual Museum Frame toggle (**`F`**/**`M`**) or Crop Anchor adjustment on high-resolution archival wallpapers (including when triggered from the **Tune Image** popup), the Quick Bar stays pinned in a dimmed **"Processing, please wait..."** state and ignores additional shortcut inputs until reprocessing finishes.
+> **Processing Lockout:** While Spice re-renders a Virtual Museum Frame toggle (**`F`**/**`M`**) or Crop Anchor adjustment on a high-resolution image (including when triggered from the **Tune Image** popup), the Quick Bar stays pinned in a dimmed **"Processing, please wait..."** state with a full Warm Amber bar and ignores extra inputs until rendering completes.
 
 ### Customizing Shortcuts
 Open **Preferences → App → Shortcuts** to:
@@ -149,7 +164,7 @@ Spice includes an intelligent **Activity Gate** that pauses wallpaper rotation a
 
 | Setting | Description |
 | :--- | :--- |
-| **Wallpaper Change Frequency** | A flexible freeform minutes input that determines how often Spice automatically rotates. Type `15` for 15 minutes, or `1440` for daily. Set to `0` to disable automatic rotation entirely (you can still change manually via the tray or hotkeys). |
+| **Wallpaper Change Frequency** | A flexible freeform minutes input that determines how often Spice automatically rotates. Type `15` for 15 minutes, or `1440` for daily. Set to `0` to disable automatic rotation entirely (you can still change manually via the tray or the Quick Bar). |
 | **Cache Size** | How many images to keep on disk. A larger cache means faster display and fewer network requests at startup. Set to *None* to disable caching (images are fetched fresh each time). |
 | **Source Mix** | Control how screen time and cache slots are shared across your active sources (changes apply instantly without re-downloading):<br>• **Balance by Source** *(default)*: Every active source (each museum, Wallhaven, Local Folders) gets equal screen time, no matter how many topics you add to it.<br>• **Balance by Collection**: Every individual folder, search topic, or museum collection gets equal screen time, no matter how many images are inside.<br>• **Combined Pool**: Shuffles all available wallpapers together as one pile, so larger folders and feeds appear more often. |
 | **Smart Fit Mode** | Controls how Spice fits images to your screen — see below. |
