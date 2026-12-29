@@ -58,9 +58,13 @@ Use this guide whenever writing or reviewing platform-specific macOS (`darwin &&
    - Background transitions (`ui/darwin.go`) must call `[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory]` + `[NSApp deactivate]` on the main queue — **never** `activateIgnoringOtherApps:YES` when hiding.
    - Non-activating HUD overlays (`pkg/hotkey/native/darwin/hud_darwin.m`) must subclass `NSPanel`, pass `NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel` **at `initWithContentRect:` time**, show via `[panel orderFrontRegardless]; [panel makeKeyWindow];` (**never** `activateIgnoringOtherApps:` or `makeKeyAndOrderFront:`), and override `cancelOperation:` so `Escape` routes to Go instead of silently closing the panel.
 
-5. **Mac App Store Sandbox Compliance**:
+5. **Mac App Store Sandbox & Embedded Safari Web Extension (`.appex`) Compliance**:
    - Never use `CGEventTap` or `NSEvent.addGlobalMonitorForEvents(matching: .keyDown)` — both trigger macOS Accessibility / Input Monitoring TCC prompts and Mac App Store rejection.
    - Register global chords with Carbon `RegisterEventHotKey` using **one** `InstallApplicationEventHandler` installed once at startup (never install a new Carbon handler per hotkey).
+   - **Embedded Safari Web Extension (`Spice.app/Contents/PlugIns/*.appex`)**:
+     - Use a direct child bundle ID `<parent-bundle-id>.<single-segment>` (`com.dixieflatline76.spice.safari-extension`), sync `CFBundleShortVersionString`, `CFBundleVersion`, `LSMinimumSystemVersion` (`12.0`), and Mach-O architecture (`arm64`) with the parent `Spice.app`, and preserve Xcode's compiled `CFBundleExecutable` and `NSExtensionPrincipalClass` Swift module symbols when renaming `.appex` metadata.
+     - Only inject restricted `com.apple.application-identifier` / `com.apple.developer.team-identifier` entitlements when `Contents/embedded.provisionprofile` (`MAC_APP_STORE` profile matching the extension bundle ID) is embedded — claiming `application-identifier` without `embedded.provisionprofile` passes `codesign --verify` at build time but triggers kernel `amfid` `SIGKILL` (`Code Signature Invalid`) on launch. Sign inside-out (`.appex` frameworks -> `.appex` -> parent executable -> parent `.app`).
+     - In shared `extension/` WebExtension JS, Safari WebKit MV3 service workers hang WebContent on `ws://127.0.0.1` sockets, throttle background timers, and redact `tab.url` without broad `"tabs"` permission — keep Safari isolated behind `IS_SAFARI_EXTENSION` (`self.location.protocol === 'safari-web-extension:'`, HTTP `/health` + foreground `content.js` `PULSE_FRAME`) without modifying verified Chrome/Firefox/Safari sibling branches ("no fix-1-break-1 ping-pong").
 
 ---
 

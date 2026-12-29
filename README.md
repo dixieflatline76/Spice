@@ -112,7 +112,9 @@ Summon a non-activating floating quick bar at the bottom-center of the monitor u
 
 *   **Chrome / Brave / Edge:** [**Install from Chrome Web Store**](https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb)
 *   **Firefox:** [**Install from Firefox Add-ons**](https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/)
-*   **Safari (macOS — works with both Full & Lite):** Included inside `Spice-Lite-<version>-macos-arm64.dmg` on [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) as **`Spice Wallpaper Manager Extension.app`**. Drag **`Spice Wallpaper Manager Extension.app`** into `/Applications`, open it once, and enable it in **Safari → Settings → Extensions**.
+*   **Safari (macOS):**
+    *   **Mac App Store (Spice Full Edition):** Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**. *(Upgrading from v3.0? Delete any old standalone `Spice Wallpaper Manager Extension.app` from `/Applications` so Safari does not list duplicate entries.)*
+    *   **GitHub Releases (Spice Lite DMG):** Included inside `Spice-Lite-<version>-macos-arm64.dmg` on [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) as **`Spice Wallpaper Manager Extension.app`**. Drag it into `/Applications`, open it once, and enable it in **Safari → Settings → Extensions**.
 
 ## 🚀 Usage
 

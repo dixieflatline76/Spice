@@ -389,7 +389,7 @@ Spice is available for all major desktop browsers:
 - **Chrome / Edge / Brave**: Install from the [Chrome Web Store](https://chromewebstore.google.com).
 - **Firefox**: Install from [Firefox AMO](https://addons.mozilla.org).
 - **Safari (macOS)**:
-  - **Mac App Store (Spice Full Edition)**: Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**.
+  - **Mac App Store (Spice Full Edition)**: Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**. *(If you previously installed the standalone `Spice Wallpaper Manager Extension.app` in v3.0, delete it from `/Applications` so Safari does not list duplicate extensions.)*
   - **GitHub Releases (Spice Lite DMG)**: Included inside `Spice-Lite-<version>-macos-arm64.dmg` as **`Spice Wallpaper Manager Extension.app`**. Drag it into `/Applications`, open it once, and activate it in **Safari → Settings → Extensions**.
 
 ### Supported Sites
