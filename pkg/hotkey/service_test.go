@@ -323,11 +323,11 @@ func TestService_ErrorBranchesAndPlatformFactory(t *testing.T) {
 	hStartErr := fakehost.NewFakeHost()
 	hStartErr.StartErr = assert.AnError
 	svc1 := NewService(hStartErr, wp, clk)
-	assert.Error(t, svc1.ApplyConfig(ServiceConfig{OSName: "windows", QuickBarEnabled: true}))
+	require.Error(t, svc1.ApplyConfig(ServiceConfig{OSName: "windows", QuickBarEnabled: true}))
 
 	// 2. SetStage2Trigger error
 	hTrigErr := fakehost.NewFakeHost()
 	hTrigErr.TriggerErr = assert.AnError
 	svc2 := NewService(hTrigErr, wp, clk)
-	assert.Error(t, svc2.ApplyConfig(ServiceConfig{OSName: "windows", QuickBarEnabled: true}))
+	require.Error(t, svc2.ApplyConfig(ServiceConfig{OSName: "windows", QuickBarEnabled: true}))
 }

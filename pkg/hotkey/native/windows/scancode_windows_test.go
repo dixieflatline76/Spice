@@ -100,7 +100,7 @@ func TestReconcileGateHardwareState(t *testing.T) {
 		return false
 	})
 	assert.True(t, reconciled)
-	assert.Greater(t, calls, 0)
+	assert.Positive(t, calls)
 	assert.False(t, g.IsAnyHeld())
 
 	// Also exercise live isWinVKPhysicallyDown smoke call

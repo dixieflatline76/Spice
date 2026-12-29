@@ -1,4 +1,4 @@
-//go:build windows || (darwin && cgo) || linux
+//go:build windows || darwin || linux
 
 package hotkey
 

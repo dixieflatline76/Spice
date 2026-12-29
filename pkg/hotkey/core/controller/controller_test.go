@@ -507,9 +507,10 @@ func (p *emptyStatusPort) ProcessingStatusText() string { return "" }
 
 func TestController_ProcessingLockoutAndExternalBusySummon(t *testing.T) {
 	host := fakehost.NewFakeHost()
+	const testProcessingStatus = "Processing, please wait..."
 	host.Cursor = image.Pt(500, 500) // Cursor on Display 1 (Monitor 0)
 	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
-	wp.StatusText = "Processing, please wait..."
+	wp.StatusText = testProcessingStatus
 	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 13, 30, 0, 0, time.UTC))
 	ctrl := New(host, wp, clk)
 
@@ -548,8 +549,8 @@ func TestController_ProcessingLockoutAndExternalBusySummon(t *testing.T) {
 	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
 	assert.Equal(t, 2, host.LastVM.TargetID)
 	assert.True(t, host.LastVM.Processing)
-	assert.Equal(t, "Processing, please wait...", host.LastVM.StatusText)
-	assert.Equal(t, 1.0, host.LastVM.IdleFraction)
+	assert.Equal(t, testProcessingStatus, host.LastVM.StatusText)
+	assert.InDelta(t, 1.0, host.LastVM.IdleFraction, 1e-6)
 
 	// Moving cursor to Display 2 and tapping Left Ctrl+Alt MUST DO NOTHING (no relocation, no close, no 2nd HUD)
 	host.Cursor = image.Pt(2500, 500)
@@ -600,7 +601,7 @@ func TestController_ProcessingLockoutAndExternalBusySummon(t *testing.T) {
 	ctrl.OnStage2Trigger()
 	require.True(t, host.Stage2Armed, "summoning during external tuning busy must show Processing HUD")
 	assert.True(t, host.LastVM.Processing)
-	assert.Equal(t, "Processing, please wait...", host.LastVM.StatusText)
+	assert.Equal(t, testProcessingStatus, host.LastVM.StatusText)
 
 	// Still busy after 50ms poll -> stays in Processing mode
 	clk.Advance(60 * time.Millisecond)

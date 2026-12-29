@@ -112,7 +112,7 @@ func TestRenderPill_ConcurrentCachedFontFaces_ThreadSafe(t *testing.T) {
 			vm := sampleHUDViewModel(id%3 == 0, keymap.AnchorMiddleCenter, 0.75)
 			for i := 0; i < 15; i++ {
 				img := RenderPill(vm, scale)
-				require.NotNil(t, img)
+				assert.NotNil(t, img)
 			}
 		}(g)
 	}
