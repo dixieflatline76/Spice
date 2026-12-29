@@ -316,6 +316,15 @@ func TestService_ErrorBranchesAndPlatformFactory(t *testing.T) {
 	assert.NotNil(t, newPlatformHost())
 	assert.NotZero(t, getConfigSource)
 
+	svcMu.Lock()
+	initHostAdapterForEnvironment(false)
+	prodHost := makeHostAdapter()
+	initHostAdapterForEnvironment(true)
+	testHost := makeHostAdapter()
+	svcMu.Unlock()
+	assert.NotNil(t, prodHost)
+	assert.IsType(t, &fakehost.FakeHost{}, testHost)
+
 	wp := fakehost.NewSpyWallpaperPort()
 	clk := fakehost.NewFakeClock(time.Now())
 

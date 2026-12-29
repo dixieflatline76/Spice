@@ -6,11 +6,13 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/adapters"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native/fakehost"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 	"github.com/dixieflatline76/Spice/v3/util/log"
@@ -49,6 +51,25 @@ var (
 	getConfigSource = defaultConfigSource
 	makeHostAdapter = newPlatformHost
 )
+
+func init() {
+	initHostAdapterForEnvironment(testing.Testing())
+}
+
+// initHostAdapterForEnvironment swaps makeHostAdapter to an in-memory FakeHost
+// whenever linked into a `go test` binary (`testing.Testing() == true`), ensuring
+// cross-package tests (such as Fyne UI preference Apply tests) never hijack live
+// OS hotkeys on Windows or block forever inside dispatch_sync(dispatch_get_main_queue())
+// on headless macOS test binaries where no Cocoa NSApplication run loop is pumping.
+func initHostAdapterForEnvironment(isTesting bool) {
+	if isTesting {
+		makeHostAdapter = func() native.HostAdapter {
+			return fakehost.NewFakeHost()
+		}
+		return
+	}
+	makeHostAdapter = newPlatformHost
+}
 
 // StartListeners schedules a debounced, panic-guarded background reload of the Quick Bar shortcut.
 // Acquiring only the leaf schedMu keeps Fyne/Cocoa main-thread Apply callbacks 100% deadlock-free
