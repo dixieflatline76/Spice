@@ -47,6 +47,8 @@
 		FA9732F42EF2E652006E8432 /* icon_48.png in Resources */ = {isa = PBXBuildFile; fileRef = FA9732E42EF2E652006E8432 /* icon_48.png */; };
 		BB9732FB2EF2E652006E8432 /* _locales in Resources */ = {isa = PBXBuildFile; fileRef = BB9732FA2EF2E652006E8432 /* _locales */; };
 		BB9732FC2EF2E652006E8432 /* _locales in Resources */ = {isa = PBXBuildFile; fileRef = BB9732FA2EF2E652006E8432 /* _locales */; };
+		BB9732FE2EF2E652006E8432 /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = BB9732FD2EF2E652006E8432 /* content.js */; };
+		BB9732FF2EF2E652006E8432 /* content.js in Resources */ = {isa = PBXBuildFile; fileRef = BB9732FD2EF2E652006E8432 /* content.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -124,6 +126,7 @@
 		FA9732E32EF2E652006E8432 /* manifest.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = manifest.json; path = ../../extension/manifest.json; sourceTree = "<group>"; };
 		FA9732E42EF2E652006E8432 /* icon_48.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = icon_48.png; path = ../../extension/icon_48.png; sourceTree = "<group>"; };
 		BB9732FA2EF2E652006E8432 /* _locales */ = {isa = PBXFileReference; lastKnownFileType = folder; name = _locales; path = ../../extension/_locales; sourceTree = "<group>"; };
+		BB9732FD2EF2E652006E8432 /* content.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; name = content.js; path = ../../extension/content.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -257,6 +260,7 @@
 			children = (
 				FA9732DD2EF2E652006E8432 /* popup.js */,
 				FA9732DE2EF2E652006E8432 /* background.js */,
+				BB9732FD2EF2E652006E8432 /* content.js */,
 				FA9732DF2EF2E652006E8432 /* popup.html */,
 				FA9732E02EF2E652006E8432 /* icon_128.png */,
 				FA9732E12EF2E652006E8432 /* icon_anim_128.png */,
@@ -439,6 +443,7 @@
 				FA9732F02EF2E652006E8432 /* icon_128.png in Resources */,
 				FA9732ED2EF2E652006E8432 /* popup.js in Resources */,
 				BB9732FB2EF2E652006E8432 /* _locales in Resources */,
+				BB9732FE2EF2E652006E8432 /* content.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -455,6 +460,7 @@
 				FA9732E82EF2E652006E8432 /* icon_128.png in Resources */,
 				FA9732E52EF2E652006E8432 /* popup.js in Resources */,
 				BB9732FC2EF2E652006E8432 /* _locales in Resources */,
+				BB9732FF2EF2E652006E8432 /* content.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -811,7 +817,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.14;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
 					"-framework",
@@ -842,7 +848,7 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.14;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
 					"-framework",
@@ -875,7 +881,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.14;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
 					"-framework",
@@ -910,7 +916,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MACOSX_DEPLOYMENT_TARGET = 10.14;
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
 				MARKETING_VERSION = 1.0;
 				OTHER_LDFLAGS = (
 					"-framework",

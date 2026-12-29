@@ -12,11 +12,10 @@ document.addEventListener('DOMContentLoaded', () => {
     noContentDiv.classList.add('hidden');
     errorDiv.classList.add('hidden');
 
-    // Localize UI
-    chrome.storage.local.get(['app_language'], (res) => {
-        const appLang = res.app_language;
+    const HEALTH_URL = 'http://127.0.0.1:49452/health';
+
+    function applyLanguage(appLang) {
         if (appLang && appLang !== 'en') {
-            // Manual override for localized UI
             fetch(`_locales/${appLang}/messages.json`)
                 .then(r => r.json())
                 .then(messages => {
@@ -26,7 +25,6 @@ document.addEventListener('DOMContentLoaded', () => {
                             el.textContent = messages[key].message;
                         }
                     });
-                    // Store for functions
                     window.spiceLocales = messages;
                 })
                 .catch(err => {
@@ -36,6 +34,11 @@ document.addEventListener('DOMContentLoaded', () => {
         } else {
             defaultLocalize();
         }
+    }
+
+    // Localize UI from cached language immediately
+    chrome.storage.local.get(['app_language'], (res) => {
+        applyLanguage(res.app_language);
     });
 
     function defaultLocalize() {
@@ -55,48 +58,94 @@ document.addEventListener('DOMContentLoaded', () => {
         return chrome.i18n.getMessage(key);
     }
 
-    // Check Backend Connection via Background Script with Timeout
-    let responseReceived = false;
-    const timeoutMsg = setTimeout(() => {
-        if (!responseReceived) {
-            console.warn("Background script timed out.");
-            showError();
+    // Check Backend directly via HTTP /health so Safari/MV3 service worker sleep or ws:// restrictions
+    // never cause false "Spice Backend Not Detected" errors.
+    async function checkBackendHealth() {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2000);
+        try {
+            const response = await fetch(HEALTH_URL, { signal: controller.signal, cache: 'no-store' });
+            if (!response.ok) {
+                return null;
+            }
+            const data = await response.json();
+            if (data && data.status === 'running') {
+                return data;
+            }
+            return null;
+        } catch (err) {
+            return null;
+        } finally {
+            clearTimeout(timer);
         }
-    }, 500);
+    }
 
-    chrome.runtime.sendMessage({ type: "GET_STATUS" }, (response) => {
-        responseReceived = true;
-        clearTimeout(timeoutMsg);
-
-        if (chrome.runtime.lastError) {
-            console.error(chrome.runtime.lastError);
-            showError();
-            return;
-        }
-
-        if (response && response.connected) {
+    checkBackendHealth().then((health) => {
+        if (health) {
+            if (health.language) {
+                chrome.storage.local.set({ "app_language": health.language });
+                applyLanguage(health.language);
+            } else {
+                chrome.storage.local.remove("app_language");
+            }
             checkSource();
         } else {
             showError();
         }
     });
 
-    function checkSource() {
-        chrome.storage.local.get(['detected_source'], (result) => {
-            if (result.detected_source) {
-                contentFoundDiv.classList.remove('hidden');
-                noContentDiv.classList.add('hidden');
-                errorDiv.classList.add('hidden');
-                urlDisplay.textContent = result.detected_source;
+    function renderSource(url) {
+        if (url) {
+            contentFoundDiv.classList.remove('hidden');
+            noContentDiv.classList.add('hidden');
+            errorDiv.classList.add('hidden');
+            urlDisplay.textContent = url;
 
-                addBtn.onclick = () => {
-                    addQuery(result.detected_source);
-                };
-            } else {
-                contentFoundDiv.classList.add('hidden');
-                noContentDiv.classList.remove('hidden');
-                errorDiv.classList.add('hidden');
+            addBtn.onclick = () => {
+                addQuery(url);
+            };
+        } else {
+            contentFoundDiv.classList.add('hidden');
+            noContentDiv.classList.remove('hidden');
+            errorDiv.classList.add('hidden');
+        }
+    }
+
+    function checkStoredSource() {
+        chrome.storage.local.get(['detected_source'], (result) => {
+            renderSource(result.detected_source || null);
+        });
+    }
+
+    function checkSource() {
+        if (!chrome.tabs || !chrome.tabs.query) {
+            checkStoredSource();
+            return;
+        }
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+            if (chrome.runtime.lastError || !tabs || tabs.length === 0 || !tabs[0].url) {
+                checkStoredSource();
+                return;
             }
+            const activeUrl = tabs[0].url;
+            let settled = false;
+            const fallbackTimer = setTimeout(() => {
+                if (!settled) {
+                    settled = true;
+                    checkStoredSource();
+                }
+            }, 500);
+
+            chrome.runtime.sendMessage({ type: "CHECK_URL", url: activeUrl, tabId: tabs[0].id }, (response) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(fallbackTimer);
+                if (chrome.runtime.lastError || !response) {
+                    checkStoredSource();
+                    return;
+                }
+                renderSource(response.supported ? response.url : null);
+            });
         });
     }
 
