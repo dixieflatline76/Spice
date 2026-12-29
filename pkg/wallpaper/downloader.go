@@ -512,7 +512,7 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 	}
 
 	// Check existence (including alternate extensions for cached local masters)
-	if _, err := os.Stat(masterPath); !os.IsNotExist(err) {
+	if _, err := os.Stat(masterPath); err == nil {
 		return masterPath, nil
 	}
 	for _, altExt := range []string{".jpg", ".jpeg", ".png"} {
@@ -520,7 +520,7 @@ func (wp *Plugin) ensureMaster(ctx context.Context, img provider.Image, imgProvi
 			continue
 		}
 		if altPath, err := wp.fm.GetMasterPath(img.ID, altExt); err == nil {
-			if _, statErr := os.Stat(altPath); !os.IsNotExist(statErr) {
+			if _, statErr := os.Stat(altPath); statErr == nil {
 				return altPath, nil
 			}
 		}
@@ -800,7 +800,7 @@ func (wp *Plugin) checkExistingDerivatives(imgID, ext, derivativeDir string, res
 		fullDir := filepath.Join(derivativeDir, resDir)
 		targetPath, _ := wp.fm.GetDerivativePath(imgID, ext, fullDir)
 
-		if _, err := os.Stat(targetPath); os.IsNotExist(err) {
+		if _, err := os.Stat(targetPath); err != nil {
 			allExist = false
 			// We continue to populate paths for those that DO exist, or just break?
 			// The original logic broke on first missing, but we need to know WHICH exist if we want to be partial.
@@ -847,7 +847,7 @@ func (wp *Plugin) generateMissingDerivatives(ctx context.Context, img provider.I
 		}
 
 		// Double check existence (persistence race or just safety)
-		if _, err := os.Stat(targetPath); !os.IsNotExist(err) {
+		if _, err := os.Stat(targetPath); err == nil {
 			paths[resDir] = targetPath
 			continue
 		}

@@ -968,6 +968,17 @@ func TestMuseumBoundaryFixes_NamespacingProvenanceDisjointReAddAndRouter(t *test
 	require.NoError(t, os.WriteFile(filepath.Join(wp.fm.GetDownloadDir(), blockerRel), []byte("x"), 0644))
 	assert.Error(t, wp.generateMissingDerivatives(context.Background(), squareMatted, squareMaster, blockerRel, ".jpg", []Resolution{{Width: 688, Height: 288}}, map[string]string{}))
 
+	// ensureMaster security check, alternate cached extension (.jpeg when FileType=image/png), and missing local master guard
+	_, err = wp.ensureMaster(context.Background(), provider.Image{ID: "../traversal"}, nil)
+	assert.Error(t, err)
+	_, err = wp.ensureMaster(context.Background(), provider.Image{ID: "missing_local_master", FileType: "image/png"}, nil)
+	assert.Error(t, err)
+	altMasterPath := filepath.Join(wp.fm.GetDownloadDir(), "alt_cached_master.jpeg")
+	require.NoError(t, os.WriteFile(altMasterPath, []byte("cached"), 0644))
+	gotAlt, err := wp.ensureMaster(context.Background(), provider.Image{ID: "alt_cached_master", FileType: "image/png"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, altMasterPath, gotAlt)
+
 	var framed bool
 	fitCtx := context.WithValue(context.Background(), provider.VirtualFramedKey, &framed)
 	fitCtx = context.WithValue(fitCtx, provider.ProviderIDKey, effectiveFramingProviderID(squareFromPack.EffectiveProvider(), squareFromPack.ID))
