@@ -49,10 +49,10 @@ jobs:
            GOGC: 100
            CGO_ENABLED: 1
 
-      - name: Run tests (Full & Lite)
+      - name: Run tests (Full Extended & Lite)
         run: |
           go test ./...
-          go test -tags lite ./...
+          go test -short -tags lite ./...
 
       - name: Check i18n integrity
         run: make check-i18n
@@ -204,10 +204,19 @@ jobs:
             echo "Decoding provisioning profile..."
             echo "${{ secrets.MAC_PROVISIONING_PROFILE_BASE64 }}" | base64 --decode > embedded.provisionprofile
           fi
+          if [ -n "${{ secrets.MAC_EXTENSION_PROVISIONING_PROFILE_BASE64 }}" ]; then
+            echo "Decoding Safari Extension provisioning profile..."
+            echo "${{ secrets.MAC_EXTENSION_PROVISIONING_PROFILE_BASE64 }}" | base64 --decode > embedded_extension.provisionprofile
+          fi
           SKIP_EXTENSION_BUILD=1 make build-darwin-appstore-arm64 BUILD_NUMBER=${{ github.run_number }} APPLE_TEAM_ID=${{ secrets.APPLE_TEAM_ID }}
           echo "Verifying entitlements injection:"
           plutil -p Spice-AppStore.entitlements
-          rm -f embedded.provisionprofile
+          if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex" ]; then
+            echo "Verifying embedded Safari Extension Info.plist & entitlements:"
+            plutil -p "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Info.plist"
+            codesign -dv --entitlements - --xml "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"
+          fi
+          rm -f embedded.provisionprofile embedded_extension.provisionprofile
           
       - name: Upload to Mac App Store
         env:

@@ -92,7 +92,6 @@ type FakeHost struct {
 	Caps        native.Capabilities
 	Sink        native.EventSink
 	Started     bool
-	Stage1      []native.Stage1Binding
 	TriggerOn   bool
 	TriggerID   keymap.Stage2TriggerID
 	Stage2Armed bool
@@ -107,14 +106,12 @@ type FakeHost struct {
 	UpdateErr   error
 	StartErr    error
 	StopErr     error
-	Stage1Err   error
 	TriggerErr  error
-	Stage1Fails []native.BindingFailure
 }
 
 func NewFakeHost() *FakeHost {
 	return &FakeHost{
-		Caps:       native.CapStaticStage1 | native.CapModifierTapGate | native.CapStage2TriggerChord | native.CapNonActivatingHUD,
+		Caps:       native.CapModifierTapGate | native.CapStage2TriggerChord | native.CapNonActivatingHUD,
 		HasCursor:  true,
 		GridLabels: keymap.DefaultGridLabels(),
 	}
@@ -126,12 +123,6 @@ func (h *FakeHost) IsStarted() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.Started
-}
-
-func (h *FakeHost) Stage1Count() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.Stage1)
 }
 
 func (h *FakeHost) Start(sink native.EventSink) error {
@@ -151,16 +142,6 @@ func (h *FakeHost) Stop() error {
 	h.Started = false
 	h.Stage2Armed = false
 	return h.StopErr
-}
-
-func (h *FakeHost) SetStage1Bindings(bindings []native.Stage1Binding) ([]native.BindingFailure, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.Stage1Err != nil {
-		return append([]native.BindingFailure(nil), h.Stage1Fails...), h.Stage1Err
-	}
-	h.Stage1 = append([]native.Stage1Binding(nil), bindings...)
-	return append([]native.BindingFailure(nil), h.Stage1Fails...), nil
 }
 
 func (h *FakeHost) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) error {
@@ -227,6 +208,9 @@ type SpyWallpaperPort struct {
 	FocusModeActive  bool
 	FocusModeAllowed bool
 	FrameToggleAllow bool
+	TuningBusy       bool
+	StatusText       string
+	BlockTuning      func(method string, monitorID, anchor int) bool
 	SnapshotCalls    int
 	Calls            []RecordedCall
 }
@@ -254,6 +238,12 @@ func (s *SpyWallpaperPort) GetCalls() []RecordedCall {
 	return out
 }
 
+func (s *SpyWallpaperPort) SetMonitors(monitors ...native.MonitorSnapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Monitors = append([]native.MonitorSnapshot(nil), monitors...)
+}
+
 func (s *SpyWallpaperPort) SnapshotHUDMonitors() []native.MonitorSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -279,6 +269,19 @@ func (s *SpyWallpaperPort) IsFrameToggleAllowed() bool {
 	defer s.mu.Unlock()
 	return s.FrameToggleAllow
 }
+func (s *SpyWallpaperPort) IsTuningBusy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.TuningBusy
+}
+func (s *SpyWallpaperPort) ProcessingStatusText() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.StatusText != "" {
+		return s.StatusText
+	}
+	return "Processing, please wait..."
+}
 
 func (s *SpyWallpaperPort) SetNextWallpaper(id int)           { s.record("Next", id, 0) }
 func (s *SpyWallpaperPort) SetPreviousWallpaper(id int)       { s.record("Prev", id, 0) }
@@ -288,9 +291,29 @@ func (s *SpyWallpaperPort) TogglePauseMonitor(id int)         { s.record("Pause"
 func (s *SpyWallpaperPort) TriggerShuffle(id int)             { s.record("Shuffle", id, 0) }
 func (s *SpyWallpaperPort) ViewCurrentImageOnWeb(id int)      { s.record("Info", id, 0) }
 func (s *SpyWallpaperPort) DispatchToggleVirtualFrame(id int) { s.record("Frame", id, 0) }
-func (s *SpyWallpaperPort) SetCropAnchor(id int, anchor int)  { s.record("Anchor", id, anchor) }
-func (s *SpyWallpaperPort) EvictTuningCaches()                { s.record("EvictTuningCaches", -1, 0) }
-func (s *SpyWallpaperPort) SyncMonitors()                     { s.record("Sync", -1, 0) }
+func (s *SpyWallpaperPort) ToggleVirtualFrameAndWait(id int) bool {
+	s.record("Frame", id, 0)
+	s.mu.Lock()
+	hook := s.BlockTuning
+	s.mu.Unlock()
+	if hook != nil {
+		return hook("Frame", id, 0)
+	}
+	return true
+}
+func (s *SpyWallpaperPort) SetCropAnchor(id int, anchor int) { s.record("Anchor", id, anchor) }
+func (s *SpyWallpaperPort) SetCropAnchorAndWait(id int, anchor int) bool {
+	s.record("Anchor", id, anchor)
+	s.mu.Lock()
+	hook := s.BlockTuning
+	s.mu.Unlock()
+	if hook != nil {
+		return hook("Anchor", id, anchor)
+	}
+	return true
+}
+func (s *SpyWallpaperPort) EvictTuningCaches() { s.record("EvictTuningCaches", -1, 0) }
+func (s *SpyWallpaperPort) SyncMonitors()      { s.record("Sync", -1, 0) }
 func (s *SpyWallpaperPort) ToggleFocusMode() {
 	s.mu.Lock()
 	s.FocusModeActive = !s.FocusModeActive

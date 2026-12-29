@@ -11,7 +11,7 @@ By participating in this project, you agree to abide by the same respectful and 
 ### Reporting Bugs
 Before creating bug reports, please check the [existing issues](https://github.com/dixieflatline76/Spice/issues) to see if the problem has already been reported.
 
-When you are creating a bug report, please include as many details as possible (macOS version, hardware, Spice version).
+When you are creating a bug report, please include as many details as possible (Windows or macOS version, display setup, hardware, and Spice version).
 
 ### Suggesting Enhancements
 Feature requests are welcome! Please open an issue using the "Feature Request" template.

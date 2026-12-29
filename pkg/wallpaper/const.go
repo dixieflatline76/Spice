@@ -61,7 +61,7 @@ const (
 	WikimediaTokenExpiryPrefKey     = "wikimedia_token_expiry"
 	PexelsAPIKeyPrefKey             = "pexels_api_key"    //nolint:gosec // Preference key, not a secret
 	PexelsAPIKeyRegexp              = `^[a-zA-Z0-9]{56}$` //nolint:gosec // Valid regex, not a secret
-	PexelsURLRegexp                 = `^https?://(?:www\.|api\.)?pexels\.com/(search/|collections/|v1/|).+$`
+	PexelsURLRegexp                 = `^https?://(?:www\.|api\.)?pexels\.com/(?:[a-z]{2}(?:-[a-zA-Z]{2,4})?/)?(?:search/[^/?#]+.*|search/?\?(?:[^#]*&)?(?:q|query)=[^&#]+.*|collections/[^/?#]+.*|v1/.+)$`
 	PexelsDescRegexp                = `^[a-zA-Z0-9\s]{5,50}$`
 	PexelsAPISearchURL              = "https://api.pexels.com/v1/search"
 	PexelsAPICollectionURL          = "https://api.pexels.com/v1/collections/%s"

@@ -1,10 +1,14 @@
 package wallpaper
 
 import (
+	"bytes"
 	"context"
 	"image"
+	"image/color"
+	"image/jpeg"
 	"net/url"
 	"os"
+	"testing"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -14,6 +18,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 // MockPluginManager implements ui.PluginManager for testing
@@ -437,7 +442,7 @@ func (m *MockImageProvider) HomeURL() string { return "https://mock.provider" }
 func (m *MockImageProvider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
 	return nil
 }
-func (m *MockImageProvider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl string) *schema.PanelSchema {
+func (m *MockImageProvider) CreateQueryPanel(sm setting.SettingsManager, pendingURL string) *schema.PanelSchema {
 	return nil
 }
 func (m *MockImageProvider) GetAttributionType() provider.AttributionType {
@@ -449,3 +454,63 @@ func (m *MockImageProvider) GetAttributionType() provider.AttributionType {
 }
 
 func (m *MockImageProvider) GetProviderIcon() interface{} { return nil }
+
+// StubImageProvider is a minimal cross-platform test double for provider.ImageProvider.
+type StubImageProvider struct {
+	icon interface{}
+}
+
+func (s *StubImageProvider) ID() string                             { return "stub" }
+func (s *StubImageProvider) Name() string                           { return "Stub" }
+func (s *StubImageProvider) HomeURL() string                        { return "" }
+func (s *StubImageProvider) ParseURL(webURL string) (string, error) { return "", nil }
+func (s *StubImageProvider) FetchImages(ctx context.Context, apiURL string, page int) ([]provider.Image, error) {
+	return nil, nil
+}
+func (s *StubImageProvider) EnrichImage(ctx context.Context, img provider.Image) (provider.Image, error) {
+	return img, nil
+}
+func (s *StubImageProvider) Title() string                { return "Stub" }
+func (s *StubImageProvider) GetProviderIcon() interface{} { return s.icon }
+func (s *StubImageProvider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
+	return nil
+}
+func (s *StubImageProvider) Type() provider.ProviderType {
+	return provider.TypeCommunity
+}
+func (s *StubImageProvider) SupportsUserQueries() bool {
+	return true
+}
+func (s *StubImageProvider) CreateQueryPanel(sm setting.SettingsManager, pendingURL string) *schema.PanelSchema {
+	return nil
+}
+func (s *StubImageProvider) GetAttributionType() provider.AttributionType {
+	return provider.AttributionBy
+}
+
+type dynamicMonitorStubOS struct {
+	monitors []Monitor
+}
+
+func (d *dynamicMonitorStubOS) GetDesktopDimension() (int, int, error) {
+	if len(d.monitors) > 0 {
+		return d.monitors[0].Rect.Dx(), d.monitors[0].Rect.Dy(), nil
+	}
+	return 1920, 1080, nil
+}
+func (d *dynamicMonitorStubOS) GetMonitors() ([]Monitor, error)    { return d.monitors, nil }
+func (d *dynamicMonitorStubOS) SetWallpaper(_ string, _ int) error { return nil }
+func (d *dynamicMonitorStubOS) Stat(p string) (os.FileInfo, error) { return os.Stat(p) }
+
+func makeTestJPEGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.Set(x, y, color.RGBA{R: 40, G: 90, B: 140, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}))
+	return buf.Bytes()
+}

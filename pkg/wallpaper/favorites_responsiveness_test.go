@@ -58,11 +58,11 @@ func (m *mockManager) RegisterNotifier(n ui.Notifier) {
 	m.Called(n)
 }
 
-func (m *mockManager) CreateMenuItem(label string, action func(), providerId string) *fyne.MenuItem {
+func (m *mockManager) CreateMenuItem(label string, action func(), providerID string) *fyne.MenuItem {
 	return nil
 }
 
-func (m *mockManager) CreateToggleMenuItem(label string, action func(bool), providerId string, val bool) *fyne.MenuItem {
+func (m *mockManager) CreateToggleMenuItem(label string, action func(bool), providerID string, val bool) *fyne.MenuItem {
 	return nil
 }
 

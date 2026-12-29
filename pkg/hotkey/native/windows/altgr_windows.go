@@ -11,7 +11,6 @@ import (
 )
 
 const (
-	mapvkVkToVsc   = 0
 	mapvkVscToVkEx = 3
 )
 
@@ -52,41 +51,6 @@ func activeKeyboardLayout() uintptr {
 			return hkl
 		},
 	)
-}
-
-// probeAltGrVK returns true if Ctrl+Alt+vk produces a printable character or dead key
-// on keyboard layout hkl (e.g. Polish AltGr+Z = ż, German AltGr+M = µ, Hungarian AltGr+F = [).
-func probeAltGrVK(hkl uintptr, vk uint16) bool {
-	var keyState [256]byte
-	keyState[0x11] = 0x80 // VK_CONTROL
-	keyState[0x12] = 0x80 // VK_MENU
-	scan, _, _ := procMapVirtualKeyExW.Call(uintptr(vk), mapvkVkToVsc, hkl)
-	var buf [8]uint16
-	r, _, _ := procToUnicodeEx.Call(
-		uintptr(vk),
-		scan,
-		uintptr(unsafe.Pointer(&keyState[0])), //nolint:gosec // G103: Win32 syscall ABI
-		uintptr(unsafe.Pointer(&buf[0])),      //nolint:gosec // G103: Win32 syscall ABI
-		uintptr(len(buf)),
-		0x4, // bit 2: do not alter keyboard state on Windows 10 1607+
-		hkl,
-	)
-	ret := int32(r) //nolint:gosec // G115: ToUnicodeEx returns signed int
-	if ret < 0 {
-		// Dead key: flush dead-key buffer with empty key state
-		var empty [256]byte
-		_, _, _ = procToUnicodeEx.Call(
-			vkSpace,
-			0x39,
-			uintptr(unsafe.Pointer(&empty[0])), //nolint:gosec // G103: Win32 syscall ABI
-			uintptr(unsafe.Pointer(&buf[0])),   //nolint:gosec // G103: Win32 syscall ABI
-			uintptr(len(buf)),
-			0,
-			hkl,
-		)
-		return true
-	}
-	return ret > 0
 }
 
 // resolveGridLabels translates the 9 physical 3x3 scan codes into sanitized uppercase Latin glyphs

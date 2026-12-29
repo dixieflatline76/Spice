@@ -10,9 +10,8 @@
     "alarms"
   ],
   "host_permissions": [
-    "http://127.0.0.1:49452/*",
-    "ws://127.0.0.1:49452/*",
-    "ws://localhost:49452/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
     "https://wallhaven.cc/*",
     "https://*.wikimedia.org/*",
     "https://www.pexels.com/*"
@@ -20,6 +19,19 @@
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://wallhaven.cc/*",
+        "https://*.wikimedia.org/*",
+        "https://www.pexels.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_popup": "popup.html",
     "default_icon": {

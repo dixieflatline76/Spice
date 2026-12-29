@@ -45,11 +45,12 @@ func TestNormalizeQueryStyle(t *testing.T) {
 	assert.ErrorContains(t, err, "photo, digital_art, anime, classic_art")
 }
 
-// Compile-time check that ExclusionQueryProvider embeds SearchQueryProvider and ImageProvider.
+// Compile-time check that ExclusionQueryProvider -> SearchQueryProvider -> CatalogSearchProvider -> ImageProvider.
 func TestSearchAndExclusionProviderInterfaceEmbedding(t *testing.T) {
 	var ep ExclusionQueryProvider
 	var sp SearchQueryProvider = ep
-	var ip ImageProvider = sp
+	var cp CatalogSearchProvider = sp
+	var ip ImageProvider = cp
 	assert.Nil(t, ip)
 
 	req := QueryBuildRequest{
@@ -64,4 +65,29 @@ func TestSearchAndExclusionProviderInterfaceEmbedding(t *testing.T) {
 		WikimediaMode: "search",
 	}
 	assert.Equal(t, "waterfall", req.Query)
+
+	// EffectiveProvider, EffectiveSourceID, and MergeExistingMetadata provenance preservation
+	direct := Image{ID: "ClevelandMuseum_1", Provider: "ClevelandMuseum"}
+	assert.Equal(t, "ClevelandMuseum", direct.EffectiveProvider())
+	assert.Equal(t, "ClevelandMuseum_1", direct.EffectiveSourceID())
+
+	personal := Image{ID: "LocalFolder_user_DSC0042", Provider: "LocalFolder"}
+	assert.Equal(t, "LocalFolder", personal.EffectiveProvider())
+	assert.Equal(t, "", personal.EffectiveSourceID(), "Personal photos must not fabricate an upstream SourceID")
+
+	wrapped := Image{
+		ID:             "LocalFolder_abc_1",
+		Provider:       "LocalFolder",
+		SourceProvider: "LouvreFuture",
+		SourceID:       "LouvreFuture_1",
+	}
+	assert.Equal(t, "LouvreFuture", wrapped.EffectiveProvider())
+	assert.Equal(t, "LouvreFuture_1", wrapped.EffectiveSourceID())
+
+	incoming := Image{ID: "LocalFolder_abc_1", Provider: "LocalFolder"}
+	incoming.MergeExistingMetadata(wrapped)
+	assert.Equal(t, "LouvreFuture", incoming.SourceProvider)
+	assert.Equal(t, "LouvreFuture_1", incoming.SourceID)
+	assert.Equal(t, "LouvreFuture", incoming.EffectiveProvider())
+	assert.Equal(t, "LouvreFuture_1", incoming.EffectiveSourceID())
 }

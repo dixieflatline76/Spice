@@ -286,20 +286,6 @@ func (r *realStatMockSetOS) GetMonitors() ([]Monitor, error)        { return nil
 func (r *realStatMockSetOS) SetWallpaper(_ string, _ int) error     { return nil }
 func (r *realStatMockSetOS) Stat(p string) (os.FileInfo, error)     { return os.Stat(p) }
 
-type dynamicMonitorStubOS struct {
-	monitors []Monitor
-}
-
-func (d *dynamicMonitorStubOS) GetDesktopDimension() (int, int, error) {
-	if len(d.monitors) > 0 {
-		return d.monitors[0].Rect.Dx(), d.monitors[0].Rect.Dy(), nil
-	}
-	return 1920, 1080, nil
-}
-func (d *dynamicMonitorStubOS) GetMonitors() ([]Monitor, error)    { return d.monitors, nil }
-func (d *dynamicMonitorStubOS) SetWallpaper(_ string, _ int) error { return nil }
-func (d *dynamicMonitorStubOS) Stat(p string) (os.FileInfo, error) { return os.Stat(p) }
-
 func writeSolidJPEG(t *testing.T, path string, w, h int) {
 	t.Helper()
 	im := image.NewRGBA(image.Rect(0, 0, w, h))
@@ -407,7 +393,7 @@ func BenchmarkMonitorController_NextWithScopedQueries(b *testing.B) {
 
 	b.ResetTimer()
 	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		mc.next(true)
 	}
 }

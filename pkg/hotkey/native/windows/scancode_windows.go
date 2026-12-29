@@ -9,7 +9,6 @@ import (
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/gate"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
-	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
 )
 
 const (
@@ -30,8 +29,6 @@ const (
 	vkNone     = 0xFF // Win32 RAWKEYBOARD synthetic fake-shift / unmapped prefix packet
 
 	hotkeyIDStage2Trigger = 900
-	hotkeyIDStage1Base    = 1000
-	hotkeyIDStage1DynBase = 1100
 	hotkeyIDStage2Base    = 2000
 )
 
@@ -100,6 +97,7 @@ const (
 	rawLeftAltUp
 	rawRightModDown
 	rawOtherKeyDown
+	rawOtherKeyUp
 )
 
 // classifyRawKeyboard inspects RAWKEYBOARD strictly in memory without retaining or logging scan codes.
@@ -136,7 +134,7 @@ func classifyRawKeyboard(makeCode, flags, vKey uint16) rawKeyKind {
 		if !isBreak {
 			return rawOtherKeyDown
 		}
-		return rawIgnored
+		return rawOtherKeyUp
 	}
 }
 
@@ -148,7 +146,7 @@ func reconcileGateHardwareState(g *gate.LeftModGate, kind rawKeyKind, now time.T
 		return false
 	}
 	switch kind {
-	case rawIgnored, rawLeftCtrlUp, rawLeftAltUp:
+	case rawIgnored, rawLeftCtrlUp, rawLeftAltUp, rawOtherKeyUp:
 		return false
 	}
 	lCtrl := isVKDown(vkLControl)
@@ -169,21 +167,6 @@ func hasRegisteredKeyboardSink(devs []rawInputDevice, expectedTarget uintptr) bo
 		}
 	}
 	return false
-}
-
-// partitionStage1ByAltGr separates Stage 1 bindings into:
-//   - staticSet: safe to register permanently with MOD_CONTROL|MOD_ALT (0ms response, works over elevated windows)
-//   - dynamicLeftOnlySet: letter bindings that produce an AltGr character on the active layout (e.g. Polish ż/ó,
-//     German µ, Hungarian [/]); armed dynamically ONLY while physical Left Ctrl + Left Alt are held so AltGr works normally.
-func partitionStage1ByAltGr(bindings []native.Stage1Binding, probeFn func(vk uint16) bool) (staticSet, dynamicLeftOnlySet []native.Stage1Binding) {
-	for _, b := range bindings {
-		if b.Letter != 0 && probeFn != nil && probeFn(b.WinVK) {
-			dynamicLeftOnlySet = append(dynamicLeftOnlySet, b)
-		} else {
-			staticSet = append(staticSet, b)
-		}
-	}
-	return staticSet, dynamicLeftOnlySet
 }
 
 // rgbaToBGRAInto converts Go's alpha-premultiplied image.RGBA pixels into Win32 BGRA DIB order.

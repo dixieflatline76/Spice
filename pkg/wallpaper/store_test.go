@@ -2169,7 +2169,7 @@ func TestStore_DetermineSyncAction(t *testing.T) {
 	// Create a dummy master file so masterFileExists returns true
 	dummyID := "test_image"
 	masterPath, _ := fm.GetMasterPath(dummyID, ".jpg")
-	os.WriteFile(masterPath, []byte("fake"), 0644)
+	require.NoError(t, os.WriteFile(masterPath, []byte("fake"), 0600))
 
 	t.Run("Protect Favorites from Strict Mode", func(t *testing.T) {
 		img := provider.Image{
@@ -2207,7 +2207,6 @@ func TestStoreSync_IncompatibleTombstonesDoNotConsumeCacheSizeLimit(t *testing.T
 	store := NewImageStore()
 	defer store.Close()
 	store.SetAsyncSave(false)
-	store.SetFileManager(fm, cacheFile)
 
 	// 90 valid wallpapers added FIRST (oldest in FIFO order), followed by 120 zero-file incompatible:* tombstones.
 	// Previously, Sync(100) evicted all 90 valid wallpapers to make room for 0-byte tombstones!
@@ -2231,6 +2230,9 @@ func TestStoreSync_IncompatibleTombstonesDoNotConsumeCacheSizeLimit(t *testing.T
 		})
 	}
 
+	// Attach FileManager after bulk in-memory fixture seeding so Sync verifies on-disk masters
+	// and writes cache.json synchronously without rewriting cache.json 210 times during setup.
+	store.SetFileManager(fm, cacheFile)
 	store.Sync(100, nil, nil)
 
 	// Zero valid wallpapers may be evicted by 0-byte tombstones
@@ -2280,7 +2282,6 @@ func TestStoreSync_TombstoneCapPrunesOldestTombstones(t *testing.T) {
 	store := NewImageStore()
 	defer store.Close()
 	store.SetAsyncSave(false)
-	store.SetFileManager(fm, cacheFile)
 
 	for i := 0; i < 550; i++ {
 		store.Add(provider.Image{
@@ -2301,6 +2302,7 @@ func TestStoreSync_TombstoneCapPrunesOldestTombstones(t *testing.T) {
 		})
 	}
 
+	store.SetFileManager(fm, cacheFile)
 	store.Sync(100, nil, nil)
 
 	assert.Equal(t, 10, store.UsableCount())

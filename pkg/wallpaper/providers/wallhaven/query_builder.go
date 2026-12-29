@@ -44,6 +44,11 @@ var wallhavenPhotoAutoExcludes = []struct {
 	{tag: "3d", root: "3d"},
 }
 
+// SupportsPersistedSearchQueries reports that Wallhaven supports persisted recurring queries.
+func (p *Provider) SupportsPersistedSearchQueries() bool {
+	return true
+}
+
 // QueryAliases returns the accepted lowercase MCP/API aliases for Wallhaven.
 func (p *Provider) QueryAliases() []string {
 	return []string{"wallhaven"}

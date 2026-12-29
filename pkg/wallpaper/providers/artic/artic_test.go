@@ -118,7 +118,7 @@ type mockRoundTripper struct{}
 
 func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Add random delay to simulate concurrent jitter
-	time.Sleep(time.Duration(rand.Intn(50)) * time.Millisecond)
+	time.Sleep(time.Duration(rand.Intn(50)) * time.Millisecond) //nolint:gosec // G404: non-security test jitter
 
 	// Extract ID from URL
 	// https://api.artic.edu/api/v1/artworks/123?fields=...

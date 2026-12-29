@@ -183,6 +183,9 @@ func (wp *Plugin) RefreshImagesAndPulse() {
 
 		// Robust Sync: Reconcile store and invalidate stale derivatives
 		wp.syncStoreWithConfig()
+		if wp.hudSnapCache.Load() != nil {
+			wp.refreshHUDSnapshotCache()
+		}
 
 		// Rebuild per-monitor shuffle decks immediately against updated query display targets
 		wp.dispatch(-1, CmdUpdateShuffle)
@@ -232,7 +235,7 @@ func (wp *Plugin) healMissingStoreDerivatives(fetchCtx context.Context, imgStore
 		if fetchCtx.Err() != nil {
 			return
 		}
-		if !img.IsFavorited && wp.cfg != nil && wp.cfg.InAvoidSet(img.ID) {
+		if !img.IsFavorited && wp.cfg != nil && wp.cfg.IsImageAvoided(img) {
 			continue
 		}
 		if wp.allMonitorDerivativesExist(img) {
@@ -404,7 +407,7 @@ func (wp *Plugin) fetchFromProvider(fetchCtx context.Context, q ImageQuery, p pr
 			}
 		}
 
-		if !isFavRequest && wp.cfg.InAvoidSet(img.ID) {
+		if !isFavRequest && wp.cfg.IsImageAvoided(img) {
 			log.Debugf("Skipping blocked image: %s", img.ID)
 			continue
 		}

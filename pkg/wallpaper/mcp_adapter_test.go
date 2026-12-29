@@ -812,6 +812,9 @@ func (p *mcpStubSearchProvider) SupportsQueryStyle(style provider.QueryStyle) in
 	}
 	return 0
 }
+func (p *mcpStubSearchProvider) SupportsPersistedSearchQueries() bool {
+	return true
+}
 func (p *mcpStubSearchProvider) BuildSearchQuery(req provider.QueryBuildRequest) (string, string, error) {
 	return p.buildFn(req)
 }
@@ -960,6 +963,7 @@ func (c *countingPrefsSM) RegisterOnSettingsSaved(cb func()) {
 
 func TestMCPAdapter_QueryCompilationAndLifecycle(t *testing.T) {
 	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
 
 	// Full lifecycle on Plugin with monitors + live Preferences RefreshUI + polymorphic SearchQueryProvider
 	ResetConfig()
@@ -1441,13 +1445,16 @@ func TestMonitorController_ShowQueryWhenReady(t *testing.T) {
 }
 
 func TestMCPAdapter_ZeroJargonRoutingAndAutoOrientation(t *testing.T) {
+	keyring.MockInit()
+	t.Cleanup(keyring.MockInit)
+
 	// 1. InferMCPTargetOrientation & search-provider helper edge cases
 	assert.Equal(t, "", InferMCPTargetOrientation(nil))
 	noAliasSP := &mcpStubSearchProvider{
 		mcpStubQueryProvider: &mcpStubQueryProvider{id: "CustomSource", title: "Custom"},
 	}
-	assert.Equal(t, "customsource", searchProviderPrimarySlug(noAliasSP))
-	assert.False(t, matchesSearchProviderAlias(noAliasSP, "   "))
+	assert.Equal(t, "customsource", catalogProviderPrimarySlug(noAliasSP))
+	assert.False(t, matchesCatalogProviderAlias(noAliasSP, "   "))
 	assert.Equal(t, "", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 0, 0)}}))
 	assert.Equal(t, "landscape", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 3440, 1440)}}))
 	assert.Equal(t, "portrait", InferMCPTargetOrientation([]Monitor{{Rect: image.Rect(0, 0, 1600, 2560)}}))

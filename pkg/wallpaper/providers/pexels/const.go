@@ -14,9 +14,8 @@ const (
 	PexelsAPISearchURL     = "https://api.pexels.com/v1/search"
 	PexelsAPICollectionURL = "https://api.pexels.com/v1/collections/%s"
 
-	// PexelsURLRegexp validates Pexels URLs (search, collections).
-	// Matches: https://www.pexels.com/search/..., https://www.pexels.com/collections/...
-	PexelsURLRegexp = `^https://(?:www\.|api\.)?pexels\.com/(?:search/|collections/|v1/).*$`
+	// PexelsURLRegexp validates Pexels URLs (legacy /search/{query}/, modern /search/?q=..., localized prefixes, collections, API).
+	PexelsURLRegexp = `^https://(?:www\.|api\.)?pexels\.com/(?:[a-z]{2}(?:-[a-zA-Z]{2,4})?/)?(?:search/[^/?#]+.*|search/?\?(?:[^#]*&)?(?:q|query)=[^&#]+.*|collections/[^/?#]+.*|v1/.+)$`
 
 	// PexelsAPIKeyRegexp validates Pexels API keys (typically 56 params).
 	PexelsAPIKeyRegexp = `^[a-zA-Z0-9-]{56}$` //nolint:gosec // Regex, not a secret

@@ -18,7 +18,7 @@ func TestResolveNudesScript(t *testing.T) {
 
 	for _, acc := range accessions {
 		url := fmt.Sprintf("https://www.rijksmuseum.nl/api/en/collection/%s?key=fpzb0PBj&format=json", acc)
-		resp, err := http.Get(url)
+		resp, err := http.Get(url) //nolint:gosec // G107: gated manual live-test script querying fixed Rijksmuseum API endpoint
 		if err != nil {
 			t.Logf("Failed: %v", err)
 			continue
@@ -27,7 +27,7 @@ func TestResolveNudesScript(t *testing.T) {
 
 		b, _ := io.ReadAll(resp.Body)
 		var result map[string]interface{}
-		json.Unmarshal(b, &result)
+		_ = json.Unmarshal(b, &result)
 
 		artObject, ok := result["artObject"].(map[string]interface{})
 		if !ok {

@@ -137,6 +137,8 @@ type Image struct {
 	Description      string                   `json:",omitempty"`
 	Tags             []string                 `json:",omitempty"`
 	Provider         string                   // Source provider name
+	SourceProvider   string                   `json:"source_provider,omitempty"` // Original provider provenance when re-served from LocalFolder or Favorites
+	SourceID         string                   `json:"source_id,omitempty"`       // Original namespaced upstream ID ("<ProviderID>_<RawID>") when re-served from LocalFolder or Favorites
 	FileType         string                   // Content type (e.g., "image/jpeg")
 	DownloadLocation string                   // URL to trigger download event (Unsplash requirement)
 	ProcessingFlags  map[string]bool          // Flags indicating how the image was processed (e.g. "SmartFit", "FaceCrop")
@@ -147,6 +149,29 @@ type Image struct {
 	Tuning           map[string]TuningOptions `json:",omitempty"` // Per-resolution tuning overrides (key = "WxH", e.g. "3440x1440")
 	IsFavorited      bool                     // Flag to protect image from cache pruning
 	Seen             bool                     // Flag for pagination/history logic
+}
+
+// EffectiveProvider returns SourceProvider when present (preserving museum/source
+// provenance for artworks saved into Favorites or LocalFolder), falling back to Provider.
+func (img Image) EffectiveProvider() string {
+	if img.SourceProvider != "" {
+		return img.SourceProvider
+	}
+	return img.Provider
+}
+
+// EffectiveSourceID returns SourceID when present (preserving the canonical upstream
+// "<ProviderID>_<RawID>" across LocalFolder packs and Favorites), or ID when the image
+// itself comes directly from a non-personal upstream source. Returns "" for personal photos.
+func (img Image) EffectiveSourceID() string {
+	if img.SourceID != "" {
+		return img.SourceID
+	}
+	norm := strings.ToLower(strings.TrimSpace(img.Provider))
+	if norm != "" && norm != "localfolder" && norm != "favorites" {
+		return img.ID
+	}
+	return ""
 }
 
 // GetTuning returns the tuning options for a specific resolution key.
@@ -205,7 +230,13 @@ func (img *Image) MergeExistingMetadata(existing Image) {
 		}
 	}
 
-	// Preserve enriched curatorial description and subject tags when incoming omits them
+	// Preserve enriched curatorial description, provenance, and subject tags when incoming omits them
+	if img.SourceProvider == "" && existing.SourceProvider != "" {
+		img.SourceProvider = existing.SourceProvider
+	}
+	if img.SourceID == "" && existing.SourceID != "" {
+		img.SourceID = existing.SourceID
+	}
 	if img.Description == "" && existing.Description != "" {
 		img.Description = existing.Description
 	}
@@ -401,9 +432,11 @@ type QueryBuildRequest struct {
 	WikimediaMode string     // Optional encyclopedic mode ("search", "category", "page")
 }
 
-// SearchQueryProvider is an optional capability interface for providers that compile
-// natural-language keyword searches or pasted web URLs into canonical saved API URLs.
-type SearchQueryProvider interface {
+// CatalogSearchProvider is an optional capability interface for providers whose catalog
+// supports natural-language keyword search or direct artwork/page URL lookup (e.g. for
+// one-shot display or local-folder curation) without necessarily supporting persisted
+// live search queries under that provider's own Preferences tab.
+type CatalogSearchProvider interface {
 	ImageProvider
 	// QueryAliases returns lowercase identifier aliases accepted in API/MCP requests (e.g. ["wallhaven"]).
 	// The first element is the canonical public slug advertised in available_search_providers.
@@ -417,8 +450,16 @@ type SearchQueryProvider interface {
 	MatchesNativeSyntax(req QueryBuildRequest) bool
 	// SupportsQueryStyle returns an affinity score for style (0 = unsupported; higher score wins when auto-routing).
 	SupportsQueryStyle(style QueryStyle) int
-	// BuildSearchQuery compiles a positive search request or direct provider URL into a canonical saved API URL and label.
+	// BuildSearchQuery compiles a positive search request or direct provider URL into a canonical query string and label.
 	BuildSearchQuery(req QueryBuildRequest) (apiURL string, description string, err error)
+}
+
+// SearchQueryProvider is an optional capability extension of CatalogSearchProvider for
+// providers that support persisting recurring live search queries in Config.Queries.
+type SearchQueryProvider interface {
+	CatalogSearchProvider
+	// SupportsPersistedSearchQueries marks providers that persist recurring live search queries.
+	SupportsPersistedSearchQueries() bool
 }
 
 // ExclusionQueryProvider is an optional capability extension for SearchQueryProviders

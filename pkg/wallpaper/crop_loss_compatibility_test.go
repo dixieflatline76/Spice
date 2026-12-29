@@ -288,6 +288,9 @@ func TestCropLoss_FlexibilityModeAllowsUpToSquareAndBlocksOppositeOrientation(t 
 }
 
 func TestFaceDetection_ConfidenceFloorPreservesGoldenFacesAndBlocksLowConfidenceNoise(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping golden corpus face-confidence scan in -short mode; run make test-extended")
+	}
 	am := asset.NewManager()
 	modelData, err := am.GetModel("facefinder")
 	if err != nil {

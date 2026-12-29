@@ -14,12 +14,9 @@ type Host struct{}
 
 func NewHost() *Host { return &Host{} }
 
-func (*Host) Capabilities() native.Capabilities { return 0 }
-func (*Host) Start(native.EventSink) error      { return nil }
-func (*Host) Stop() error                       { return nil }
-func (*Host) SetStage1Bindings([]native.Stage1Binding) ([]native.BindingFailure, error) {
-	return nil, nil
-}
+func (*Host) Capabilities() native.Capabilities                   { return 0 }
+func (*Host) Start(native.EventSink) error                        { return nil }
+func (*Host) Stop() error                                         { return nil }
 func (*Host) SetStage2Trigger(bool, keymap.Stage2TriggerID) error { return nil }
 func (*Host) ArmStage2AndShowHUD(native.HUDViewModel) error       { return nil }
 func (*Host) UpdateHUD(native.HUDViewModel) error                 { return nil }

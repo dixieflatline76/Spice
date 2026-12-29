@@ -56,48 +56,34 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
     *   **Flexibility Mode:** Accepts high-res images with a "Safe Fallback" for ultrawide monitors.
 *   **🧑‍🤝‍🧑 Face Boost:** Uses confidence-weighted scaling to ensure subjects are perfectly framed without zooming in on phantom shadows or knees.
 *   **⚡ Ultra-Responsive:** Engineered for zero-lag performance, ensuring the UI stays snappy even while handling high-resolution 4K content.
+*   **⚖️ Balanced Source Mix:** Choose **Balance by Source** *(default)*, **Balance by Collection**, or **Combined Pool** so massive local folders or community feeds never drown out curated museum artworks or personal Favorites—applied instantly without re-downloading.
 *   **🖥️ Independent Multi-Monitor Suite & Per-Display Sources:** Detects every connected display with its hardware name (e.g., `Display 1 (U34G2G1)` or `Display 2 (Studio Display)`), assigns each display an autonomous controller, and lets you pin specific collections, folders, or moods to individual monitors (*Full Edition*).
 *   **🎮 Activity Gate & Battery Saver:** Automatically pauses wallpaper rotation and background downloads whenever you are playing fullscreen or borderless-windowed games, presenting, driving sustained 3D GPU load, running allowlisted apps, or on low battery—without ever overwriting your manual per-display pause state.
 *   **🎯 Focus Mode:** Swap every connected display in an instant to a clean, understated slate-gray backdrop and pause wallpaper changes for calls, presentations, or focused work, then restore your exact prior wallpapers when done (*Full Edition*).
 *   **📐 Orientation Intelligence:** Spice understands the difference between landscape and portrait monitors. It picks images that match your screen's orientation before applying **SmartCrop**, so your vertical monitors get true portrait compositions.
 *   **🖼️ Virtual Museum Frame (5 Gallery Styles):** Display the entire uncropped artwork on a lit gallery wall using five tailored frame styles (Dark Sculpted Cabinet Wood, Gilded Museum Frame with Woven Linen Trim, Walnut & Gold Shadow-Box, Modern Floating Frame, and Archival Paper Mat / Woven Silk Mount) with 3-mode **Balanced / Aggressive / Disabled** framing.
 *   **🎯 Tune Image:** Open the Tune Image popup to hint which region to keep when cropping using a 9-direction anchor grid, or manually override Virtual Framing, frame size, paper matting, and wall color per image.
-*   **🔌 Opt-In MCP Server (Local & LAN):** Dedicated stateless Streamable-HTTP Model Context Protocol endpoint (default port `49453`, disabled by default; configurable in **Preferences → App → AI & MCP** for This Machine `127.0.0.1` or Local Network `0.0.0.0`) so AI clients (OpenWebUI, AnythingLLM, `llama.cpp`, Claude Desktop, Cursor, Antigravity, LM Studio) can inspect displays, preview wallpapers visually with vision-capable models, control rotation, show one-off wallpapers instantly without cluttering saved collections (`show_wallpaper_now`), and curate recurring wallpaper topics—including negative exclusions—in plain language without naming providers (e.g., *"Put cyberpunk neon on Display 1 right now"* or *"I want to see only waterfalls, no people"*) (*Full Edition*).
+*   **🔌 Opt-In MCP Server (Local & LAN):** Dedicated stateless Streamable-HTTP Model Context Protocol endpoint (default port `49453`, disabled by default; configurable in **Preferences → App → AI & MCP** for This Machine `127.0.0.1` or Local Network `0.0.0.0`) so AI clients (OpenWebUI, AnythingLLM, `llama.cpp`, Claude Desktop, Cursor, Antigravity, LM Studio) can inspect displays, preview wallpapers visually with vision-capable models, control rotation, show one-off wallpapers or open-access museum artworks instantly without cluttering saved collections (`show_wallpaper_now`), and curate recurring topics—including multi-museum `(AI Added)` Local Folders and negative exclusions—in plain language without naming providers (e.g., *"Put a Renoir painting on Display 1 right now"*, *"Add Renoir paintings to my rotation"*, or *"I want to see only waterfalls, no people"*) (*Full Edition*).
 *   **🍃 Organic Staggering:** Handled via decentralized monitor Actor loops to prevent sudden CPU spikes across all displays.
 
 ### 🎮 Control & Experience
-*   **⌨️ Global Hotkeys:** Control Spice instantly from anywhere.
+*   **⌨️ Floating Quick Bar Shortcuts:** Control all displays or individual monitors instantly from anywhere without cluttering global OS hotkeys.
 *   **🌐 Multilingual Support:** Fully localized in 12 languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, and Chinese Traditional).
 
-#### Stage 1 — Direct Global Chords (All Displays, or Display 1 on 1-Monitor Setups)
-Execute immediately across all displays with zero overlay. Per-image curation and framing chords (`↑`, `↓`, `M`) are active **only when a single display is connected** (preventing accidental multi-monitor blocking or framing; use the Stage 2 Quick Bar on multi-display setups):
+#### Floating Quick Bar & 9-Way Crop Grid
+Summon a non-activating floating quick bar at the bottom-center of the monitor under your cursor (**`Option + Tab` (`⌥⇥`)** on macOS · **Tap `Left Ctrl + Left Alt`** on Windows) without stealing window focus. On `2+` displays, it opens on **`ALL`** (with per-wallpaper controls dimmed until you press **`Tab`** or **`1`–`9`**); on `1` display, it opens directly on **`#1`**:
 
-| Action | macOS Shortcut | Windows Shortcut |
+| Key Inside Quick Bar | Scope | Action |
 | :--- | :--- | :--- |
-| **Next / Previous Wallpaper** | `⌃ + ⌘ + →` / `←` | `Ctrl + Alt + →` / `←` |
-| **Favorite / Delete & Block** *(1 display only)* | `⌃ + ⌘ + ↑` / `↓` | `Ctrl + Alt + ↑` / `↓` |
-| **Toggle Virtual Museum Frame** *(1 display only)* | `⌃ + ⌘ + M` | `Ctrl + Alt + M` |
-| **Pause / Resume** | `⌃ + ⌘ + P` | `Ctrl + Alt + P` |
-| **Shuffle** | `⌃ + ⌘ + R` | `Ctrl + Alt + R` |
-| **Info (Primary Display)** | `⌃ + ⌘ + I` | `Ctrl + Alt + I` |
-| **Focus Mode** *(Full Edition)* | `⌃ + ⌘ + Z` | `Ctrl + Alt + Z` |
-| **Open Preferences** | `⌃ + ⌘ + O` | `Ctrl + Alt + O` |
-| **Sync Displays** | `⌃ + ⌘ + Y` | `Ctrl + Alt + Y` |
-
-#### Stage 2 — Per-Display & 9-Way Crop Quick Bar
-Summon a non-activating floating quick bar at the bottom-center of the monitor under your cursor (**`Option + Tab` (`⌥⇥`)** on macOS · **Tap `Left Ctrl + Left Alt`** on Windows) without stealing window focus:
-
-| Key Inside Quick Bar | Action |
-| :--- | :--- |
-| **`Tab` / `Shift + Tab`** *(or `1`–`9`, `0` = All)* | Switch targeted display on the spatial mini-map |
-| **`Q W E` / `A S D` / `Z X C`** *(physical grid)* + **`G`** | **9-way Crop Anchor Grid** (`S` = Center, `G` = Auto; preserves `3×3` geometry on QWERTZ & AZERTY) |
-| **`←` / `→`** *(or `V` / `B`)* · **`↑` / `↓`** | Previous / Next · Favorite / Delete & Block on targeted display |
-| **`F`** *(or `M`)* · **`P` / `R` / `Y`** | Toggle Frame · Pause / Shuffle / Sync |
-| **`I` / `O` / `H`** | Info / Preferences / Focus Mode *(closes bar)* |
-| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close immediately *(also closes on outside click, `Alt+Tab`/`⌘Tab`, or idle timeout: configurable 2.0s–5.0s, default 3.5s)* |
+| **`Tab` / `Shift + Tab`** *(or `1`–`9`, `0` = `ALL`)* | `2+` displays | Cycle target **`ALL → #1 → #2 → … → ALL`** on the spatial mini-map |
+| **`←` / `→`** *(or `V` / `B`)* · **`P` / `R` / `Y`** | `ALL` or `#N` | Previous / Next · Pause / Shuffle / Sync Displays |
+| **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar; **`H`** lights Warm Amber while Focus Mode is active)* |
+| **`Q W E` / `A S D` / `Z X C`** *(physical grid)* + **`G`** | `#N` only | **9-way Crop Anchor Grid** (`S` = Center, `G` = Auto; preserves `3×3` geometry on QWERTZ & AZERTY) |
+| **`↑` / `↓`** · **`F`** *(or `M`)* · **`I`** | `#N` only | Favorite / Delete & Block · Toggle Frame · Open Info *(closes bar)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | All | Commit & close immediately *(also closes on outside click, `Alt+Tab`/`⌘Tab`, or idle timeout: configurable 2.0s–5.0s, default 3.5s)* |
 
 > [!TIP]
-> **Zero macOS Permissions & Easy Customization:** Spice's shortcuts run natively inside the Mac App Store Sandbox with **zero** Accessibility or Input Monitoring prompts (and ignore European right-hand `AltGr` on Windows). You can customize the quick bar trigger, auto-close delay (`2.0s`–`5.0s`), or single-display Favorite/Block chords in **Preferences → App → Shortcuts**.
+> **Zero macOS Permissions & Easy Customization:** Spice's Quick Bar runs natively inside the Mac App Store Sandbox with **zero** Accessibility or Input Monitoring prompts (and ignores European right-hand `AltGr` on Windows). You can enable/disable the shortcut, switch the quick bar trigger, adjust the auto-close delay (`2.0s`–`5.0s`), or view the built-in offline key reference in **Preferences → App → Shortcuts**.
 *   **🏷️ Instant Attribution:** See the artist/photographer name via the tray menu in real-time.
 *   **⏯️ Per-Display Pause:** Pause rotation on a specific monitor while keeping others moving, or stop all rotation via the "Never" frequency setting.
 *   **⛔ Blocklist:** Trash a wallpaper once, and it's gone forever.
@@ -126,7 +112,9 @@ Summon a non-activating floating quick bar at the bottom-center of the monitor u
 
 *   **Chrome / Brave / Edge:** [**Install from Chrome Web Store**](https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb)
 *   **Firefox:** [**Install from Firefox Add-ons**](https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/)
-*   **Safari (macOS — works with both Full & Lite):** Included inside `Spice-Lite-<version>-macos-arm64.dmg` on [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) as **`Spice Wallpaper Manager Extension.app`**. Drag **`Spice Wallpaper Manager Extension.app`** into `/Applications`, open it once, and enable it in **Safari → Settings → Extensions**.
+*   **Safari (macOS):**
+    *   **Mac App Store (Spice Full Edition):** Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**. *(Upgrading from v3.0? Delete any old standalone `Spice Wallpaper Manager Extension.app` from `/Applications` so Safari does not list duplicate entries.)*
+    *   **GitHub Releases (Spice Lite DMG):** Included inside `Spice-Lite-<version>-macos-arm64.dmg` on [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) as **`Spice Wallpaper Manager Extension.app`**. Drag it into `/Applications`, open it once, and enable it in **Safari → Settings → Extensions**.
 
 ## 🚀 Usage
 
@@ -147,7 +135,7 @@ We have big plans for Spice!
 
 * **Linux & Intel Mac Support:** While we currently focus on Apple Silicon (arm64), we plan to expand our official builds to Intel Macs and Linux.
 * **More Providers:** Adding support for other wallpaper sources like **Pixabay**.
-* **Customizable Keyboard Shortcuts:** Full control over modifier keys and hotkey combinations to avoid OS-level conflicts.
+* **In-App Natural-Language Command Bar:** An instant, zero-bloat Spotlight-style tray command bar for searching and controlling displays in plain English without an external AI client.
 
 ## ⚠️ Known Limitations
 

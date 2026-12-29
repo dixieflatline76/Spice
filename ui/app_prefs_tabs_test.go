@@ -2,11 +2,13 @@ package ui
 
 import (
 	"runtime"
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/widget"
 	"github.com/dixieflatline76/Spice/v3/config"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
@@ -74,7 +76,7 @@ func TestAppPreferences_LeadingSidebarSubTabsAndPersistence(t *testing.T) {
 		"language",
 		"enableNotifications",
 		"enableDebugLogging",
-		"enableShortcuts",
+		"enableQuickBar",
 		"powerHUDTimeout",
 		"mcpAccessMode",
 		"mcpPort",
@@ -168,4 +170,88 @@ func TestRenderTabs_LocationsIconsAndOnSelected(t *testing.T) {
 		tabs.SelectIndex(0)
 		assert.Equal(t, 0, selected)
 	}
+}
+
+func collectLabelTexts(obj fyne.CanvasObject, out *[]string) {
+	if obj == nil {
+		return
+	}
+	switch v := obj.(type) {
+	case *widget.Label:
+		*out = append(*out, v.Text)
+	case *fyne.Container:
+		for _, child := range v.Objects {
+			collectLabelTexts(child, out)
+		}
+	case *container.AppTabs:
+		for _, item := range v.Items {
+			collectLabelTexts(item.Content, out)
+		}
+	case *container.Scroll:
+		collectLabelTexts(v.Content, out)
+	}
+}
+
+func findLocalFoldersAccordionHeader(labels []string) string {
+	base := i18n.T("Local Folders")
+	for _, lbl := range labels {
+		if lbl == base || strings.HasPrefix(lbl, base+" (") {
+			return lbl
+		}
+	}
+	return ""
+}
+
+func TestWallpaperPreferences_RefreshUILiveAccordionBadgeUpdate(t *testing.T) {
+	a := test.NewApp()
+	defer a.Quit()
+	win := a.NewWindow("Preferences")
+	defer win.Close()
+
+	appCfg := config.NewAppConfig(a.Preferences())
+	sa := &SpiceApp{
+		App:         a,
+		appConfig:   appCfg,
+		prefsWindow: win,
+	}
+	wp := ensureTestWallpaperPluginInit(sa)
+	sa.plugins = []ui.Plugin{wp}
+
+	cfg := wallpaper.GetConfig(a.Preferences())
+	prevPolicy := cfg.GetEditionPolicy()
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
+	t.Cleanup(func() {
+		cfg.SetEditionPolicy(prevPolicy)
+	})
+
+	sm := sa.rebuildPreferencesContent("Wallpaper", false)
+	require.NotNil(t, sm)
+
+	// Empty accordion guard on RefreshUI
+	_ = sm.RenderAccordion(schema.AccordionSchema{})
+	sm.RefreshUI()
+
+	wpItem := sa.tabItems["Wallpaper"]
+	require.NotNil(t, wpItem)
+
+	var beforeLabels []string
+	collectLabelTexts(wpItem.Content, &beforeLabels)
+	beforeHeader := findLocalFoldersAccordionHeader(beforeLabels)
+	require.NotEmpty(t, beforeHeader, "Real production Wallpaper Preferences must render Local Folders accordion badge")
+
+	addedID, err := cfg.AddLocalFolderQuery("Renoir Paintings (AI Added)", t.TempDir(), true)
+	require.NoError(t, err)
+	defer func() {
+		_ = cfg.RemoveLocalFolderQuery(addedID)
+	}()
+
+	// RefreshUI (invoked by wp.refreshActivePrefsUI on MCP mutations) must update the
+	// accordion header "(N active)" badge in-place while Preferences is already open.
+	sm.RefreshUI()
+
+	var afterLabels []string
+	collectLabelTexts(wpItem.Content, &afterLabels)
+	afterHeader := findLocalFoldersAccordionHeader(afterLabels)
+	require.NotEmpty(t, afterHeader)
+	assert.NotEqual(t, beforeHeader, afterHeader, "RefreshUI must update accordion header active counter live without reopening Preferences")
 }

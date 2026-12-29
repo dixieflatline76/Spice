@@ -12,26 +12,10 @@ import (
 type Capabilities uint8
 
 const (
-	CapStaticStage1 Capabilities = 1 << iota
-	CapModifierTapGate
+	CapModifierTapGate Capabilities = 1 << iota
 	CapStage2TriggerChord
 	CapNonActivatingHUD
 )
-
-// Stage1Binding describes one enabled Stage 1 global shortcut to register with the OS.
-type Stage1Binding struct {
-	Action            keymap.ActionID
-	Key               keymap.PhysicalKey
-	Letter            byte
-	WinVK             uint16
-	DarwinFallbackKVK uint16
-}
-
-// BindingFailure reports a non-fatal per-binding OS registration conflict.
-type BindingFailure struct {
-	Action keymap.ActionID
-	Reason string
-}
 
 // MonitorSnapshot is a pure-Go value snapshot of one display's state taken once when the HUD opens.
 type MonitorSnapshot struct {
@@ -39,6 +23,7 @@ type MonitorSnapshot struct {
 	Name         string
 	Primary      bool
 	Bounds       image.Rectangle
+	ImageID      string
 	Paused       bool
 	Favorited    bool
 	ActiveAnchor int // 200..209 (keymap.AnchorAuto..AnchorBottomRight)
@@ -48,38 +33,40 @@ type MonitorSnapshot struct {
 
 // HUDViewModel is the complete immutable view state passed to core/hudrender and native HUD blitters.
 type HUDViewModel struct {
-	Visible        bool
-	DarkTheme      bool
-	SpawnMonitorID int
-	SpawnBounds    image.Rectangle
-	TargetID       int // -1 = All Displays, otherwise MonitorSnapshot.ID
-	Monitors       []MonitorSnapshot
-	MiniMapRects   []minimap.NormRect
-	GridLabels     [9]string
-	ActiveAnchor   int
-	FrameActive    bool
-	Paused         bool
-	Favorited      bool
-	OutOfRangeBump bool
-	IdleFraction   float64 // 1.0 -> 0.0 for the 2px bottom countdown hairline
-	IdleRemaining  time.Duration
+	Visible                  bool
+	DarkTheme                bool
+	SpawnMonitorID           int
+	SpawnBounds              image.Rectangle
+	TargetID                 int // -1 = All Displays, otherwise MonitorSnapshot.ID
+	Monitors                 []MonitorSnapshot
+	MiniMapRects             []minimap.NormRect
+	GridLabels               [9]string
+	ActiveAnchor             int
+	FrameActive              bool
+	Paused                   bool
+	Favorited                bool
+	FocusModeActive          bool // True while Focus Mode hides desktop wallpapers (highlights H chip & dims wallpaper controls)
+	PerImageControlsDisabled bool // True on 2+ displays when TargetID == -1 (All Displays)
+	OutOfRangeBump           bool
+	Processing               bool    // True while a blocking frame/crop reprocess is running
+	StatusText               string  // Localized status banner rendered over dimmed controls while Processing is true
+	IdleFraction             float64 // 1.0 -> 0.0 for the 2px bottom countdown hairline
+	IdleRemaining            time.Duration
 }
 
 // EventSink receives asynchronous input callbacks from a HostAdapter.
 type EventSink interface {
-	OnStage1Action(action keymap.ActionID)
 	OnStage2Trigger()
 	OnStage2Key(key keymap.PhysicalKey)
 	OnOutsideClick()
 	OnAppFocusChanged()
 }
 
-// HostAdapter is the thin per-OS boundary for global hotkeys and the non-activating HUD overlay.
+// HostAdapter is the thin per-OS boundary for the Quick Bar summon hotkey and non-activating HUD overlay.
 type HostAdapter interface {
 	Capabilities() Capabilities
 	Start(sink EventSink) error
 	Stop() error
-	SetStage1Bindings(bindings []Stage1Binding) ([]BindingFailure, error)
 	SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) error
 	ArmStage2AndShowHUD(vm HUDViewModel) error
 	UpdateHUD(vm HUDViewModel) error
@@ -94,6 +81,8 @@ type WallpaperPort interface {
 	IsFocusModeActive() bool
 	IsFocusModeAllowed() bool
 	IsFrameToggleAllowed() bool
+	IsTuningBusy() bool
+	ProcessingStatusText() string
 	SetNextWallpaper(monitorID int)
 	SetPreviousWallpaper(monitorID int)
 	TriggerFavorite(monitorID int)
@@ -102,7 +91,9 @@ type WallpaperPort interface {
 	TriggerShuffle(monitorID int)
 	ViewCurrentImageOnWeb(monitorID int)
 	DispatchToggleVirtualFrame(monitorID int)
+	ToggleVirtualFrameAndWait(monitorID int) bool
 	SetCropAnchor(monitorID int, anchor int)
+	SetCropAnchorAndWait(monitorID int, anchor int) bool
 	EvictTuningCaches()
 	SyncMonitors()
 	ToggleFocusMode()

@@ -16,7 +16,7 @@ import SafariServices
 typealias PlatformViewController = NSViewController
 #endif
 
-let extensionBundleIdentifier = "com.yourCompany.Spice-Wallpaper-Manager-Extension.Extension"
+let extensionBundleIdentifier = "com.dixieflatline76.Spice.Wrapper.Extension"
 
 class ViewController: PlatformViewController, WKNavigationDelegate, WKScriptMessageHandler {
 

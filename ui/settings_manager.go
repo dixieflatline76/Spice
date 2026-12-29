@@ -28,6 +28,7 @@ type SettingsManager struct {
 	chgPrefsCallbacks   map[string]func()
 	refreshFlags        map[string]bool
 	refreshFuncs        []func()
+	uiRefreshFuncs      []func()
 	registry            map[string]interface{}
 	valueGetters        map[string]func() interface{}
 	checkAndEnableApply func()
@@ -1063,7 +1064,12 @@ func (sm *SettingsManager) RefreshUI() {
 		// 1. Evaluate all UI dependencies (EnabledIf/VisibleIf)
 		sm.refreshWidgetStates()
 
-		// 2. Repaint all managed widgets (no registered callbacks)
+		// 2. Refresh pure-UI dynamic labels (such as accordion "(N active)" badges)
+		for _, fn := range sm.uiRefreshFuncs {
+			fn()
+		}
+
+		// 3. Repaint all managed widgets (no registered engine callbacks)
 		for _, w := range sm.allWidgets {
 			w.Refresh()
 		}
@@ -3153,9 +3159,11 @@ func (sm *SettingsManager) RenderAccordion(a schema.AccordionSchema) fyne.Canvas
 		return renderedContents[index]
 	}
 
+	var titleLabels []*widget.Label
 	var buildAccordion func()
 	buildAccordion = func() {
 		if len(items) == 0 {
+			titleLabels = nil
 			msg := a.EmptyMessage
 			if msg == "" {
 				msg = i18n.T("No items available.")
@@ -3165,6 +3173,7 @@ func (sm *SettingsManager) RenderAccordion(a schema.AccordionSchema) fyne.Canvas
 			return
 		}
 
+		titleLabels = make([]*widget.Label, len(items))
 		topHeaders := container.NewVBox()
 		bottomHeaders := container.NewVBox()
 		var centerContent fyne.CanvasObject
@@ -3204,6 +3213,7 @@ func (sm *SettingsManager) RenderAccordion(a schema.AccordionSchema) fyne.Canvas
 
 			titleLabel := widget.NewLabel(title)
 			titleLabel.TextStyle = fyne.TextStyle{Bold: item.Open}
+			titleLabels[index] = titleLabel
 
 			headerContent := container.NewHBox(
 				widget.NewIcon(arrowIcon),
@@ -3242,6 +3252,15 @@ func (sm *SettingsManager) RenderAccordion(a schema.AccordionSchema) fyne.Canvas
 	refreshAccordion := func() {
 		fyne.Do(buildAccordion)
 	}
+	updateAccordionTitles := func() {
+		for i := range items {
+			if items[i].TitleFunc != nil && i < len(titleLabels) && titleLabels[i] != nil {
+				if next := items[i].TitleFunc(); titleLabels[i].Text != next {
+					titleLabels[i].SetText(next)
+				}
+			}
+		}
+	}
 
 	sm.RegisterOnSettingsSaved(func() {
 		refreshAccordion()
@@ -3249,6 +3268,7 @@ func (sm *SettingsManager) RenderAccordion(a schema.AccordionSchema) fyne.Canvas
 	sm.RegisterRefreshFunc(func() {
 		refreshAccordion()
 	})
+	sm.uiRefreshFuncs = append(sm.uiRefreshFuncs, updateAccordionTitles)
 
 	buildAccordion()
 	return accordionContainer

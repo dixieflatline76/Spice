@@ -14,6 +14,7 @@ func TestWikimediaQueryBuilder_CapabilitiesAndBuild(t *testing.T) {
 
 	// Implements SearchQueryProvider, intentionally does NOT implement ExclusionQueryProvider
 	var _ provider.SearchQueryProvider = p
+	assert.True(t, p.SupportsPersistedSearchQueries())
 	_, isExcl := any(p).(provider.ExclusionQueryProvider)
 	assert.False(t, isExcl, "Wikimedia must not implement ExclusionQueryProvider")
 

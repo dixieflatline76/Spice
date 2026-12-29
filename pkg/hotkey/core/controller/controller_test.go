@@ -22,147 +22,118 @@ func sampleMonitors() []native.MonitorSnapshot {
 	}
 }
 
-func TestController_Stage1ActionsAndFocusModeAndLiteGuards(t *testing.T) {
+func TestController_MultiDisplayOpensOnAll_TabRingAndDisabledPerImageActions(t *testing.T) {
 	host := fakehost.NewFakeHost()
+	host.Cursor = image.Pt(2500, 500) // Pointer on Monitor 1 (Ultrawide)
 	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
-	clk := fakehost.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
 	ctrl := New(host, wp, clk)
 
-	// Multi-monitor (3 displays): Favorite, Block, and Frame MUST be strict no-ops in Stage 1
-	// so users can never accidentally block/favorite/frame 2+ wallpapers simultaneously!
-	ctrl.OnStage1Action(keymap.ActionNext)
-	ctrl.OnStage1Action(keymap.ActionPrev)
-	ctrl.OnStage1Action(keymap.ActionFavorite) // blocked on 3 displays
-	ctrl.OnStage1Action(keymap.ActionBlock)    // blocked on 3 displays
-	ctrl.OnStage1Action(keymap.ActionFrame)    // blocked on 3 displays
-	ctrl.OnStage1Action(keymap.ActionPause)
-	ctrl.OnStage1Action(keymap.ActionShuffle)
-	ctrl.OnStage1Action(keymap.ActionInfo)
-	ctrl.OnStage1Action(keymap.ActionPreferences)
-	ctrl.OnStage1Action(keymap.ActionSync)
-	ctrl.OnStage1Action(keymap.ActionFocusMode) // Turns Focus Mode ON
-
-	calls := wp.GetCalls()
-	require.Len(t, calls, 8)
-	assert.Equal(t, fakehost.RecordedCall{Method: "Next", MonitorID: -1}, calls[0])
-	assert.Equal(t, fakehost.RecordedCall{Method: "Info", MonitorID: 0}, calls[4])
-	assert.Equal(t, fakehost.RecordedCall{Method: "FocusMode", MonitorID: -1}, calls[7])
-
-	// While Focus Mode is active, navigation/curation are suppressed, while Settings & FocusMode still work
-	ctrl.OnStage1Action(keymap.ActionNext)
-	ctrl.OnStage1Action(keymap.ActionFrame)
-	ctrl.OnStage1Action(keymap.ActionPreferences)
-	ctrl.OnStage1Action(keymap.ActionFocusMode) // Exits Focus Mode
-	calls = wp.GetCalls()
-	require.Len(t, calls, 10)
-	assert.Equal(t, "Settings", calls[8].Method)
-	assert.Equal(t, "FocusMode", calls[9].Method)
-
-	// Lite edition blocks FocusMode
-	wp.FocusModeAllowed = false
-	ctrl.OnStage1Action(keymap.ActionFocusMode)
-	assert.Len(t, wp.GetCalls(), 10)
-
-	// Single-display (1 monitor): Stage 1 Favorite, Block, and Frame target that exact display ID (0)
-	singleWP := fakehost.NewSpyWallpaperPort(sampleMonitors()[0])
-	singleCtrl := New(host, singleWP, clk)
-	singleCtrl.OnStage1Action(keymap.ActionFavorite)
-	singleCtrl.OnStage1Action(keymap.ActionBlock)
-	singleCtrl.OnStage1Action(keymap.ActionFrame)
-	singleCalls := singleWP.GetCalls()
-	require.Len(t, singleCalls, 3)
-	assert.Equal(t, fakehost.RecordedCall{Method: "Favorite", MonitorID: 0}, singleCalls[0])
-	assert.Equal(t, fakehost.RecordedCall{Method: "Block", MonitorID: 0}, singleCalls[1])
-	assert.Equal(t, fakehost.RecordedCall{Method: "Frame", MonitorID: 0}, singleCalls[2])
-
-	// Custom SetIdleTimeout (4.5s) & reset (<= 0 -> DefaultIdleTimeout 3.5s)
-	singleCtrl.SetIdleTimeout(4500 * time.Millisecond)
-	singleCtrl.OnStage2Trigger()
-	require.True(t, host.Stage2Armed)
-	clk.Advance(3600 * time.Millisecond)
-	assert.True(t, host.Stage2Armed, "4.5s custom timeout must stay open past 3.6s")
-	clk.Advance(950 * time.Millisecond)
-	assert.False(t, host.Stage2Armed, "4.5s custom timeout must auto-close at 4.55s")
-
-	singleCtrl.SetIdleTimeout(0)
-	singleCtrl.OnStage2Trigger()
-	clk.Advance(3550 * time.Millisecond)
-	assert.False(t, host.Stage2Armed, "reset timeout must default back to 3.5s")
-}
-
-func TestController_Stage2CursorTargetOptimisticAndLockFrame(t *testing.T) {
-	host := fakehost.NewFakeHost()
-	host.Cursor = image.Pt(2500, 500) // Inside Monitor 1 (Ultrawide)
-	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
-	clk := fakehost.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
-	ctrl := New(host, wp, clk)
-
-	// Summon HUD -> snapshots ONCE, targets Monitor 1 under cursor
+	// 1. Summoning on 2+ displays spawns on pointer monitor (1) and defaults to ALL (-1) with per-image controls disabled!
 	ctrl.OnStage2Trigger()
-	assert.True(t, host.Stage2Armed)
+	require.True(t, host.Stage2Armed)
 	assert.Equal(t, 1, wp.SnapshotCalls)
 	assert.Equal(t, 1, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, -1, host.LastVM.TargetID)
+	assert.True(t, host.LastVM.PerImageControlsDisabled)
+	assert.False(t, host.LastVM.Paused, "mixed pause state (1 paused, 2 playing) must show unpaused on ALL")
+	assert.False(t, host.LastVM.OutOfRangeBump)
+
+	// 2. While on ALL (2+ displays), all per-wallpaper keys (Crop grid, G, F, Up/Fav, Down/Block, I) are SILENT NO-OPS:
+	// zero calls dispatched, HUD stays open, and ZERO red OutOfRangeBump flash!
+	updatesBefore := host.UpdateCount
+	for _, k := range []keymap.PhysicalKey{
+		keymap.KeyGridTL, keymap.KeyGridMC, keymap.KeyGridBR, keymap.KeyAutoCrop,
+		keymap.KeyFrame, keymap.KeyFav, keymap.KeyBlock, keymap.KeyInfo,
+	} {
+		ctrl.OnStage2Key(k)
+		assert.True(t, host.Stage2Armed, "disabled ALL key %v must not close HUD", k)
+		assert.False(t, host.LastVM.OutOfRangeBump, "disabled ALL key %v must NEVER flash red border", k)
+	}
+	assert.Empty(t, wp.GetCalls(), "disabled ALL keys must dispatch zero actions")
+	assert.Equal(t, updatesBefore, host.UpdateCount, "silent no-op should not trigger unnecessary HUD redraws")
+
+	// 3. Tab ring: ALL -> #1 (0) -> #2 (1) -> #3 (2) -> ALL (-1)
+	ctrl.OnStage2Key(keymap.KeyTab)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.PerImageControlsDisabled)
+	assert.Equal(t, 1, host.LastVM.SpawnMonitorID, "pill stays stationary on spawn display")
+
+	ctrl.OnStage2Key(keymap.KeyTab)
 	assert.Equal(t, 1, host.LastVM.TargetID)
-	assert.Equal(t, keymap.AnchorTopLeft, host.LastVM.ActiveAnchor)
 	assert.True(t, host.LastVM.FrameActive)
 
 	// Monitor 1 has LockFrame=true & FrameActive=true: KeyFrame must NOT flip FrameActive off
 	ctrl.OnStage2Key(keymap.KeyFrame)
 	assert.True(t, host.LastVM.FrameActive, "locked frame must stay active optimistically")
-	assert.Equal(t, 1, wp.SnapshotCalls, "must never re-snapshot engine while HUD is open")
 
-	// Tab cycles to Monitor 2 while SpawnMonitorID remains 1!
 	ctrl.OnStage2Key(keymap.KeyTab)
-	assert.Equal(t, 1, host.LastVM.SpawnMonitorID, "pill stays stationary on spawn display")
 	assert.Equal(t, 2, host.LastVM.TargetID)
 	assert.True(t, host.LastVM.Paused)
-	assert.True(t, host.LastVM.Favorited)
 
-	// Shift+Tab cycles back to Monitor 1, then Digit1 selects Monitor 0, Digit9 bumps OutOfRange
+	ctrl.OnStage2Key(keymap.KeyTab)
+	assert.Equal(t, -1, host.LastVM.TargetID, "Tab after last monitor wraps back to ALL")
+	assert.True(t, host.LastVM.PerImageControlsDisabled)
+
+	// 4. Global actions (Next, Prev, Pause, Shuffle) DO work on ALL (-1)
+	assert.False(t, host.LastVM.Paused, "ALL Pause badge starts unlit while any monitor is still playing")
+	ctrl.OnStage2Key(keymap.KeyNext)
+	ctrl.OnStage2Key(keymap.KeyPrev)
+	ctrl.OnStage2Key(keymap.KeyPause)
+	assert.True(t, host.LastVM.Paused, "first P press on ALL converges mixed monitors to paused and lights Pause badge")
+	ctrl.OnStage2Key(keymap.KeyPause)
+	assert.False(t, host.LastVM.Paused, "second P press on ALL resumes all monitors and clears Pause badge")
+	ctrl.OnStage2Key(keymap.KeyPause)
+	assert.True(t, host.LastVM.Paused)
+	ctrl.OnStage2Key(keymap.KeyShuffle)
+	calls := wp.GetCalls()
+	require.Len(t, calls, 7) // Frame(locked toast on 1) + Next/Prev/3xPause/Shuffle on -1
+	assert.Equal(t, fakehost.RecordedCall{Method: "Frame", MonitorID: 1}, calls[0])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Next", MonitorID: -1}, calls[1])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Prev", MonitorID: -1}, calls[2])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Pause", MonitorID: -1}, calls[3])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Pause", MonitorID: -1}, calls[4])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Pause", MonitorID: -1}, calls[5])
+	assert.Equal(t, fakehost.RecordedCall{Method: "Shuffle", MonitorID: -1}, calls[6])
+
+	// 5. Shift+Tab reverses: ALL -> #3 (2) -> #2 (1) -> #1 (0) -> ALL (-1)
+	ctrl.OnStage2Key(keymap.KeyShiftTab)
+	assert.Equal(t, 2, host.LastVM.TargetID)
 	ctrl.OnStage2Key(keymap.KeyShiftTab)
 	assert.Equal(t, 1, host.LastVM.TargetID)
+	ctrl.OnStage2Key(keymap.KeyShiftTab)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	ctrl.OnStage2Key(keymap.KeyShiftTab)
+	assert.Equal(t, -1, host.LastVM.TargetID)
+
+	// 6. Digit keys: 1..N target displays, 0 jumps to ALL, >N flashes OutOfRangeBump
 	ctrl.OnStage2Key(keymap.KeyDigit1)
 	assert.Equal(t, 0, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.PerImageControlsDisabled)
 	ctrl.OnStage2Key(keymap.KeyDigit9)
 	assert.Equal(t, 0, host.LastVM.TargetID)
 	assert.True(t, host.LastVM.OutOfRangeBump)
 
-	// Crop nudge updates optimistic anchor, dispatches SetCropAnchor, and clears bump
+	// Crop nudge on targeted #1 updates anchor and clears bump
 	ctrl.OnStage2Key(keymap.KeyGridBR)
 	assert.False(t, host.LastVM.OutOfRangeBump)
 	assert.Equal(t, keymap.AnchorBottomRight, host.LastVM.ActiveAnchor)
 
-	// Frame toggle on Monitor 0 (unlocked) flips FrameActive ON and dispatches Frame
+	// Frame toggle on targeted #1 (unlocked) flips FrameActive ON
 	ctrl.OnStage2Key(keymap.KeyFrame)
 	assert.True(t, host.LastVM.FrameActive)
 
-	// Digit0 selects All Displays (-1) and converges mixed FrameActive / Paused uniformly
+	// Favorite, Block, Pause, Info on targeted #1 work cleanly
+	ctrl.OnStage2Key(keymap.KeyFav)
+	assert.True(t, host.LastVM.Favorited)
+	ctrl.OnStage2Key(keymap.KeyBlock)
+	assert.False(t, host.LastVM.Favorited)
+	ctrl.OnStage2Key(keymap.KeyPause)
 	ctrl.OnStage2Key(keymap.KeyDigit0)
 	assert.Equal(t, -1, host.LastVM.TargetID)
-	// Before KeyFrame: Monitor 0 & 1 are framed, Monitor 2 is unframed -> pressing KeyFrame frames ALL displays!
-	ctrl.OnStage2Key(keymap.KeyFrame)
-	assert.True(t, host.LastVM.FrameActive)
-	for _, m := range host.LastVM.Monitors {
-		assert.True(t, m.FrameActive, "All Displays KeyFrame must converge mixed displays to framed")
-	}
-	// Second KeyFrame when all are framed -> unframes unlocked displays while Monitor 1 (LockFrame=true) stays framed!
-	ctrl.OnStage2Key(keymap.KeyFrame)
-	assert.False(t, host.LastVM.Monitors[0].FrameActive)
-	assert.True(t, host.LastVM.Monitors[1].FrameActive)
-	assert.False(t, host.LastVM.Monitors[2].FrameActive)
+	assert.True(t, host.LastVM.PerImageControlsDisabled)
 
-	ctrl.OnStage2Key(keymap.KeyNext)
-	ctrl.OnStage2Key(keymap.KeyPrev)
-	ctrl.OnStage2Key(keymap.KeyFav)
-	ctrl.OnStage2Key(keymap.KeyBlock)
-	ctrl.OnStage2Key(keymap.KeyPause)
-	ctrl.OnStage2Key(keymap.KeyShuffle)
-	ctrl.OnStage2Key(keymap.KeySync)
-
-	// Snapshot was STILL called only once for the entire session!
-	assert.Equal(t, 1, wp.SnapshotCalls)
-
-	// Idle countdown drains smoothly and auto-closes at 3.5s (and triggers EvictTuningCaches)
+	// Idle countdown drains smoothly and auto-closes at 3.5s (triggering EvictTuningCaches)
 	clk.Advance(1750 * time.Millisecond)
 	assert.True(t, host.Stage2Armed)
 	assert.InDelta(t, 0.5, host.LastVM.IdleFraction, 0.08)
@@ -180,13 +151,57 @@ func TestController_Stage2CursorTargetOptimisticAndLockFrame(t *testing.T) {
 	}, time.Second, 5*time.Millisecond)
 }
 
-func TestController_DismissPathsAndOneShotExits(t *testing.T) {
+func TestController_SingleDisplayOpensOnDisplay1_AndCustomTimeout(t *testing.T) {
 	host := fakehost.NewFakeHost()
-	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
-	clk := fakehost.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()[0])
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
 	ctrl := New(host, wp, clk)
 
-	// Re-trigger closes
+	// 1 display connected: opens directly on #1 (ID=0) with PerImageControlsDisabled == false
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.PerImageControlsDisabled)
+
+	// Tab, Shift+Tab, and Digit0 keep TargetID == 0; Digit2 flashes OutOfRangeBump
+	ctrl.OnStage2Key(keymap.KeyTab)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	ctrl.OnStage2Key(keymap.KeyShiftTab)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	ctrl.OnStage2Key(keymap.KeyDigit0)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	ctrl.OnStage2Key(keymap.KeyDigit2)
+	assert.True(t, host.LastVM.OutOfRangeBump)
+
+	// Per-wallpaper controls work immediately without pressing Tab
+	ctrl.OnStage2Key(keymap.KeyFav)
+	ctrl.OnStage2Key(keymap.KeyFrame)
+	assert.True(t, host.LastVM.FrameActive)
+	ctrl.OnStage2Key(keymap.KeyInfo)
+	assert.False(t, host.Stage2Armed, "KeyInfo on single display dispatches and closes HUD")
+
+	// Custom SetIdleTimeout (4.5s) & reset (<= 0 -> 3.5s)
+	ctrl.SetIdleTimeout(4500 * time.Millisecond)
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	clk.Advance(3600 * time.Millisecond)
+	assert.True(t, host.Stage2Armed, "4.5s custom timeout must stay open past 3.6s")
+	clk.Advance(950 * time.Millisecond)
+	assert.False(t, host.Stage2Armed, "4.5s custom timeout must auto-close at 4.55s")
+
+	ctrl.SetIdleTimeout(0)
+	ctrl.OnStage2Trigger()
+	clk.Advance(3550 * time.Millisecond)
+	assert.False(t, host.Stage2Armed, "reset timeout must default back to 3.5s")
+}
+
+func TestController_DismissPathsOneShotExitsAndSyncRefresh(t *testing.T) {
+	host := fakehost.NewFakeHost()
+	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
+	ctrl := New(host, wp, clk)
+
+	// Re-trigger on same monitor closes
 	ctrl.OnStage2Trigger()
 	assert.True(t, host.Stage2Armed)
 	ctrl.OnStage2Trigger()
@@ -207,19 +222,69 @@ func TestController_DismissPathsAndOneShotExits(t *testing.T) {
 	ctrl.OnAppFocusChanged()
 	assert.False(t, host.Stage2Armed)
 
-	// One-shot keys I, O, H dispatch and immediately close HUD
-	for _, k := range []keymap.PhysicalKey{keymap.KeyInfo, keymap.KeyPreferences, keymap.KeyBossMode} {
+	// One-shot keys O and H work on ALL and immediately close HUD; I works once display #1 is targeted
+	for _, k := range []keymap.PhysicalKey{keymap.KeyPreferences, keymap.KeyBossMode} {
 		ctrl.OnStage2Trigger()
 		require.True(t, host.Stage2Armed)
 		ctrl.OnStage2Key(k)
 		assert.False(t, host.Stage2Armed, "one-shot key %v must dismiss HUD", k)
 	}
-
-	// Close() disarms an open session cleanly
+	// Exit FocusMode back to OFF, and test Lite FocusModeAllowed=false
 	ctrl.OnStage2Trigger()
-	require.True(t, host.Stage2Armed)
-	ctrl.Close()
+	ctrl.OnStage2Key(keymap.KeyBossMode) // turns FocusMode OFF
+	wp.FocusModeAllowed = false
+	ctrl.OnStage2Trigger()
+	ctrl.OnStage2Key(keymap.KeyBossMode)
+	wp.FocusModeAllowed = true
+
+	// Target #1 then press I -> dispatches Info(0) and closes HUD
+	ctrl.OnStage2Trigger()
+	ctrl.OnStage2Key(keymap.KeyDigit1)
+	ctrl.OnStage2Key(keymap.KeyInfo)
 	assert.False(t, host.Stage2Armed)
+
+	// ActionSync (Y) refreshes monitor list and clamps TargetID/SpawnMonitorID cleanly
+	ctrl.OnStage2Trigger()
+	ctrl.OnStage2Key(keymap.KeyDigit3) // TargetID = 2
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	// Keep Monitor 0 & 2 while dropping Monitor 1 (TargetID=2 still valid!)
+	wp.Monitors = []native.MonitorSnapshot{sampleMonitors()[0], sampleMonitors()[2]}
+	ctrl.OnStage2Key(keymap.KeySync)
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	// Now drop Monitor 0 (SpawnMonitorID=0) AND Monitor 2 (TargetID=2) while adding Monitor 1 & 4 -> clamps both Spawn and Target!
+	wp.Monitors = []native.MonitorSnapshot{
+		sampleMonitors()[1],
+		{ID: 4, Name: "Extra", Bounds: image.Rect(5360, 0, 7280, 1080)},
+	}
+	ctrl.OnStage2Key(keymap.KeySync)
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 1, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, -1, host.LastVM.TargetID)
+	assert.Len(t, host.LastVM.Monitors, 2)
+
+	// Disconnect down to 1 monitor -> clamps TargetID to remaining monitor (PerImageControlsDisabled=false)
+	wp.Monitors = sampleMonitors()[:1]
+	ctrl.OnStage2Key(keymap.KeySync)
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.PerImageControlsDisabled)
+
+	// Direct guard checks for unknown target / empty monitors / stale busy poll
+	ctrl.mu.Lock()
+	assert.False(t, ctrl.isTargetFrameLockedLocked(999))
+	savedMons := ctrl.monitors
+	ctrl.monitors = nil
+	ctrl.clampTargetsLocked()
+	ctrl.monitors = savedMons
+	ctrl.mu.Unlock()
+	ctrl.onExternalBusyPoll(999999)
+
+	// If SyncMonitors results in 0 monitors -> closes HUD cleanly
+	wp.Monitors = nil
+	ctrl.OnStage2Key(keymap.KeySync)
+	assert.False(t, host.Stage2Armed)
+	wp.Monitors = sampleMonitors()
 
 	// ArmStage2AndShowHUD error rolls back session cleanly
 	host.ArmErr = assert.AnError
@@ -236,7 +301,7 @@ func TestController_DismissPathsAndOneShotExits(t *testing.T) {
 	nonPrimaryOnly := fakehost.NewSpyWallpaperPort(
 		native.MonitorSnapshot{ID: 7, Primary: false, Bounds: image.Rect(0, 0, 1920, 1080)},
 	)
-	ctrlNP := New(host, nonPrimaryOnly, nil) // also verifies nil Clock -> RealClock
+	ctrlNP := New(host, nonPrimaryOnly, nil) // verifies nil Clock -> RealClock
 	ctrlNP.OnStage2Trigger()
 	assert.Equal(t, 7, host.LastVM.SpawnMonitorID)
 	ctrlNP.Close()
@@ -246,7 +311,6 @@ func TestController_DismissPathsAndOneShotExits(t *testing.T) {
 	ctrlEmpty.OnStage2Trigger()
 	assert.False(t, host.Stage2Armed)
 	ctrlNil := New(host, nil, clk)
-	ctrlNil.OnStage1Action(keymap.ActionNext)
 	ctrlNil.OnStage2Trigger()
 	ctrlNil.OnStage2Key(keymap.KeyTab)
 }
@@ -254,7 +318,7 @@ func TestController_DismissPathsAndOneShotExits(t *testing.T) {
 func TestController_SeededRandom20kInvariants(t *testing.T) {
 	host := fakehost.NewFakeHost()
 	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
-	clk := fakehost.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC))
 	ctrl := New(host, wp, clk)
 
 	rng := rand.New(rand.NewSource(42)) //nolint:gosec // deterministic PRNG for invariant test
@@ -267,25 +331,18 @@ func TestController_SeededRandom20kInvariants(t *testing.T) {
 		keymap.KeyInfo, keymap.KeyPreferences, keymap.KeyBossMode,
 		keymap.KeyNext, keymap.KeyPrev, keymap.KeyFav, keymap.KeyBlock,
 	}
-	actions := []keymap.ActionID{
-		keymap.ActionNext, keymap.ActionPrev, keymap.ActionFavorite, keymap.ActionBlock,
-		keymap.ActionFrame, keymap.ActionPause, keymap.ActionShuffle, keymap.ActionInfo,
-		keymap.ActionFocusMode, keymap.ActionPreferences, keymap.ActionSync,
-	}
 
 	for i := 0; i < 20000; i++ {
-		switch rng.Intn(7) {
+		switch rng.Intn(6) {
 		case 0:
 			ctrl.OnStage2Trigger()
 		case 1, 2:
 			ctrl.OnStage2Key(keys[rng.Intn(len(keys))])
 		case 3:
-			ctrl.OnStage1Action(actions[rng.Intn(len(actions))])
-		case 4:
 			ctrl.OnOutsideClick()
-		case 5:
+		case 4:
 			ctrl.OnAppFocusChanged()
-		case 6:
+		case 5:
 			clk.Advance(time.Duration(rng.Intn(400)) * time.Millisecond)
 		}
 	}
@@ -316,7 +373,6 @@ func TestController_Stage2NextDispatchesBeforeHUDUpdateAndConcurrentTicksAreRace
 		FakeHost: fakehost.NewFakeHost(),
 		onUpdate: func(vm native.HUDViewModel) {
 			callsAtUpdate.Store(int32(len(wp.GetCalls()))) //nolint:gosec // G115: small test call count
-			// Read Monitors slice outside Controller.mu to verify snapshotVMLocked isolation under -race
 			for _, m := range vm.Monitors {
 				_ = m.FrameActive
 			}
@@ -343,12 +399,11 @@ func TestController_Stage2NextDispatchesBeforeHUDUpdateAndConcurrentTicksAreRace
 		}
 	}()
 	for i := 0; i < 100; i++ {
-		ctrl.OnStage2Key(keymap.KeyFrame)
 		ctrl.OnStage2Key(keymap.KeyTab)
+		ctrl.OnStage2Key(keymap.KeyFrame)
 	}
 	<-done
 	ctrl.Close()
-	// Stale countdown tick after Close() must no-op cleanly
 	ctrl.onCountdownTick(999999)
 }
 
@@ -374,9 +429,6 @@ func TestController_OnStage2TriggerSnapshotsOutsideLockAndHandlesConcurrentToggl
 	port := &hookSnapshotPort{
 		SpyWallpaperPort: basePort,
 		onSnapshot: func() {
-			// Because SnapshotHUDMonitors runs OUTSIDE Controller.mu, a concurrent trigger
-			// can acquire Controller.mu without deadlocking and arm Stage 2 first; the
-			// outer OnStage2Trigger then observes c.active == true and toggles cleanly closed.
 			if reentered.CompareAndSwap(false, true) {
 				ctrl.OnStage2Trigger()
 			}
@@ -400,56 +452,37 @@ func (h *hookCursorHost) CursorAndGridLabels() (image.Point, bool, [9]string) {
 	return h.FakeHost.CursorAndGridLabels()
 }
 
-func TestController_Stage1WhileHUDActiveAndCrossMonitorRelocation(t *testing.T) {
+func TestController_CrossMonitorRelocation(t *testing.T) {
 	host := fakehost.NewFakeHost()
 	host.Cursor = image.Pt(500, 500) // Monitor 0
 	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
 	clk := fakehost.NewFakeClock(time.Date(2026, 12, 24, 10, 45, 0, 0, time.UTC))
 	ctrl := New(host, wp, clk)
 
-	// 1. Open Stage 2 on Monitor 0, advance 2.5s, then press Stage 1 Global Pause / Next:
-	// HUD must stay open, update optimistic state across monitors, and reset the 3.5s idle timer!
 	ctrl.OnStage2Trigger()
 	require.True(t, host.Stage2Armed)
 	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
-	assert.Equal(t, 1, wp.SnapshotCalls)
+	assert.Equal(t, -1, host.LastVM.TargetID)
 
-	clk.Advance(2500 * time.Millisecond)
-	ctrl.OnStage1Action(keymap.ActionPause) // Monitor 0 & 1 were unpaused, Monitor 2 paused -> converges all to paused!
-	assert.True(t, host.Stage2Armed)
-	assert.True(t, host.LastVM.Paused, "Stage 1 Global Pause must update open HUD optimistic state")
-
-	// Because Stage 1 reset the 3.5s timer, advancing another 2.0s (4.5s since initial open) keeps HUD open!
-	clk.Advance(2000 * time.Millisecond)
-	assert.True(t, host.Stage2Armed)
-
-	// 2. Moving cursor to Monitor 1 (Ultrawide) and tapping OnStage2Trigger relocates HUD to Monitor 1
-	// in a single tap (instead of requiring 2 taps) without re-snapshotting WallpaperPort!
+	// Moving cursor to Monitor 1 and summoning relocates HUD to Monitor 1 (resetting TargetID to ALL)
 	host.Cursor = image.Pt(2500, 500)
 	ctrl.OnStage2Trigger()
 	assert.True(t, host.Stage2Armed)
 	assert.Equal(t, 1, host.LastVM.SpawnMonitorID)
-	assert.Equal(t, 1, host.LastVM.TargetID)
+	assert.Equal(t, -1, host.LastVM.TargetID)
 	assert.Equal(t, 1, wp.SnapshotCalls, "relocation must reuse session snapshots")
 
-	// Tapping OnStage2Trigger again on the SAME monitor (Monitor 1) toggles closed!
+	// Summoning again on the SAME monitor toggles closed
 	ctrl.OnStage2Trigger()
 	assert.False(t, host.Stage2Armed)
 
-	// 3. Stage 1 one-shot exit actions (Preferences / FocusMode / Info) close an open Stage 2 HUD
+	// Relocation error rollback & concurrent close mid-cursor-query guard
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
 	host.Cursor = image.Pt(500, 500)
-	ctrl.OnStage2Trigger()
-	require.True(t, host.Stage2Armed)
-	ctrl.OnStage1Action(keymap.ActionPreferences)
-	assert.False(t, host.Stage2Armed)
-
-	// 4. Relocation error rollback & concurrent close mid-cursor-query guard
-	ctrl.OnStage2Trigger()
-	require.True(t, host.Stage2Armed)
-	host.Cursor = image.Pt(2500, 500)
 	host.ArmErr = assert.AnError
 	ctrl.OnStage2Trigger()
-	assert.False(t, host.Stage2Armed, "relocation ArmStage2AndShowHUD failure must roll back cleanly")
+	assert.False(t, host.Stage2Armed)
 	host.ArmErr = nil
 
 	var raceCtrl *Controller
@@ -460,9 +493,270 @@ func TestController_Stage1WhileHUDActiveAndCrossMonitorRelocation(t *testing.T) 
 	require.True(t, cursorHost.Stage2Armed)
 	cursorHost.Cursor = image.Pt(2500, 500)
 	cursorHost.onCursor = func() {
-		// Session closes concurrently while CursorAndGridLabels is running outside c.mu
 		raceCtrl.Close()
 	}
 	raceCtrl.OnStage2Trigger()
 	assert.False(t, cursorHost.Stage2Armed)
+}
+
+type emptyStatusPort struct {
+	*fakehost.SpyWallpaperPort
+}
+
+func (p *emptyStatusPort) ProcessingStatusText() string { return "" }
+
+func TestController_ProcessingLockoutAndExternalBusySummon(t *testing.T) {
+	host := fakehost.NewFakeHost()
+	const testProcessingStatus = "Processing, please wait..."
+	host.Cursor = image.Pt(500, 500) // Cursor on Display 1 (Monitor 0)
+	wp := fakehost.NewSpyWallpaperPort(sampleMonitors()...)
+	wp.StatusText = testProcessingStatus
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 28, 13, 30, 0, 0, time.UTC))
+	ctrl := New(host, wp, clk)
+
+	// 1. Open Hover Card on Display 1 (ALL), Tab 3 times to target unlocked Display 3 (Monitor 2), and hit F:
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, -1, host.LastVM.TargetID)
+
+	ctrl.OnStage2Key(keymap.KeyTab) // Target -> Monitor 0
+	ctrl.OnStage2Key(keymap.KeyTab) // Target -> Monitor 1
+	ctrl.OnStage2Key(keymap.KeyTab) // Target -> Monitor 2 (unlocked, unframed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.FrameActive)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	wp.BlockTuning = func(method string, monitorID, _ int) bool {
+		assert.Equal(t, "Frame", method)
+		assert.Equal(t, 2, monitorID)
+		close(entered)
+		<-release
+		return true
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ctrl.OnStage2Key(keymap.KeyFrame)
+	}()
+	<-entered
+
+	// Hover Card stays on Display 1 (SpawnMonitorID == 0), grays out in place with StatusText, and freezes bar at 1.0
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	assert.True(t, host.LastVM.Processing)
+	assert.Equal(t, testProcessingStatus, host.LastVM.StatusText)
+	assert.InDelta(t, 1.0, host.LastVM.IdleFraction, 1e-6)
+
+	// Moving cursor to Display 2 and tapping Left Ctrl+Alt MUST DO NOTHING (no relocation, no close, no 2nd HUD)
+	host.Cursor = image.Pt(2500, 500)
+	ctrl.OnStage2Trigger()
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID, "Hover Card must never jump to Display 2 while processing")
+
+	// Tapping Left Ctrl+Alt on Display 1, clicking outside, switching focus, or spamming keys MUST DO NOTHING
+	host.Cursor = image.Pt(500, 500)
+	ctrl.OnStage2Trigger()
+	ctrl.OnOutsideClick()
+	ctrl.OnAppFocusChanged()
+	ctrl.OnStage2Key(keymap.KeyNext)
+	ctrl.OnStage2Key(keymap.KeyPrev)
+	ctrl.OnStage2Key(keymap.KeyTab)
+	ctrl.OnStage2Key(keymap.KeyFrame)
+	ctrl.OnStage2Key(keymap.KeyGridTL)
+	ctrl.OnStage2Key(keymap.KeyCommitClose)
+	assert.Len(t, wp.GetCalls(), 1, "zero commands may queue while Processing lockout is active")
+
+	// Advancing clock 20s mid-processing MUST NOT auto-close the Hover Card
+	clk.Advance(20 * time.Second)
+	assert.True(t, host.Stage2Armed)
+	assert.True(t, host.LastVM.Processing)
+
+	// Release framing -> Hover Card remains on Display 1 with Target=Display 3 updated, un-grayed, and countdown restarted
+	close(release)
+	<-done
+	assert.True(t, host.Stage2Armed)
+	assert.Equal(t, 0, host.LastVM.SpawnMonitorID)
+	assert.Equal(t, 2, host.LastVM.TargetID)
+	assert.False(t, host.LastVM.Processing)
+	assert.Empty(t, host.LastVM.StatusText)
+	assert.True(t, host.LastVM.FrameActive)
+
+	// Failed anchor reprocess (applied == false) un-grays cleanly without mutating ActiveAnchor
+	wp.BlockTuning = func(string, int, int) bool { return false }
+	prevAnchor := host.LastVM.ActiveAnchor
+	ctrl.OnStage2Key(keymap.KeyGridTR)
+	assert.False(t, host.LastVM.Processing)
+	assert.Equal(t, prevAnchor, host.LastVM.ActiveAnchor)
+	wp.BlockTuning = nil
+
+	// 2. Summoning while external Tune Image Popup is busy (wp.TuningBusy == true) MUST open
+	// Hover Card in "Processing, please wait..." mode and un-gray automatically once cleared!
+	ctrl.Close()
+	wp.TuningBusy = true
+	ctrl.OnStage2Trigger()
+	require.True(t, host.Stage2Armed, "summoning during external tuning busy must show Processing HUD")
+	assert.True(t, host.LastVM.Processing)
+	assert.Equal(t, testProcessingStatus, host.LastVM.StatusText)
+
+	// Still busy after 50ms poll -> stays in Processing mode
+	clk.Advance(60 * time.Millisecond)
+	assert.True(t, host.Stage2Armed)
+	assert.True(t, host.LastVM.Processing)
+
+	// External tuning completes -> next 50ms poll transitions cleanly to interactive!
+	wp.TuningBusy = false
+	clk.Advance(60 * time.Millisecond)
+	assert.True(t, host.Stage2Armed)
+	assert.False(t, host.LastVM.Processing)
+	assert.Empty(t, host.LastVM.StatusText)
+
+	// Now normal idle countdown closes it after 3.5s
+	clk.Advance(3600 * time.Millisecond)
+	assert.False(t, host.Stage2Armed)
+
+	// 3. Close() mid-processing aborts session cleanly without resurrecting HUD on completion
+	singleHost := fakehost.NewFakeHost()
+	singleWP := fakehost.NewSpyWallpaperPort(sampleMonitors()[0])
+	singleCtrl := New(singleHost, singleWP, clk)
+	singleCtrl.OnStage2Trigger()
+
+	closeEntered := make(chan struct{})
+	closeRelease := make(chan struct{})
+	singleWP.BlockTuning = func(string, int, int) bool {
+		close(closeEntered)
+		<-closeRelease
+		return true
+	}
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		singleCtrl.OnStage2Key(keymap.KeyGridMC)
+	}()
+	<-closeEntered
+	singleCtrl.Close()
+	assert.False(t, singleHost.Stage2Armed)
+	close(closeRelease)
+	<-closeDone
+	assert.False(t, singleHost.Stage2Armed)
+
+	// 4. Edge-case coverage: FrameToggleAllow=false, FocusMode crop-anchor guard, empty StatusText fallback
+	singleWP.BlockTuning = nil
+	singleWP.FrameToggleAllow = false
+	singleCtrl.OnStage2Trigger()
+	singleCtrl.OnStage2Key(keymap.KeyFrame)
+	assert.False(t, singleHost.LastVM.Processing)
+	singleWP.FocusModeActive = true
+	singleCtrl.OnStage2Key(keymap.KeyGridTL)
+	assert.False(t, singleHost.LastVM.Processing)
+	singleCtrl.Close()
+
+	fallbackPort := &emptyStatusPort{SpyWallpaperPort: fakehost.NewSpyWallpaperPort(sampleMonitors()[0])}
+	fallbackCtrl := New(singleHost, fallbackPort, clk)
+	fallbackCtrl.OnStage2Trigger()
+	fallbackCtrl.OnStage2Key(keymap.KeyFrame)
+	assert.True(t, singleHost.LastVM.FrameActive)
+	fallbackCtrl.Close()
+}
+
+func TestController_LiveBadgeSyncOnNextPrevBlockAndFocusModeVM(t *testing.T) {
+	host := fakehost.NewFakeHost()
+	host.Cursor = image.Pt(500, 500)
+	mon0 := native.MonitorSnapshot{
+		ID:           0,
+		Name:         "Display 1",
+		Primary:      true,
+		Bounds:       image.Rect(0, 0, 1920, 1080),
+		ImageID:      "img_A",
+		Favorited:    true,
+		ActiveAnchor: keymap.AnchorTopLeft,
+		FrameActive:  true,
+	}
+	mon1 := native.MonitorSnapshot{
+		ID:      1,
+		Name:    "Display 2",
+		Bounds:  image.Rect(1920, 0, 3840, 1080),
+		ImageID: "img_X",
+	}
+	wp := fakehost.NewSpyWallpaperPort(mon0, mon1)
+	clk := fakehost.NewFakeClock(time.Date(2026, 12, 29, 1, 10, 0, 0, time.UTC))
+	ctrl := New(host, wp, clk)
+
+	// 1. FocusModeActive propagates onto HUDViewModel on summon and relocation
+	wp.FocusModeActive = true
+	ctrl.OnStage2Trigger()
+	assert.True(t, host.LastVM.FocusModeActive)
+	host.Cursor = image.Pt(2400, 500)
+	wp.FocusModeActive = false
+	ctrl.OnStage2Trigger()
+	assert.False(t, host.LastVM.FocusModeActive)
+
+	// 2. Target #1 (Monitor 0) shows img_A's initial badges (Favorited, FrameActive, AnchorTopLeft)
+	ctrl.OnStage2Key(keymap.KeyDigit1)
+	assert.Equal(t, 0, host.LastVM.TargetID)
+	assert.True(t, host.LastVM.Favorited)
+	assert.True(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorTopLeft, host.LastVM.ActiveAnchor)
+
+	// 3. User presses Next (->): optimistic state clears badges while transition is in flight
+	ctrl.OnStage2Key(keymap.KeyNext)
+	assert.False(t, host.LastVM.Favorited)
+	assert.False(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorAuto, host.LastVM.ActiveAnchor)
+
+	// First 100ms tick before engine updates ImageID keeps optimistic state (no stale flicker back to img_A)
+	clk.Advance(100 * time.Millisecond)
+	assert.False(t, host.LastVM.Favorited)
+	assert.False(t, host.LastVM.FrameActive)
+
+	// Engine finishes applying img_B (favorited, unframed, bottom-right crop) -> next 100ms tick syncs live badges!
+	mon0B := mon0
+	mon0B.ImageID = "img_B"
+	mon0B.Favorited = true
+	mon0B.FrameActive = false
+	mon0B.ActiveAnchor = keymap.AnchorBottomRight
+	wp.SetMonitors(mon0B, mon1)
+	clk.Advance(100 * time.Millisecond)
+	assert.True(t, host.LastVM.Favorited, "HUD Heart badge must light automatically once Next lands on favorited img_B")
+	assert.False(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorBottomRight, host.LastVM.ActiveAnchor)
+
+	// 4. Fast follow-up key press BEFORE 100ms tick: Prev (<-) lands on locked-frame portrait img_C in 20ms,
+	// then immediate KeyFrame press reconciles LockFrame=true and fires locked-frame toast instead of reprocessing!
+	ctrl.OnStage2Key(keymap.KeyPrev)
+	mon0C := mon0
+	mon0C.ImageID = "img_C"
+	mon0C.Favorited = false
+	mon0C.FrameActive = true
+	mon0C.LockFrame = true
+	mon0C.ActiveAnchor = keymap.AnchorMiddleCenter
+	wp.SetMonitors(mon0C, mon1)
+
+	blockingCalled := false
+	wp.BlockTuning = func(string, int, int) bool {
+		blockingCalled = true
+		return true
+	}
+	ctrl.OnStage2Key(keymap.KeyFrame)
+	assert.False(t, blockingCalled, "immediate KeyFrame must see reconciled LockFrame=true without launching reprocess")
+	assert.True(t, host.LastVM.FrameActive)
+	assert.Equal(t, keymap.AnchorMiddleCenter, host.LastVM.ActiveAnchor)
+	wp.BlockTuning = nil
+
+	// 5. 1-image folder no-op deadline fallback: Block/Next where ImageID remains img_C restores img_C badges after 1.5s
+	ctrl.OnStage2Key(keymap.KeyBlock)
+	assert.False(t, host.LastVM.FrameActive)
+	clk.Advance(pendingImageSyncWindow + 100*time.Millisecond)
+	assert.True(t, host.LastVM.FrameActive, "1-image no-op transition must restore live badges once sync window expires")
+
+	// 6. Unplugged monitor during pending sync cleans up safely without panicking
+	ctrl.OnStage2Key(keymap.KeyDigit2)
+	ctrl.OnStage2Key(keymap.KeyNext)
+	wp.SetMonitors(mon0C) // Monitor 1 unplugged mid-transition
+	clk.Advance(100 * time.Millisecond)
+	ctrl.Close()
 }

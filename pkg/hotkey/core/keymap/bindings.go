@@ -1,37 +1,6 @@
 package keymap
 
-// Stage1Spec defines one global all-displays (and single-monitor) Stage 1 chord.
-type Stage1Spec struct {
-	Action            ActionID
-	Key               PhysicalKey
-	Letter            byte   // Non-zero for printed-letter bindings (resolved per-layout on macOS & AltGr-checked on Windows)
-	WinVK             uint16 // Logical Win32 VK
-	DarwinFallbackKVK uint16 // Fallback Carbon kVK (used directly for arrows or when UCKeyTranslate returns non-Latin)
-	DefaultEnabled    bool
-	FullEditionOnly   bool
-	SingleDisplayOnly bool
-}
-
-// DefaultStage1Specs returns the canonical 11 Stage 1 chords. Single-display-only
-// curation/framing chords (Favorite, Block, Frame) are only registered and executed
-// when exactly 1 display is connected.
-func DefaultStage1Specs() []Stage1Spec {
-	return []Stage1Spec{
-		{Action: ActionNext, Key: KeyNext, WinVK: 0x27, DarwinFallbackKVK: 124, DefaultEnabled: true},
-		{Action: ActionPrev, Key: KeyPrev, WinVK: 0x25, DarwinFallbackKVK: 123, DefaultEnabled: true},
-		{Action: ActionFavorite, Key: KeyFav, WinVK: 0x26, DarwinFallbackKVK: 126, DefaultEnabled: true, SingleDisplayOnly: true},
-		{Action: ActionBlock, Key: KeyBlock, WinVK: 0x28, DarwinFallbackKVK: 125, DefaultEnabled: true, SingleDisplayOnly: true},
-		{Action: ActionFrame, Key: KeyFrame, Letter: 'M', WinVK: 0x4D, DarwinFallbackKVK: 46, DefaultEnabled: true, SingleDisplayOnly: true},
-		{Action: ActionPause, Key: KeyPause, Letter: 'P', WinVK: 0x50, DarwinFallbackKVK: 35, DefaultEnabled: true},
-		{Action: ActionShuffle, Key: KeyShuffle, Letter: 'R', WinVK: 0x52, DarwinFallbackKVK: 15, DefaultEnabled: true},
-		{Action: ActionInfo, Key: KeyInfo, Letter: 'I', WinVK: 0x49, DarwinFallbackKVK: 34, DefaultEnabled: true},
-		{Action: ActionFocusMode, Key: KeyBossMode, Letter: 'Z', WinVK: 0x5A, DarwinFallbackKVK: 6, DefaultEnabled: true, FullEditionOnly: true},
-		{Action: ActionPreferences, Key: KeyPreferences, Letter: 'O', WinVK: 0x4F, DarwinFallbackKVK: 31, DefaultEnabled: true},
-		{Action: ActionSync, Key: KeySync, Letter: 'Y', WinVK: 0x59, DarwinFallbackKVK: 16, DefaultEnabled: true},
-	}
-}
-
-// Stage2TriggerID identifies a validated Stage 2 HUD summon preset.
+// Stage2TriggerID identifies a validated Quick Bar (Stage 2) HUD summon preset.
 type Stage2TriggerID string
 
 const (
@@ -43,7 +12,7 @@ const (
 	TriggerCtrlAltSpace     Stage2TriggerID = "ctrl_alt_space"     // Windows alternate: Ctrl + Alt + Space
 )
 
-// Stage2TriggerPreset describes a user-selectable Stage 2 summon gesture.
+// Stage2TriggerPreset describes a user-selectable Quick Bar summon gesture.
 type Stage2TriggerPreset struct {
 	ID         Stage2TriggerID
 	DisplayKey string

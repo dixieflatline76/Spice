@@ -151,10 +151,16 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 	}
 
 	var respData []struct {
-		ID          string `json:"id"`
-		URL         string `json:"url"`
-		Attribution string `json:"attribution"`
-		ProductURL  string `json:"product_url"`
+		ID             string `json:"id"`
+		URL            string `json:"url"`
+		Attribution    string `json:"attribution"`
+		ProductURL     string `json:"product_url"`
+		Title          string `json:"title"`
+		Artist         string `json:"artist"`
+		Year           string `json:"year"`
+		Description    string `json:"description"`
+		SourceProvider string `json:"source_provider"`
+		SourceID       string `json:"source_id"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
 		return nil, err
@@ -163,12 +169,18 @@ func (p *Provider) FetchImages(ctx context.Context, folderPath string, page int)
 	images := make([]provider.Image, len(respData))
 	for i, d := range respData {
 		images[i] = provider.Image{
-			ID:            fmt.Sprintf("LocalFolder_%s_%s", collectionID, d.ID),
-			Path:          d.URL,
-			Attribution:   d.Attribution,
-			ViewURL:       d.ProductURL,
-			Provider:      ProviderName,
-			SourceQueryID: wallpaper.GenerateQueryID(wallpaper.LocalFolderProviderID + ":" + folderPath),
+			ID:             fmt.Sprintf("LocalFolder_%s_%s", collectionID, d.ID),
+			Path:           d.URL,
+			Attribution:    d.Attribution,
+			ViewURL:        d.ProductURL,
+			Title:          d.Title,
+			Artist:         d.Artist,
+			Year:           d.Year,
+			Description:    d.Description,
+			SourceProvider: d.SourceProvider,
+			SourceID:       d.SourceID,
+			Provider:       ProviderName,
+			SourceQueryID:  wallpaper.GenerateQueryID(wallpaper.LocalFolderProviderID + ":" + folderPath),
 		}
 	}
 	return images, nil
@@ -251,10 +263,14 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schem
 							queries := p.cfg.GetEffectiveQueriesByProvider(p.ID())
 							abstracts := make([]schema.Query, len(queries))
 							for i, q := range queries {
+								displayDesc := q.URL // Show full path for user-browsed folders
+								if wallpaper.IsManagedAICollectionPath(q.URL) && strings.TrimSpace(q.Description) != "" {
+									displayDesc = q.Description
+								}
 								abstracts[i] = schema.Query{
 									ID:             q.ID,
 									URL:            q.URL,
-									Description:    q.URL, // Show full path
+									Description:    displayDesc,
 									Active:         q.Active,
 									Managed:        q.Managed,
 									TargetMonitors: q.TargetMonitors,

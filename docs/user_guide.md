@@ -62,58 +62,65 @@ When two or more displays are connected, Spice adapts its tray menu to your oper
 
 ## Keyboard Shortcuts
 
-Spice v3.1 introduces a two-tier Power Shortcuts system designed for one-handed speed with zero single-modifier app conflicts (`Cmd+Q`, `Cmd+F`, `Alt+Arrow`, and European `AltGr` characters are never hijacked) and **zero macOS Accessibility permissions required** (works seamlessly inside the Mac App Store App Sandbox).
+Spice gives you fast keyboard control through a lightweight **Floating Quick Bar** that pops up on whichever screen your mouse is on—without stealing focus from your active app or conflicting with other apps' shortcuts, and with **zero macOS Accessibility permissions required**.
 
-### Tier 1 — Direct Global Actions (All Displays, or Your Single Display)
-Hold the two bottom-left modifiers (**`Ctrl` + `Alt`** on Windows, **`Control` + `Command`** on macOS) plus an action key. Per-image curation and framing chords (**`↑`**, **`↓`**, **`M`**) are registered and active **only when a single display is connected** (preventing accidental multi-monitor blocking or framing; on multi-display setups, use the Tier 2 Quick Bar).
+> **Upgrading from `v3.0` or earlier?** Starting in `v3.1`, the older direct global shortcuts (`Ctrl+Alt+Arrow`, `⌃⌘Arrow`, etc.) were replaced by the single Floating Quick Bar below so Spice never clashes with other apps or European `AltGr` keys.
 
-| Action | Windows | macOS |
-| :--- | :--- | :--- |
-| **Next Wallpaper** | `Ctrl` + `Alt` + `→` | `⌃` + `⌘` + `→` |
-| **Previous Wallpaper** | `Ctrl` + `Alt` + `←` | `⌃` + `⌘` + `←` |
-| **Add to Favorites** *(1 display only)* | `Ctrl` + `Alt` + `↑` | `⌃` + `⌘` + `↑` |
-| **Delete & Block** *(1 display only)* | `Ctrl` + `Alt` + `↓` | `⌃` + `⌘` + `↓` |
-| **Toggle Virtual Museum Frame** *(1 display only)* | `Ctrl` + `Alt` + `M` | `⌃` + `⌘` + `M` |
-| **Pause / Resume Rotation** | `Ctrl` + `Alt` + `P` | `⌃` + `⌘` + `P` |
-| **Shuffle** | `Ctrl` + `Alt` + `R` | `⌃` + `⌘` + `R` |
-| **Info (Primary Display)** | `Ctrl` + `Alt` + `I` | `⌃` + `⌘` + `I` |
-| **Sync / Detect Displays** | `Ctrl` + `Alt` + `Y` | `⌃` + `⌘` + `Y` |
-| **Focus Mode (Boss Mode)** *(Full Edition)* | `Ctrl` + `Alt` + `Z` | `⌃` + `⌘` + `Z` |
-| **Open Preferences** | `Ctrl` + `Alt` + `O` | `⌃` + `⌘` + `O` |
+### Summoning & Dismissing the Quick Bar
+Summon the floating Quick Bar near the bottom-center of whichever monitor your mouse cursor is on (without stealing focus from your active app or game):
 
-### Tier 2 — Per-Display Quick Bar & 9-Way Crop Grid (Floating HUD)
-Summon the non-activating floating quick bar on the monitor currently under your mouse pointer (without stealing focus from your active app):
-
-* **Windows (default):** Quick tap and release of physical **`Left Ctrl` + `Left Alt`** (`<= 250ms`; ignores right-hand `AltGr`)
+* **Windows (default):** Quick tap and release of physical **`Left Ctrl` + `Left Alt`** (`<= 650ms`; ignores right-hand `AltGr`)
 * **macOS (default):** **`Option` + `Tab`** (`⌥` + `⇥`; zero background polling / zero idle battery impact)
 
-Once the quick bar appears, tap plain single keys with your left hand:
+Once open:
+* **Move to another monitor:** Move your cursor to a different display and trigger the shortcut again to relocate the Quick Bar onto that display (only one Quick Bar is ever open at a time).
+* **Close immediately:** Press **`Space`**, **`Enter`**, or **`Esc`**, re-trigger on the same display, click anywhere outside the bar, switch apps (`Alt+Tab`/`⌘Tab`), or let the bottom Warm Amber countdown bar finish (default `3.5s`, configurable `2.0s`–`5.0s`).
 
-| Key | Action |
-| :--- | :--- |
-| **`Tab`** / **`Shift + Tab`** | Cycle targeted display (pill stays stationary; spatial mini-map highlights the target) |
-| **`1`–`9`** / **`0`** | Jump to Display `1`–`9` (`0` = All Displays) |
-| **`Q W E` / `A S D` / `Z X C`** *(physical position)* | **9-way Crop Anchor Grid** (`S` = Center; keeps its `3×3` shape on QWERTZ & AZERTY) |
-| **`G`** | **Auto** Crop Anchor (Smart Fit / Face Crop) |
-| **`←` / `→`** *(or `V` / `B`)* | Previous / Next wallpaper on targeted display |
-| **`↑` / `↓`** | Favorite / Delete & Block on targeted display |
-| **`F`** or **`M`** | Toggle Virtual Museum Frame on targeted display |
-| **`P` / `R` / `Y`** | Pause / Shuffle / Sync Displays |
-| **`I` / `O` / `H`** | Open Info Page / Open Preferences / Toggle Focus Mode *(closes bar)* |
-| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Commit & close bar immediately *(also auto-closes on outside click, `Alt+Tab`/`⌘Tab`, or after the idle delay — configurable 2.0s–5.0s, default 3.5s)* |
+### Reading the 4 Zones of the Quick Bar (Left to Right)
+
+1. **Spatial Monitor Mini-Map (Left):** Shows your physical display arrangement.
+   * On **`2+` displays**, the Quick Bar opens targeting **`ALL`** (a Warm Amber halo wraps all screens in the mini-map and the top-right badge shows a solid Warm Amber **`ALL`** chip). All-display actions (`←`, `→`, `P`, `R`, `Y`, `H`, `O`) work immediately, while per-wallpaper controls (`3×3` Crop Grid, `G`, `↑`, `↓`, `F`, `I`) are dimmed and safely ignored until you pick a single display.
+   * Press **`Tab`** / **`Shift + Tab`** (or number keys **`1`–`9`**, **`0`** for **`ALL`**) to cycle **`ALL → #1 → #2 → … → ALL`**. When a single display is targeted (the default on `1`-display setups), the mini-map highlights only that screen, the top-right chip switches to an outlined **`#1`** / **`#2`**, and all per-wallpaper controls light up with that display's live state.
+2. **9-Way Crop Anchor Grid + `G` Auto (Center-Left):** Physical **`Q W E` / `A S D` / `Z X C`** keys plus **`G`** (Auto smart crop). Active only when targeting a single display (`#N`); the current crop anchor is highlighted in Warm Amber.
+3. **Directional Arrow Cluster (`← ↑ ↓ →`) (Center-Right):**
+   * **`←` / `→`** *(or left-hand **`V` / `B`**)* — Previous / Next wallpaper on **`ALL`** or `#N`. As you flip through wallpapers while the Quick Bar stays open, the Heart, Frame, and Crop Grid badges automatically sync to the newly displayed image.
+   * **`↑` / `↓`** — Favorite / Delete & Block on the targeted display (`#N` only; dimmed on **`ALL`**).
+4. **Status Badges & Core Action Chips (Right):**
+   * **Top row:** Live vector indicators for **Virtual Frame** (Warm Amber), **Favorite** (Chili Red heart), and **Pause** (Warm Amber), followed by the **`ALL` / `#N`** target chip. *(On `ALL` with mixed pause states, the Pause icon stays unlit until all displays are paused — pressing **`P`** once pauses all displays, and pressing **`P`** again resumes them.)*
+   * **Bottom row:** **`TAB`** (cycle target), **`F`** (toggle Virtual Museum Frame, `#N` only), **`P`** (pause/resume rotation), **`R`** (reshuffle upcoming wallpaper order without replacing the image currently on screen), **`I`** (open image source webpage, `#N` only), and **`H`** (toggle Focus Mode — lights up **Warm Amber** while Focus Mode is active and dims wallpaper controls until you press **`H`** again to exit).
+
+### Quick Bar Key Reference
+
+Once the Quick Bar is open, tap plain single keys:
+
+| Key | Scope | Action |
+| :--- | :--- | :--- |
+| **`Tab`** / **`Shift + Tab`** | `2+` displays | Cycle target **`ALL → #1 → #2 → … → ALL`** (mini-map highlights active target) |
+| **`1`–`9`** / **`0`** | Any | Jump to Display **`1`–`9`** (`0` = **`ALL`** on `2+` displays, `#1` on 1 display) |
+| **`←` / `→`** *(or `V` / `B`)* | `ALL` or `#N` | Previous / Next wallpaper *(live-syncs HUD badges as the new wallpaper loads)* |
+| **`P` / `R` / `Y`** | `ALL` or `#N` | Pause or resume rotation / Reshuffle upcoming queue / Sync displays |
+| **`O` / `H`** | `ALL` or `#N` | Open Preferences / Toggle Focus Mode *(closes bar; **`H`** lights Warm Amber while Focus Mode is active)* |
+| **`Q W E` / `A S D` / `Z X C`** *(physical grid)* | `#N` only | **9-way Crop Anchor Grid** (`S` = Center; preserves `3×3` shape on QWERTZ & AZERTY) |
+| **`G`** | `#N` only | **Auto** Crop Anchor (Smart Fit / Face Crop) |
+| **`↑` / `↓`** | `#N` only | Favorite or unfavorite / Delete & Block current wallpaper |
+| **`F`** or **`M`** | `#N` only | Toggle Virtual Museum Frame |
+| **`I`** | `#N` only | Open Info Page for targeted display *(closes bar)* |
+| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Any | Close Quick Bar immediately *(all actions apply live as you press them)* |
+
+> **Processing Lockout:** While Spice re-renders a Virtual Museum Frame toggle (**`F`**/**`M`**) or Crop Anchor adjustment on a high-resolution image (including when triggered from the **Tune Image** popup), the Quick Bar stays pinned in a dimmed **"Processing, please wait..."** state with a full Warm Amber bar and ignores extra inputs until rendering completes.
 
 ### Customizing Shortcuts
 Open **Preferences → App → Shortcuts** to:
-- Disable all global shortcuts, or disable only the floating per-display quick bar.
-- Choose an alternate **Quick bar trigger** preset (useful inside VMs or if you run a third-party `Option+Tab` window switcher).
+- Enable or disable the floating **Quick bar shortcut**.
+- Choose an alternate **Quick bar trigger** preset (`Tap Left Ctrl + Left Alt`, `Ctrl + Alt + \`, or `Ctrl + Alt + Space` on Windows; `Option + Tab`, `⌃⌥Space`, or `⌃⌘\` on macOS — useful inside VMs or if you run a third-party `Option+Tab` window switcher).
 - Adjust the **Quick bar auto-close delay** (`2.0s`–`5.0s` in `0.5s` increments, default `3.5s`).
-- Toggle **single-display Favorite / Block (`↑`/`↓`)** chords if they conflict with your code editor (automatically omitted when 2+ displays are connected).
+- View the built-in **Quick Bar Key Reference** table directly inside Preferences (works offline without opening a browser).
 
 ---
 
 ## Preferences: App Tab
 
-Open via **Tray → Preferences** or `Ctrl` + `Alt` (Windows) / `Cmd` + `Control` (macOS) + `O`.
+Open via **Tray → Preferences** or summon the Quick Bar and press **`O`**.
 
 The **App** tab controls application-wide behaviour, independent of any wallpaper source. It uses a side navigation bar with three sections: **General** (*Appearance & Language*, *Startup & System*), **Shortcuts** (*Keyboard Shortcuts & Quick Bar*), and **AI & MCP** *(Full Edition)*.
 
@@ -129,11 +136,9 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 | **Enable System Notifications** | General | Toggle desktop toast notifications (e.g., "Paused Play", "Next Wallpaper"). Useful to turn off if they become distracting. |
 | **Enable New Version Check** | General | Spice checks for updates once on startup and once per day. A tray indicator appears when a newer version is available. |
 | **Enable Debug Logging** | General | Write verbose debug entries to the log file for troubleshooting. |
-| **Enable global shortcuts** | Shortcuts | Master switch for all keyboard hotkeys. Disable if the shortcuts conflict with another application. |
-| **Enable per-display quick bar** | Shortcuts | Enable or disable the floating quick bar on the monitor under your pointer for per-display actions and the 9-way crop grid. |
-| **Quick bar trigger** | Shortcuts | Choose how to summon the floating per-display quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
+| **Enable quick bar shortcut** | Shortcuts | Enable or disable the floating quick bar shortcut on the monitor under your pointer for all-display actions, per-display targeting, and the 9-way crop grid. |
+| **Quick bar trigger** | Shortcuts | Choose how to summon the floating quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
 | **Quick bar auto-close delay (sec)** | Shortcuts | Slider (`2.0s`–`5.0s` in `0.5s` steps, default `3.5s`) controlling how long the floating quick bar stays open when idle. |
-| **Enable single-display Favorite and Block chords** | Shortcuts | When only one display is connected, enable direct `↑` / `↓` global chords for Favorite and Block (disable if they conflict with your code editor; automatically omitted on 2+ displays). |
 | **MCP server access** *(Full Edition)* | AI & MCP | Choose whether the built-in MCP server is **Disabled** *(default)*, reachable on **This Machine Only (127.0.0.1)**, or reachable across your **Local Network (0.0.0.0)** for home servers running OpenWebUI, AnythingLLM, or `llama.cpp`. |
 | **MCP port** *(Full Edition)* | AI & MCP | Dedicated TCP port for the MCP server (`1024–65535`, default **`49453`**; port `49452` is reserved for Spice's local browser extension bridge). Shown when MCP access is enabled, along with one-click **Copy Local URL** / **Copy Network URL** buttons. |
 
@@ -161,7 +166,7 @@ Spice includes an intelligent **Activity Gate** that pauses wallpaper rotation a
 
 | Setting | Description |
 | :--- | :--- |
-| **Wallpaper Change Frequency** | A flexible freeform minutes input that determines how often Spice automatically rotates. Type `15` for 15 minutes, or `1440` for daily. Set to `0` to disable automatic rotation entirely (you can still change manually via the tray or hotkeys). |
+| **Wallpaper Change Frequency** | A flexible freeform minutes input that determines how often Spice automatically rotates. Type `15` for 15 minutes, or `1440` for daily. Set to `0` to disable automatic rotation entirely (you can still change manually via the tray or the Quick Bar). |
 | **Cache Size** | How many images to keep on disk. A larger cache means faster display and fewer network requests at startup. Set to *None* to disable caching (images are fetched fresh each time). |
 | **Source Mix** | Control how screen time and cache slots are shared across your active sources (changes apply instantly without re-downloading):<br>• **Balance by Source** *(default)*: Every active source (each museum, Wallhaven, Local Folders) gets equal screen time, no matter how many topics you add to it.<br>• **Balance by Collection**: Every individual folder, search topic, or museum collection gets equal screen time, no matter how many images are inside.<br>• **Combined Pool**: Shuffles all available wallpapers together as one pile, so larger folders and feeds appear more often. |
 | **Smart Fit Mode** | Controls how Spice fits images to your screen — see below. |
@@ -325,7 +330,7 @@ The "Favorites" provider is the heart of Spice's localized content. It acts as a
 - **Deep Integration**: Favorited images preserve their original metadata, so you can still use the "Open in Browser" feature to visit the original source.
 
 **How to Use:**
-- **Adding**: Click the Heart icon in the tray menu or use `Ctrl` + `Alt` + `↑` (Windows) / `⌃` + `⌘` + `↑` (macOS) on single-display setups (or tap `↑` inside the Quick Bar on multi-display setups).
+- **Adding**: Click the Heart icon in the tray menu or summon the Quick Bar, select your display (automatic on 1-display setups, or press `Tab` / `1`–`9` on multi-display setups), and tap **`↑`**.
 - **Managing**: Go to the **Personal** sub-tab to see your library. You can toggle your favorites on/off or clear your entire collection using the **Clear** button.
 - **Quick-Access**: Click the **"❤️ Personal Favorites"** name in the list to immediately open your local favorites folder in the OS file explorer.
 
@@ -334,7 +339,8 @@ Want to use your own photography or personal collection?
 1. Open **Preferences → Wallpaper → Personal**.
 2. Click **Add Folder** to select a directory on your computer using the native OS folder dialog.
 3. Spice will search for high-resolution images (`.jpg`, `.png`, `.webp`) and add them to your rotation.
-4. **Tip**: Click the folder name in the list to open that directory directly in your file explorer.
+4. **AI-Curated Museum Packs (`(AI Added)`):** When you ask an MCP AI assistant to add a recurring classic-art or museum artist collection (e.g., *"Add Renoir paintings to my rotation"*), Spice curates compatible high-resolution artworks across open-access museums (Cleveland Museum of Art, SMK Denmark, Art Institute of Chicago) into a local folder with full curatorial metadata and museum framing, appearing right here as **`<Collection Name> (AI Added)`**. Deleting an `(AI Added)` folder removes its managed directory on disk without touching any of your personal folders.
+5. **Tip**: Click any folder name in the list to open that directory directly in your file explorer.
 
 ---
 
@@ -347,7 +353,7 @@ Spice fully supports any number of connected monitors. Each display is managed i
 When Spice starts, it detects all connected displays automatically. If you connect or disconnect a display while Spice is running:
 
 1. Open **Preferences → Wallpaper → General → Refresh Displays**, or
-2. Use the hotkey `Ctrl` + `Alt` + `Y` (Windows) / `⌃` + `⌘` + `Y` (macOS).
+2. Summon the Quick Bar (**Tap `Left Ctrl + Left Alt`** on Windows / **`Option + Tab`** on macOS) and press **`Y`**.
 
 ### Per-Display Control
 
@@ -382,7 +388,9 @@ The Spice Browser Extension is the ultimate companion for discovery. It bridges 
 Spice is available for all major desktop browsers:
 - **Chrome / Edge / Brave**: Install from the [Chrome Web Store](https://chromewebstore.google.com).
 - **Firefox**: Install from [Firefox AMO](https://addons.mozilla.org).
-- **Safari (macOS)**: Included inside `Spice-Lite-<version>-macos-arm64.dmg` on GitHub Releases as **`Spice Wallpaper Manager Extension.app`** (works with both **Spice Full Edition** from the Mac App Store and **Spice Lite**). Drag **`Spice Wallpaper Manager Extension.app`** into `/Applications`, open it once, and activate it in **Safari → Settings → Extensions**.
+- **Safari (macOS)**:
+  - **Mac App Store (Spice Full Edition)**: Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**. *(If you previously installed the standalone `Spice Wallpaper Manager Extension.app` in v3.0, delete it from `/Applications` so Safari does not list duplicate extensions.)*
+  - **GitHub Releases (Spice Lite DMG)**: Included inside `Spice-Lite-<version>-macos-arm64.dmg` as **`Spice Wallpaper Manager Extension.app`**. Drag it into `/Applications`, open it once, and activate it in **Safari → Settings → Extensions**.
 
 ### Supported Sites
 The extension is pre-tuned for high-resolution discovery on:
@@ -438,9 +446,9 @@ Point any Streamable-HTTP MCP client at your copied URL (`http://127.0.0.1:49453
 | `block_wallpaper` | Delete the current wallpaper on a display, add it to the permanent block list, and advance |
 | `tune_wallpaper` | Toggle the Virtual Museum Frame (`virtual_frame: true/false`) and/or adjust the crop anchor (`auto`, `center`, `top`, `bottom`, `left`, `right`, `top_left`, `top_right`, `bottom_left`, `bottom_right`) |
 | `list_wallpaper_queries` | List configured wallpaper queries and collections (optionally filtered by `provider` or `active_only: true`), including query IDs, `available_search_providers`, removable flags, and pinned displays |
-| `show_wallpaper_now` | Fetch and immediately display **one** matching wallpaper on a display (`display` / `displays`) or all displays **without** saving a permanent query or altering your ongoing rotation mix. Ideal for one-off requests like *"Put a misty pine forest photo on Display 2 right now"* or *"Show me a cyberpunk wallpaper on Display 1"*. Supports `style`, `exclude`, automatic display orientation matching, and full `Tune Image` / `Favorite` / `Block` support while displayed; un-favorited one-shot wallpapers are cleaned up automatically after rotating off screen |
-| `add_wallpaper_query` | Save a recurring wallpaper topic, vibe, or browser URL into Spice's ongoing rotation with automatic capability-based source selection (`provider` defaults to `auto` based on `style`: `photo`, `digital_art`, `anime`, `classic_art`, or pasted URL), negative tag exclusions (`exclude: ["people", "text"]`, automatically routing to exclusion-capable sources like Wallhaven), automatic Pexels orientation matching, pre-flight zero-result verification (so 0-match searches are never saved as dead queries), optional per-display pinning (`displays: [1, 2]`), idempotent re-activation, and optional `show_when_ready: true` immediate display promotion |
-| `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query by `query_id` (built-in museum presets and managed collections are protected from deletion) |
+| `show_wallpaper_now` | Fetch and immediately display **one** matching wallpaper on a display (`display` / `displays`) or all displays **without** saving a permanent query or altering your ongoing rotation mix — including direct high-resolution museum searches across Cleveland Museum of Art, SMK Denmark, and Art Institute of Chicago (with Wikimedia fallback) for `classic_art`. Ideal for one-off requests like *"Put a Renoir painting on Display 1 right now"* or *"Put a misty pine forest photo on Display 2 right now"*. Supports `style`, `exclude`, automatic display orientation matching, and full `Tune Image` / `Favorite` / `Block` support while displayed; because one-shot wallpapers are temporary until the next rotation, favorite any image you want to keep permanently (preserving full museum curatorial metadata in Favorites) |
+| `add_wallpaper_query` | Save a recurring wallpaper topic, vibe, or browser URL into Spice's ongoing rotation with automatic capability-based source selection (`provider` defaults to `auto` based on `style`: `photo`, `digital_art`, `anime`, `classic_art`, or pasted URL). For `classic_art` or museum requests (`cleveland`, `smk`, `artic`), Spice curates compatible high-resolution artworks across open-access museums into an offline-ready **`<Title> (AI Added)`** entry under **Preferences → Wallpaper → Personal → Local Folders** (falling back to Wikimedia Commons if museums have no matches). Also supports negative tag exclusions (`exclude: ["people", "text"]`, routing to Wallhaven), automatic Pexels orientation matching, pre-flight zero-result verification, optional per-display pinning (`displays: [1, 2]`), idempotent re-activation, and optional `show_when_ready: true` immediate display promotion |
+| `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query or `(AI Added)` local collection by `query_id` (built-in museum presets and managed collections are protected from deletion) |
 
-> **Example Prompts:** Try asking your MCP client *"Put a misty pine forest photo on Display 2 right now"* (one-shot via `show_wallpaper_now`, zero saved query clutter), *"I want to see more waterfall landscapes on my displays"* (ongoing collection via `add_wallpaper_query`), *"I want to see only waterfalls, no people"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
+> **Example Prompts:** Try asking your MCP client *"Put a Renoir painting on Display 1 right now"* (one-shot museum lookup via `show_wallpaper_now` — favorite it if you want to keep it!), *"Add Renoir paintings to my rotation"* (curates a multi-museum `Renoir Paintings (AI Added)` Local Folder), *"I want to see only waterfalls, no people"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
 

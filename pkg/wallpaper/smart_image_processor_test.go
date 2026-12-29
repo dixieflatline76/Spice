@@ -207,7 +207,7 @@ func TestSmartImageProcessor_FitImage_Flexibility_DualSafety(t *testing.T) {
 		// Bottom part: High entropy (noise) to attract SmartCrop
 		for y := 750; y < 1000; y++ {
 			for x := 0; x < 1000; x++ {
-				img.Set(x, y, color.RGBA{uint8(x % 255), uint8(y % 255), uint8((x + y) % 255), 255})
+				img.Set(x, y, color.RGBA{uint8(x % 255), uint8(y % 255), uint8((x + y) % 255), 255}) //nolint:gosec // G115: modulo 255 fits in uint8
 			}
 		}
 
@@ -249,7 +249,7 @@ func TestSmartImageProcessor_FitImage_Flexibility_DualSafety(t *testing.T) {
 		// Bottom part: High entropy (noise)
 		for y := 500; y < 800; y++ {
 			for x := 0; x < 1000; x++ {
-				img.Set(x, y, color.RGBA{uint8(x % 255), uint8(y % 255), uint8((x + y) % 255), 255})
+				img.Set(x, y, color.RGBA{uint8(x % 255), uint8(y % 255), uint8((x + y) % 255), 255}) //nolint:gosec // G115: modulo 255 fits in uint8
 			}
 		}
 
@@ -346,7 +346,7 @@ func sampleCenterGreen(img image.Image) uint8 {
 	cx := img.Bounds().Min.X + img.Bounds().Dx()/2
 	cy := img.Bounds().Min.Y + img.Bounds().Dy()/2
 	_, g, _, _ := img.At(cx, cy).RGBA()
-	return uint8(g >> 8) // RGBA returns 16-bit, we want 8-bit
+	return uint8(g >> 8) //nolint:gosec // G115: RGBA returns 16-bit (0..65535), >> 8 fits in uint8
 }
 
 func TestFitImage_CropAnchor_NoFace_ShiftsOutput(t *testing.T) {

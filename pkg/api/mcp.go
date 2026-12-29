@@ -87,12 +87,12 @@ type MCPQueryListSnapshot struct {
 
 // MCPAddQueryRequest specifies a natural-language or URL query to add to a search-capable provider.
 type MCPAddQueryRequest struct {
-	Provider      string   `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice selects the best capable source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, or wikimedia."`
-	Query         string   `json:"query" jsonschema:"Concise 1-2 core positive subject keywords (e.g. 'waterfall', 'cyberpunk neon', 'misty pine forest') or a browser URL. Put negative exclusions in exclude rather than writing long multi-word sentences."`
+	Provider      string   `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice selects the best capable source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, wikimedia, cleveland, smk, or artic."`
+	Query         string   `json:"query" jsonschema:"Concise 1-2 core positive subject keywords (e.g. 'waterfall', 'Renoir', 'cyberpunk neon', 'misty pine forest') or a browser URL. Put negative exclusions in exclude rather than writing long multi-word sentences."`
 	Exclude       []string `json:"exclude,omitempty" jsonschema:"Optional negative subjects/tags to exclude when the user says 'no X' or 'without Y' (e.g. ['people', 'text', 'cars']). Automatically routes to an exclusion-capable source."`
-	Style         string   `json:"style,omitempty" jsonschema:"Optional visual medium when provider is omitted/auto: photo (real-world photography), digital_art (widescreen/ultrawide wallpapers, sci-fi, abstract, gaming), anime (anime/manga art), or classic_art (historical paintings, prints, landmarks)."`
+	Style         string   `json:"style,omitempty" jsonschema:"Optional visual medium when provider is omitted/auto: photo (real-world photography), digital_art (widescreen/ultrawide wallpapers, sci-fi, abstract, gaming), anime (anime/manga art), or classic_art (historical museum paintings, prints, fine art)."`
 	ShowWhenReady bool     `json:"show_when_ready,omitempty" jsonschema:"Set true ONLY when the user asks to put/show the new topic on screen right now; leave false when adding to their rotation mix. When true, targeted displays update automatically as soon as the first compatible wallpaper downloads (do NOT call control_rotation next right now)."`
-	Description   string   `json:"description,omitempty" jsonschema:"Optional label shown in Spice Preferences."`
+	Description   string   `json:"description,omitempty" jsonschema:"Optional human-friendly collection title shown in Spice Preferences (e.g. 'Renoir Paintings', 'Dutch Golden Age', 'Misty Pine Forests'). Choose a clear, natural title matching the user's request."`
 	Displays      []int    `json:"displays,omitempty" jsonschema:"Optional 1-based display numbers to pin (e.g. [1]); omit or [] for All Displays."`
 	Active        *bool    `json:"active,omitempty" jsonschema:"Activate and start fetching immediately (default true)."`
 	Sorting       string   `json:"sorting,omitempty" jsonschema:"Wallhaven sort: favorites (default, all-time), toplist, random, date_added, views, or relevance."`
@@ -113,7 +113,7 @@ type MCPManageQueryRequest struct {
 // MCPShowWallpaperRequest specifies a one-shot natural-language or URL wallpaper request
 // to display immediately without saving a permanent query to Spice's rotation config.
 type MCPShowWallpaperRequest struct {
-	Provider      string   `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice selects the best capable source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, or wikimedia."`
+	Provider      string   `json:"provider,omitempty" jsonschema:"Optional source override: auto (default — Spice selects the best capable source automatically; leave omitted unless the user explicitly names a site), wallhaven, pexels, wikimedia, cleveland, smk, or artic."`
 	Query         string   `json:"query" jsonschema:"Concise 1-2 core positive subject keywords (e.g. 'cyberpunk neon', 'misty pine forest', 'waterfall') or a direct wallpaper page URL. Put negative exclusions in exclude."`
 	Exclude       []string `json:"exclude,omitempty" jsonschema:"Optional negative subjects/tags to exclude when the user says 'no X' or 'without Y' (e.g. ['people', 'text']). Automatically routes to an exclusion-capable source."`
 	Style         string   `json:"style,omitempty" jsonschema:"Optional visual medium when provider is omitted/auto: photo, digital_art, anime, or classic_art."`
@@ -336,7 +336,7 @@ func (s *Server) EnableMCP(ctrl MCPWallpaperController) {
 
 	mcp.AddTool(mcpServer, &mcp.Tool{
 		Name:        "show_wallpaper_now",
-		Description: "Find and immediately display ONE matching wallpaper right now on a specific display or all displays WITHOUT saving a permanent query or altering future rotation collections. Call this when the user asks to see, put, or show A wallpaper right now (one-off/singular intent: 'put a misty pine forest photo on Display 2 right now', 'show me a cyberpunk wallpaper on Display 1'). Use 1-2 concise core keywords in query, put any 'no X / without Y' terms in exclude, and leave provider omitted (auto).",
+		Description: "Find and immediately display ONE matching wallpaper right now on a specific display or all displays WITHOUT saving a permanent query or altering future rotation collections (including direct museum searches for classic_art). Call this when the user asks to see, put, or show A wallpaper right now (one-off/singular intent: 'put a Renoir painting on Display 1 right now', 'show me a cyberpunk wallpaper'). Always remind the user that this one-shot image is temporary until the next rotation and they can favorite it (favorite_wallpaper) to keep it permanently. Use 1-2 concise core keywords in query, put any 'no X / without Y' terms in exclude, and leave provider omitted (auto).",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MCPShowWallpaperRequest) (*mcp.CallToolResult, any, error) {
 		if !ctrl.IsMCPAllowed() {
 			return mcpErrorResult("MCP server requires Spice Full Edition"), nil, nil

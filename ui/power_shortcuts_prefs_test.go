@@ -37,15 +37,21 @@ func (stubPrefsPlugin) CreatePrefsSchema(setting.SettingsManager) *schema.TabsSc
 func TestSpiceApp_IsDarkTheme(t *testing.T) {
 	var nilApp *SpiceApp
 	assert.True(t, nilApp.IsDarkTheme())
+	nilApp.syncDarkThemeCache()
 
 	emptyApp := &SpiceApp{}
 	assert.True(t, emptyApp.IsDarkTheme())
+	emptyApp.syncDarkThemeCache()
 
 	a := test.NewApp()
 	defer a.Quit()
 	sa := &SpiceApp{App: a}
-	// Just assert it runs cleanly against a live Fyne test app without panicking
-	_ = sa.IsDarkTheme()
+	// First call populates atomic cache; second call hits the lock-free cached fast path
+	first := sa.IsDarkTheme()
+	second := sa.IsDarkTheme()
+	assert.Equal(t, first, second)
+	sa.syncDarkThemeCache()
+	assert.Equal(t, first, sa.IsDarkTheme())
 }
 
 func TestStage2TriggerLabel_AllPresetsLocalized(t *testing.T) {
@@ -88,37 +94,30 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 		appCfg.SetTheme("System")
 		appCfg.SetDebugLoggingEnabled(false)
 		utilLog.SetDebugEnabled(false)
-		wp.SetShortcutsDisabled(false)
-		wp.SetPowerHUDEnabled(true)
+		wp.SetQuickBarShortcutEnabled(true)
 		wp.SetStage2TriggerPreset("")
 		wp.SetPowerHUDTimeoutSeconds(wallpaper.DefaultPowerHUDTimeoutSeconds)
-		wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), true)
-		wp.SetTier1ActionEnabled(string(keymap.ActionBlock), true)
 	})
 
-	wp.SetShortcutsDisabled(false)
-	wp.SetPowerHUDEnabled(true)
+	wp.SetQuickBarShortcutEnabled(true)
 	wp.SetPowerHUDTimeoutSeconds(wallpaper.DefaultPowerHUDTimeoutSeconds)
-	wp.SetTier1ActionEnabled(string(keymap.ActionFavorite), true)
-	wp.SetTier1ActionEnabled(string(keymap.ActionBlock), true)
 
 	sm := sa.rebuildPreferencesContent("App", false)
 	require.NotNil(t, sm)
 
-	// Legacy Museum Frame global checkbox must be gone
-	_, hasLegacyFrame := sm.allWidgets["enableStage1Frame"]
-	assert.False(t, hasLegacyFrame, "redundant enableStage1Frame checkbox must not exist")
+	// Legacy Stage 1 checkboxes must be gone
+	for _, legacyKey := range []string{"enableShortcuts", "enablePowerHUD", "enableStage1Curate", "enableStage1Frame"} {
+		_, exists := sm.allWidgets[legacyKey]
+		assert.False(t, exists, "legacy shortcut checkbox %q must not exist", legacyKey)
+	}
 
-	enableShortcuts, ok := sm.allWidgets["enableShortcuts"].(*widget.Check)
-	require.True(t, ok)
-	enablePowerHUD, ok := sm.allWidgets["enablePowerHUD"].(*widget.Check)
+	enableQuickBar, ok := sm.allWidgets["enableQuickBar"].(*widget.Check)
 	require.True(t, ok)
 	triggerSelect, ok := sm.allWidgets["stage2TriggerPreset"].(*widget.Select)
 	require.True(t, ok)
 	slider, ok := sm.allWidgets["powerHUDTimeout"].(*widget.Slider)
 	require.True(t, ok)
-	curateCheck, ok := sm.allWidgets["enableStage1Curate"].(*widget.Check)
-	require.True(t, ok)
+	assert.NotNil(t, sm.allWidgets["shortcutsLink"], "offline shortcut reference section must include View all shortcuts link")
 
 	assert.Equal(t, 2.0, slider.Min)
 	assert.Equal(t, 5.0, slider.Max)
@@ -127,63 +126,50 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 	assert.False(t, slider.Disabled())
 	assert.True(t, sm.applyButton.Disabled())
 
-	// EnabledIf dependencies: disabling Power HUD disables trigger dropdown & timeout slider
-	enablePowerHUD.SetChecked(false)
+	// EnabledIf dependencies: disabling enableQuickBar disables trigger dropdown & timeout slider
+	enableQuickBar.SetChecked(false)
 	assert.True(t, slider.Disabled())
 	assert.True(t, triggerSelect.Disabled())
-	assert.False(t, curateCheck.Disabled())
 
-	// Disabling master shortcuts switch disables Power HUD, trigger, slider, AND single-display curate
-	enablePowerHUD.SetChecked(true)
+	// Re-enabling enableQuickBar restores baseline (Apply disabled again)
+	enableQuickBar.SetChecked(true)
 	assert.False(t, slider.Disabled())
-	enableShortcuts.SetChecked(false)
-	assert.True(t, enablePowerHUD.Disabled())
-	assert.True(t, triggerSelect.Disabled())
-	assert.True(t, slider.Disabled())
-	assert.True(t, curateCheck.Disabled())
-
-	// Re-enabling master shortcuts restores baseline (Apply disabled again)
-	enableShortcuts.SetChecked(true)
-	assert.False(t, slider.Disabled())
+	assert.False(t, triggerSelect.Disabled())
 	assert.True(t, sm.applyButton.Disabled())
 
-	// Dragging timeout slider and toggling single-display curate stages changes without early Config mutation
+	// Dragging timeout slider stages changes without early Config mutation
 	slider.SetValue(4.5)
 	require.NotNil(t, slider.OnChangeEnded)
 	slider.OnChangeEnded(4.5)
-	curateCheck.SetChecked(false)
 
 	assert.Equal(t, 3.5, wp.GetPowerHUDTimeoutSeconds(), "must not mutate Config before Apply")
-	assert.True(t, wp.IsTier1ActionEnabled(string(keymap.ActionFavorite)), "must not mutate Config before Apply")
 	assert.False(t, sm.applyButton.Disabled())
 
-	// Reverting slider to baseline while curate is also reverted disables Apply
+	// Reverting slider to baseline disables Apply
 	slider.SetValue(3.5)
 	slider.OnChangeEnded(3.5)
-	curateCheck.SetChecked(true)
 	assert.True(t, sm.applyButton.Disabled())
 
-	// Stage 4.5s + curate=false and tap Apply Changes -> persists to real Config
+	// Stage 4.5s and tap Apply Changes -> persists to real Config
 	slider.SetValue(4.5)
 	slider.OnChangeEnded(4.5)
-	curateCheck.SetChecked(false)
 	test.Tap(sm.applyButton)
 
 	assert.Equal(t, 4.5, wp.GetPowerHUDTimeoutSeconds())
-	assert.False(t, wp.IsTier1ActionEnabled(string(keymap.ActionFavorite)))
-	assert.False(t, wp.IsTier1ActionEnabled(string(keymap.ActionBlock)))
 
-	// Exercise remaining App tab ApplyFuncs (shortcuts, trigger, notifications, update check, theme, debug, language)
+	// Exercise remaining App tab ApplyFuncs (quick bar toggle, trigger, notifications, update check, theme, debug, language)
 	sm.applyFuncs["enableNotifications"](false)
 	assert.False(t, appCfg.GetAppNotificationsEnabled())
 	sm.applyFuncs["enableUpdateCheck"](false)
 	assert.False(t, appCfg.GetUpdateCheckEnabled())
 	sm.applyFuncs["stage2TriggerPreset"](-1) // out-of-bounds guard
 	sm.applyFuncs["stage2TriggerPreset"](0)
-	sm.applyFuncs["enablePowerHUD"](false)
-	assert.False(t, wp.IsPowerHUDEnabled())
-	sm.applyFuncs["enableShortcuts"](false)
+	sm.applyFuncs["enableQuickBar"](false)
+	assert.False(t, wp.IsQuickBarShortcutEnabled())
 	assert.True(t, wp.GetShortcutsDisabled())
+	assert.False(t, wp.IsPowerHUDEnabled())
+	sm.applyFuncs["enableQuickBar"](true)
+	assert.True(t, wp.IsQuickBarShortcutEnabled())
 	sm.applyFuncs["theme"](-1) // out-of-bounds guard
 	sm.applyFuncs["theme"](1)  // Dark
 	sm.applyFuncs["theme"](2)  // Light

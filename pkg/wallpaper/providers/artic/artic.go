@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,7 +53,8 @@ type Provider struct {
 var aicRateLimitMu sync.Mutex // AIC requires single-threaded access for scraping
 
 type aicSerializedRoundTripper struct {
-	next http.RoundTripper
+	next  http.RoundTripper
+	delay time.Duration
 }
 
 func (t *aicSerializedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -60,11 +62,16 @@ func (t *aicSerializedRoundTripper) RoundTrip(req *http.Request) (*http.Response
 	// No defer Unlock here! We unlock when the body is closed.
 
 	// Politeness delay
-	select {
-	case <-req.Context().Done():
+	if t.delay > 0 {
+		select {
+		case <-req.Context().Done():
+			aicRateLimitMu.Unlock()
+			return nil, req.Context().Err()
+		case <-time.After(t.delay):
+		}
+	} else if err := req.Context().Err(); err != nil {
 		aicRateLimitMu.Unlock()
-		return nil, req.Context().Err()
-	case <-time.After(1500 * time.Millisecond):
+		return nil, err
 	}
 
 	resp, err := t.next.RoundTrip(req)
@@ -117,7 +124,8 @@ func NewProvider(cfg *wallpaper.Config, httpClient *http.Client) *Provider {
 		// Since requests are serialized and delayed by 1.5s, a backed-up queue can take minutes.
 		Timeout: 300 * time.Second,
 		Transport: &aicSerializedRoundTripper{
-			next: next,
+			next:  next,
+			delay: 1500 * time.Millisecond,
 		},
 	}
 
@@ -127,6 +135,16 @@ func NewProvider(cfg *wallpaper.Config, httpClient *http.Client) *Provider {
 		idCache:    make(map[string][]int),
 	}
 	return p
+}
+
+// SetTestPolitenessDelay overrides the serialized round-tripper delay in hermetic unit tests.
+func (p *Provider) SetTestPolitenessDelay(d time.Duration) {
+	if p == nil || p.httpClient == nil {
+		return
+	}
+	if rt, ok := p.httpClient.Transport.(*aicSerializedRoundTripper); ok {
+		rt.delay = d
+	}
 }
 
 func (p *Provider) ID() string {
@@ -185,6 +203,14 @@ func (p *Provider) ParseURL(webURL string) (string, error) {
 }
 
 func (p *Provider) FetchImages(ctx context.Context, query string, page int) ([]provider.Image, error) {
+	// Dynamic single-GET Elasticsearch search (never falls back to curated highlights on error or 0 hits)
+	if strings.HasPrefix(query, "search:") {
+		return p.fetchDynamicSearch(ctx, strings.TrimPrefix(query, "search:"), page)
+	}
+	if strings.HasPrefix(query, "object:") && page > 1 {
+		return nil, nil
+	}
+
 	ids, err := p.resolveQueryToIDs(ctx, query)
 	if err != nil {
 		return nil, err
@@ -299,9 +325,68 @@ func (p *Provider) resolveQueryToIDs(ctx context.Context, query string) ([]int, 
 	return ids, nil
 }
 
-func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.Image, error) {
-	url := fmt.Sprintf("%s/artworks/%d?fields=id,title,artist_display,date_display,short_description,medium_display,image_id,thumbnail", APIBaseURL, id)
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+type aicArtworkData struct {
+	ID               int    `json:"id"`
+	Title            string `json:"title"`
+	ArtistDisplay    string `json:"artist_display"`
+	DateDisplay      string `json:"date_display"`
+	ShortDescription string `json:"short_description"`
+	MediumDisplay    string `json:"medium_display"`
+	ImageID          string `json:"image_id"`
+	Thumbnail        struct {
+		Width  int `json:"width"`
+		Height int `json:"height"`
+	} `json:"thumbnail"`
+}
+
+func (p *Provider) artworkDataToImage(d aicArtworkData) *provider.Image {
+	if d.ImageID == "" {
+		return nil // No image available
+	}
+
+	// Select AIC's highest allowlisted public IIIF tier:
+	// - High-res landscapes (nativeW > nativeH && nativeH >= 3000) use ",3000" (height=3000),
+	//   yielding 3800-5000+ px widths allowed by www.artic.edu/iiif/2 without triggering HTTP 403.
+	// - All other artworks use "3000," (width=3000, clamped by AIC to native/3000 box).
+	imgURL, effW, effH := buildAICMasterIIIF(d.ImageID, d.Thumbnail.Width, d.Thumbnail.Height)
+
+	shortDesc := provider.CleanMetadataText(d.ShortDescription, 420)
+	medDesc := provider.CleanMetadataText(d.MediumDisplay, 120)
+	desc := shortDesc
+	if shortDesc != "" && medDesc != "" {
+		desc = provider.CleanMetadataText(shortDesc+" ("+medDesc+")", 500)
+	} else if desc == "" {
+		desc = medDesc
+	}
+
+	return &provider.Image{
+		ID:          fmt.Sprintf("%d", d.ID),
+		Path:        imgURL,
+		ViewURL:     fmt.Sprintf("https://www.artic.edu/artworks/%d", d.ID),
+		Attribution: d.ArtistDisplay,
+		Title:       d.Title,
+		Artist:      provider.CleanMetadataText(strings.ReplaceAll(d.ArtistDisplay, "\n", ", "), 200),
+		Year:        d.DateDisplay,
+		Description: desc,
+		Provider:    p.ID(),
+		FileType:    "image/jpeg",
+		Width:       effW,
+		Height:      effH,
+	}
+}
+
+func (p *Provider) fetchDynamicSearch(ctx context.Context, rawTerm string, page int) ([]provider.Image, error) {
+	term := strings.TrimSpace(rawTerm)
+	if term == "" {
+		return nil, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	searchURL := fmt.Sprintf("%s/artworks/search?q=%s&query[term][is_public_domain]=true&fields=id,title,artist_display,date_display,short_description,medium_display,image_id,thumbnail&limit=20&page=%d",
+		APIBaseURL, url.QueryEscape(term), page)
+
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -317,58 +402,50 @@ func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.I
 	}
 
 	var result struct {
-		Data struct {
-			ID               int    `json:"id"`
-			Title            string `json:"title"`
-			ArtistDisplay    string `json:"artist_display"`
-			DateDisplay      string `json:"date_display"`
-			ShortDescription string `json:"short_description"`
-			MediumDisplay    string `json:"medium_display"`
-			ImageID          string `json:"image_id"`
-			Thumbnail        struct {
-				Width  int `json:"width"`
-				Height int `json:"height"`
-			} `json:"thumbnail"`
-		} `json:"data"`
+		Data []aicArtworkData `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, err
+	}
+	if len(result.Data) == 0 {
+		return nil, nil
+	}
+
+	images := make([]provider.Image, 0, len(result.Data))
+	for _, item := range result.Data {
+		if img := p.artworkDataToImage(item); img != nil {
+			images = append(images, *img)
+		}
+	}
+	return images, nil
+}
+
+func (p *Provider) fetchArtworkDetails(ctx context.Context, id int) (*provider.Image, error) {
+	apiURL := fmt.Sprintf("%s/artworks/%d?fields=id,title,artist_display,date_display,short_description,medium_display,image_id,thumbnail", APIBaseURL, id)
+	req, err := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	}
+
+	var result struct {
+		Data aicArtworkData `json:"data"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
 
-	if result.Data.ImageID == "" {
-		return nil, nil // No image available
-	}
-
-	// Select AIC's highest allowlisted public IIIF tier:
-	// - High-res landscapes (nativeW > nativeH && nativeH >= 3000) use ",3000" (height=3000),
-	//   yielding 3800-5000+ px widths allowed by www.artic.edu/iiif/2 without triggering HTTP 403.
-	// - All other artworks use "3000," (width=3000, clamped by AIC to native/3000 box).
-	imgURL, effW, effH := buildAICMasterIIIF(result.Data.ImageID, result.Data.Thumbnail.Width, result.Data.Thumbnail.Height)
-
-	shortDesc := provider.CleanMetadataText(result.Data.ShortDescription, 420)
-	medDesc := provider.CleanMetadataText(result.Data.MediumDisplay, 120)
-	desc := shortDesc
-	if shortDesc != "" && medDesc != "" {
-		desc = provider.CleanMetadataText(shortDesc+" ("+medDesc+")", 500)
-	} else if desc == "" {
-		desc = medDesc
-	}
-
-	return &provider.Image{
-		ID:          fmt.Sprintf("%d", result.Data.ID),
-		Path:        imgURL,
-		ViewURL:     fmt.Sprintf("https://www.artic.edu/artworks/%d", result.Data.ID),
-		Attribution: result.Data.ArtistDisplay,
-		Title:       result.Data.Title,
-		Artist:      provider.CleanMetadataText(strings.ReplaceAll(result.Data.ArtistDisplay, "\n", ", "), 200),
-		Year:        result.Data.DateDisplay,
-		Description: desc,
-		Provider:    p.ID(),
-		FileType:    "image/jpeg",
-		Width:       effW,
-		Height:      effH,
-	}, nil
+	return p.artworkDataToImage(result.Data), nil
 }
 
 func (p *Provider) EnrichImage(ctx context.Context, img provider.Image) (provider.Image, error) {

@@ -593,7 +593,39 @@ func TestMigrateOldFavoritesAndFallbacks(t *testing.T) {
 
 	// Exercise corrupted metadata.json self-healing in updateFavoriteMetadata
 	require.NoError(t, os.WriteFile(filepath.Join(newFavDir, "metadata.json"), []byte("{not-valid-json"), 0644))
-	require.NoError(t, p.updateFavoriteMetadata(newFavDir, "migrated_1.jpg", "Artist", "https://example.org"))
+	require.NoError(t, p.updateFavoriteMetadata(newFavDir, "migrated_1.jpg", provider.Image{
+		Provider:       "LocalFolder",
+		SourceProvider: "ClevelandMuseum",
+		SourceID:       "ClevelandMuseum_135428",
+		Attribution:    "Artist",
+		ViewURL:        "https://example.org",
+		Title:          "Romaine Lacaux",
+		Artist:         "Pierre-Auguste Renoir",
+		Year:           "1864",
+		Description:    "Oil on canvas.",
+	}))
+
+	// Verify rich metadata persisted into metadata.json
+	rawMeta, err := os.ReadFile(filepath.Join(newFavDir, "metadata.json"))
+	require.NoError(t, err)
+	assert.Contains(t, string(rawMeta), `"source_provider": "ClevelandMuseum"`)
+	assert.Contains(t, string(rawMeta), `"source_id": "ClevelandMuseum_135428"`)
+	assert.Contains(t, string(rawMeta), `"title": "Romaine Lacaux"`)
+	assert.Contains(t, string(rawMeta), `"artist": "Pierre-Auguste Renoir"`)
+	assert.Contains(t, string(rawMeta), `"year": "1864"`)
+	assert.Contains(t, string(rawMeta), `"description": "Oil on canvas."`)
+
+	// Verify resolveSourcePath resolves .webp Masters too
+	dlDir := filepath.Join(filepath.Dir(newFavDir), "wallpaper_downloads")
+	require.NoError(t, os.MkdirAll(dlDir, 0755))
+	webpMaster := filepath.Join(dlDir, "ClevelandMuseum_999.webp")
+	require.NoError(t, os.WriteFile(webpMaster, []byte("RIFFwebp"), 0644))
+	resolvedPath, resolvedName := p.resolveSourcePath(provider.Image{
+		ID:       "ClevelandMuseum_999",
+		FilePath: filepath.Join(dlDir, "fitted", "quality", "standard", "1920x1080", "ClevelandMuseum_999.jpg"),
+	})
+	assert.Equal(t, webpMaster, resolvedPath)
+	assert.Equal(t, "ClevelandMuseum_999.webp", resolvedName)
 
 	// Exercise FetchImages error branches (non-200 and malformed JSON)
 	statusCode := http.StatusInternalServerError

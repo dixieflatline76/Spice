@@ -353,7 +353,7 @@ func (p *Provider) resolveSourcePath(img provider.Image) (string, string) {
 			candidateDirs = append(candidateDirs, filepath.Join(workDir, "wallpaper_downloads"))
 		}
 
-		exts := []string{".jpg", ".jpeg", ".png"}
+		exts := []string{".jpg", ".jpeg", ".png", ".webp"}
 		if curExt := strings.ToLower(filepath.Ext(img.FilePath)); curExt != "" {
 			exts = append([]string{curExt}, exts...)
 		}
@@ -390,7 +390,7 @@ func (p *Provider) addFavoriteInternal(img provider.Image) {
 		return
 	}
 
-	if err := p.updateFavoriteMetadata(favDir, filename, img.Attribution, img.ViewURL); err != nil {
+	if err := p.updateFavoriteMetadata(favDir, filename, img); err != nil {
 		log.Printf("Failed to update favorites metadata: %v", err)
 	}
 }
@@ -489,7 +489,7 @@ func (p *Provider) copyFile(src, dest string) error {
 	return nil
 }
 
-func (p *Provider) updateFavoriteMetadata(favDir, filename, attribution, productURL string) error {
+func (p *Provider) updateFavoriteMetadata(favDir, filename string, img provider.Image) error {
 	metaFile := filepath.Join(favDir, "metadata.json")
 	var meta map[string]interface{}
 
@@ -512,10 +512,29 @@ func (p *Provider) updateFavoriteMetadata(favDir, filename, attribution, product
 		filesMeta = make(map[string]interface{})
 	}
 
-	filesMeta[filename] = map[string]string{
-		"attribution": attribution,
-		"product_url": productURL,
+	entry := map[string]string{
+		"attribution": img.Attribution,
+		"product_url": img.ViewURL,
 	}
+	if strings.TrimSpace(img.Title) != "" {
+		entry["title"] = img.Title
+	}
+	if strings.TrimSpace(img.Artist) != "" {
+		entry["artist"] = img.Artist
+	}
+	if strings.TrimSpace(img.Year) != "" {
+		entry["year"] = img.Year
+	}
+	if strings.TrimSpace(img.Description) != "" {
+		entry["description"] = img.Description
+	}
+	if srcProv := strings.TrimSpace(img.EffectiveProvider()); srcProv != "" && srcProv != ProviderName {
+		entry["source_provider"] = srcProv
+	}
+	if srcID := strings.TrimSpace(img.EffectiveSourceID()); srcID != "" {
+		entry["source_id"] = srcID
+	}
+	filesMeta[filename] = entry
 	meta["files"] = filesMeta
 
 	data, err := json.MarshalIndent(meta, "", "  ")
@@ -635,10 +654,16 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 	}
 
 	var respData []struct {
-		ID          string `json:"id"`
-		URL         string `json:"url"`
-		Attribution string `json:"attribution"`
-		ProductURL  string `json:"product_url"`
+		ID             string `json:"id"`
+		URL            string `json:"url"`
+		Attribution    string `json:"attribution"`
+		ProductURL     string `json:"product_url"`
+		Title          string `json:"title"`
+		Artist         string `json:"artist"`
+		Year           string `json:"year"`
+		Description    string `json:"description"`
+		SourceProvider string `json:"source_provider"`
+		SourceID       string `json:"source_id"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&respData); err != nil {
 		return nil, err
@@ -647,13 +672,19 @@ func (p *Provider) FetchImages(ctx context.Context, apiURL string, page int) ([]
 	images := make([]provider.Image, len(respData))
 	for i, d := range respData {
 		images[i] = provider.Image{
-			ID:            d.ID,
-			Path:          d.URL, // Map local API 'url' to 'Path' (download)
-			Attribution:   d.Attribution,
-			ViewURL:       d.ProductURL, // Map local API 'product_url' to 'ViewURL'
-			Provider:      ProviderName,
-			SourceQueryID: wallpaper.FavoritesQueryID,
-			IsFavorited:   true, // Images from the Favorites provider are, by definition, favorites
+			ID:             d.ID,
+			Path:           d.URL, // Map local API 'url' to 'Path' (download)
+			Attribution:    d.Attribution,
+			ViewURL:        d.ProductURL, // Map local API 'product_url' to 'ViewURL'
+			Title:          d.Title,
+			Artist:         d.Artist,
+			Year:           d.Year,
+			Description:    d.Description,
+			SourceProvider: d.SourceProvider,
+			SourceID:       d.SourceID,
+			Provider:       ProviderName,
+			SourceQueryID:  wallpaper.FavoritesQueryID,
+			IsFavorited:    true, // Images from the Favorites provider are, by definition, favorites
 		}
 	}
 	return images, nil

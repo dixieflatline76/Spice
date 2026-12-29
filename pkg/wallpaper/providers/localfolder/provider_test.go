@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -99,10 +100,16 @@ func TestFetchImages(t *testing.T) {
 		}
 		resp := []map[string]string{
 			{
-				"id":          "image1",
-				"url":         "http://localhost/local/local_folders/abc/assets/image1.jpg",
-				"attribution": "User",
-				"product_url": "",
+				"id":              "image1",
+				"url":             "http://localhost/local/local_folders/abc/assets/image1.jpg",
+				"attribution":     "Pierre-Auguste Renoir - Romaine Lacaux",
+				"product_url":     "https://www.clevelandart.org/art/1942.1065",
+				"title":           "Romaine Lacaux",
+				"artist":          "Pierre-Auguste Renoir",
+				"year":            "1864",
+				"description":     "Oil on canvas.",
+				"source_provider": "ClevelandMuseum",
+				"source_id":       "ClevelandMuseum_135428",
 			},
 		}
 		_ = json.NewEncoder(w).Encode(resp)
@@ -119,6 +126,54 @@ func TestFetchImages(t *testing.T) {
 	require.Len(t, images, 1)
 	assert.Equal(t, fmt.Sprintf("LocalFolder_%s_image1", collectionID), images[0].ID)
 	assert.Equal(t, ProviderName, images[0].Provider)
+	assert.Equal(t, "Romaine Lacaux", images[0].Title)
+	assert.Equal(t, "Pierre-Auguste Renoir", images[0].Artist)
+	assert.Equal(t, "1864", images[0].Year)
+	assert.Equal(t, "Oil on canvas.", images[0].Description)
+	assert.Equal(t, "ClevelandMuseum", images[0].SourceProvider)
+	assert.Equal(t, "ClevelandMuseum_135428", images[0].SourceID)
+	assert.Equal(t, "ClevelandMuseum", images[0].EffectiveProvider())
+	assert.Equal(t, "ClevelandMuseum_135428", images[0].EffectiveSourceID())
+	assert.Equal(t, "https://www.clevelandart.org/art/1942.1065", images[0].ViewURL)
+}
+
+func TestCreateQueryPanel_DisplaysFriendlyTitleOnlyForManagedAICollections(t *testing.T) {
+	aiRoot := filepath.Join(t.TempDir(), wallpaper.AICollectionsDirName)
+	restore := wallpaper.SetAICollectionsRootDirForTest(aiRoot)
+	defer restore()
+
+	userDir := filepath.Join(t.TempDir(), "MyPersonalWallpapers")
+	aiDir := filepath.Join(aiRoot, "renoir_a1b2c3d4")
+
+	cfg := &wallpaper.Config{Preferences: &lfMemPrefs{}}
+	cfg.SetEditionPolicy(wallpaper.EditionPolicy{Lite: false})
+	_, err := cfg.AddLocalFolderQuery("ShortLabelIgnoredForUserFolder", userDir, true)
+	require.NoError(t, err)
+	_, err = cfg.AddLocalFolderQuery("Renoir Paintings (AI Added)", aiDir, true)
+	require.NoError(t, err)
+
+	p := NewProvider(cfg)
+	panel := p.CreateQueryPanel(nil, "")
+	require.NotNil(t, panel)
+
+	var found bool
+	for _, item := range panel.Sections[0].Items {
+		if qli, ok := item.(schema.QueryListItem); ok {
+			found = true
+			rows := qli.GetQueries()
+			require.Len(t, rows, 2)
+			byURL := make(map[string]schema.Query, len(rows))
+			for _, r := range rows {
+				byURL[r.URL] = r
+			}
+			assert.Equal(t, userDir, byURL[userDir].Description, "User-browsed local folder must continue showing its full path")
+			assert.Equal(t, "Renoir Paintings (AI Added)", byURL[aiDir].Description, "Managed AI collection must show its friendly title")
+			u := qli.GetDisplayURL(byURL[aiDir])
+			require.NotNil(t, u)
+			assert.Equal(t, "file", u.Scheme)
+		}
+	}
+	assert.True(t, found)
 }
 
 func TestFetchImages_EmptyFolder(t *testing.T) {
@@ -130,6 +185,38 @@ func TestFetchImages_EmptyFolder(t *testing.T) {
 	images, err := p.FetchImages(context.Background(), tempDir, 1)
 	assert.NoError(t, err)
 	assert.Empty(t, images)
+}
+
+func TestFetchImages_ErrorPaths(t *testing.T) {
+	tempDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "img.jpg"), []byte("fake"), 0644))
+
+	statusCode := http.StatusInternalServerError
+	body := `error`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(statusCode)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer ts.Close()
+
+	p := NewProvider(&wallpaper.Config{})
+	p.SetTestConfig(ts.Listener.Addr().String())
+
+	// Non-200 status
+	_, err := p.FetchImages(context.Background(), tempDir, 1)
+	assert.Error(t, err)
+
+	// Malformed JSON
+	statusCode = http.StatusOK
+	body = `{bad-json`
+	_, err = p.FetchImages(context.Background(), tempDir, 1)
+	assert.Error(t, err)
+
+	// Cancelled context (HTTP Do error)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = p.FetchImages(ctx, tempDir, 1)
+	assert.Error(t, err)
 }
 
 func TestEnrichImage(t *testing.T) {

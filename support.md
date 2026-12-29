@@ -15,8 +15,8 @@ The fastest way to get support is to open a new issue on our GitHub repository:
 <a href="https://github.com/dixieflatline76/Spice/issues/new/choose" target="_blank" class="support-btn">Open a Support Ticket</a>
 
 When opening an issue, please include:
-- Your macOS version (e.g., macOS Sonoma).
-- Your hardware model (e.g., M1 MacBook Pro).
+- Your OS version (e.g., Windows 11 24H2 or macOS Sequoia).
+- Your hardware & display setup (e.g., dual-monitor 4K + ultrawide, Apple Silicon MacBook Pro, or Windows PC).
 - A clear description of the problem or request.
 
 ## Other Resources

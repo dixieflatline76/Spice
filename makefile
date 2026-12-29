@@ -252,12 +252,53 @@ build-darwin-appstore-arm64: build-extension
 		cp embedded.provisionprofile "Spice.app/Contents/embedded.provisionprofile"; \
 	fi
 
+	@mkdir -p build
+	@cp Spice-AppStore-Extension.entitlements build/Spice-AppStore-Extension.resolved.entitlements
+	@if [ -n "$(APPLE_TEAM_ID)" ]; then \
+		/usr/libexec/PlistBuddy -c "Set :com.apple.application-identifier $(APPLE_TEAM_ID).com.dixieflatline76.spice.safari-extension" build/Spice-AppStore-Extension.resolved.entitlements || \
+		/usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $(APPLE_TEAM_ID).com.dixieflatline76.spice.safari-extension" build/Spice-AppStore-Extension.resolved.entitlements; \
+		/usr/libexec/PlistBuddy -c "Set :com.apple.developer.team-identifier $(APPLE_TEAM_ID)" build/Spice-AppStore-Extension.resolved.entitlements || \
+		/usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $(APPLE_TEAM_ID)" build/Spice-AppStore-Extension.resolved.entitlements; \
+	fi
+
+	@if [ -d "Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" ]; then \
+		echo "Embedding Safari Web Extension (.appex) into Spice.app/Contents/PlugIns/..."; \
+		mkdir -p "Spice.app/Contents/PlugIns"; \
+		cp -R "Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"; \
+		APPEX_PLIST="Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Info.plist"; \
+		SHORT_VER="$$(echo $(VERSION) | sed 's/^v//')"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.dixieflatline76.spice.safari-extension" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $$SHORT_VER" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(BUILD_NUMBER)" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion 12.0" "$$APPEX_PLIST" || \
+		/usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 12.0" "$$APPEX_PLIST"; \
+		/usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Spice Wallpaper Manager" "$$APPEX_PLIST" || \
+		/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Spice Wallpaper Manager" "$$APPEX_PLIST"; \
+		if [ -f "embedded_extension.provisionprofile" ]; then \
+			echo "Embedding Safari Extension provisioning profile..."; \
+			cp embedded_extension.provisionprofile "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/embedded.provisionprofile"; \
+		fi; \
+	else \
+		echo "Warning: Safari Extension .appex not found; building Spice.app without embedded Safari extension."; \
+	fi
+
 	@if [ -n "$(SIGNING_IDENTITY)" ]; then \
+		if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex" ]; then \
+			if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Frameworks" ]; then \
+				echo "Signing embedded Safari Extension frameworks..."; \
+				codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Frameworks/"*.dylib; \
+			fi; \
+			echo "Signing embedded Safari Extension (.appex) with sandbox..."; \
+			codesign --force --options=runtime --entitlements build/Spice-AppStore-Extension.resolved.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"; \
+		fi; \
 		echo "Signing the inner binary with sandbox..."; \
 		codesign --force --options=runtime --entitlements Spice-AppStore.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp Spice.app/Contents/MacOS/Spice-darwin-appstore-arm64; \
 		echo "Signing the application bundle with sandbox..."; \
 		codesign --force --options=runtime --entitlements Spice-AppStore.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp Spice.app; \
+		echo "Verifying signed App Store bundle..."; \
+		codesign --verify --deep --strict --verbose=2 Spice.app; \
 	fi
+	@rm -f build/Spice-AppStore-Extension.resolved.entitlements
 
 	@echo "Creating final .pkg for App Store..."
 	@if [ -n "$(INSTALLER_IDENTITY)" ]; then \
@@ -395,6 +436,9 @@ security:
 	go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m --enable gosec --tests=false ./...
 
 test:
+	go test -short ./...
+
+test-extended:
 	go test ./...
 
 test-coverage:
@@ -503,4 +547,4 @@ notarize-mac-arm64:
 	@echo "Stapling notarization ticket to DMG..."
 	xcrun stapler staple "dist/Spice-Lite-$(VERSION)-arm64.dmg"
 
-.PHONY: build-win-amd64 build-win-console-amd64 build-win-arm64 build-linux-amd64 build-darwin-amd64 build-darwin-arm64 build-darwin-lite-arm64 build-msix build-msix-dev install-msix-dev build-win-amd64-dev build-win-console-amd64-dev build-win-lite-dev build-win-console-lite-dev run-win-lite-sandbox build-darwin-lite-arm64-dev run-darwin-lite-sandbox build-linux-amd64-dev gen-i18n check-i18n lint test update-patch-deps update-minor-deps list-updates win-amd64 win-amd64-dev linux-amd64 linux-amd64-dev darwin-amd64 darwin-amd64-dev darwin-arm64 darwin-arm64-dev clean build-version-bump bump-patch bump-minor bump-major notarize-mac-arm64 coverage
+.PHONY: build-win-amd64 build-win-console-amd64 build-win-arm64 build-linux-amd64 build-darwin-amd64 build-darwin-arm64 build-darwin-lite-arm64 build-msix build-msix-dev install-msix-dev build-win-amd64-dev build-win-console-amd64-dev build-win-lite-dev build-win-console-lite-dev run-win-lite-sandbox build-darwin-lite-arm64-dev run-darwin-lite-sandbox build-linux-amd64-dev gen-i18n check-i18n lint test test-extended update-patch-deps update-minor-deps list-updates win-amd64 win-amd64-dev linux-amd64 linux-amd64-dev darwin-amd64 darwin-amd64-dev darwin-arm64 darwin-arm64-dev clean build-version-bump bump-patch bump-minor bump-major notarize-mac-arm64 coverage

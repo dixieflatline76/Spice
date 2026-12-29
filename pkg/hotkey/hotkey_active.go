@@ -1,4 +1,4 @@
-//go:build windows || (darwin && cgo) || linux
+//go:build windows || darwin || linux
 
 package hotkey
 
@@ -6,11 +6,13 @@ import (
 	"math"
 	"runtime"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/adapters"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/core/keymap"
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
+	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native/fakehost"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 	"github.com/dixieflatline76/Spice/v3/util/log"
@@ -19,13 +21,9 @@ import (
 // activeConfigSource is the narrow read/exec contract satisfied by *wallpaper.Plugin.
 type activeConfigSource interface {
 	adapters.WallpaperEngine
-	GetShortcutsDisabled() bool
-	IsPowerHUDEnabled() bool
+	IsQuickBarShortcutEnabled() bool
 	GetStage2TriggerPreset() string
-	GetTier1DisabledActions() []string
 	GetPowerHUDTimeoutSeconds() float64
-	GetMonitorCount() int
-	SetOnMonitorCountChanged(fn func(int))
 }
 
 func defaultConfigSource() activeConfigSource {
@@ -54,7 +52,26 @@ var (
 	makeHostAdapter = newPlatformHost
 )
 
-// StartListeners schedules a debounced, panic-guarded background reload of Power Shortcuts.
+func init() {
+	initHostAdapterForEnvironment(testing.Testing())
+}
+
+// initHostAdapterForEnvironment swaps makeHostAdapter to an in-memory FakeHost
+// whenever linked into a `go test` binary (`testing.Testing() == true`), ensuring
+// cross-package tests (such as Fyne UI preference Apply tests) never hijack live
+// OS hotkeys on Windows or block forever inside dispatch_sync(dispatch_get_main_queue())
+// on headless macOS test binaries where no Cocoa NSApplication run loop is pumping.
+func initHostAdapterForEnvironment(isTesting bool) {
+	if isTesting {
+		makeHostAdapter = func() native.HostAdapter {
+			return fakehost.NewFakeHost()
+		}
+		return
+	}
+	makeHostAdapter = newPlatformHost
+}
+
+// StartListeners schedules a debounced, panic-guarded background reload of the Quick Bar shortcut.
 // Acquiring only the leaf schedMu keeps Fyne/Cocoa main-thread Apply callbacks 100% deadlock-free
 // even if a previous background reload is mid-flight inside dispatch_sync(main_queue).
 func StartListeners(mgr ui.PluginManager) {
@@ -103,12 +120,11 @@ func applyActiveListenersLocked(mgr ui.PluginManager) {
 		return
 	}
 
-	if src.GetShortcutsDisabled() {
-		src.SetOnMonitorCountChanged(nil)
+	if !src.IsQuickBarShortcutEnabled() {
 		if activeSvc != nil {
 			_ = activeSvc.Stop()
 		}
-		log.Printf("[Hotkey] Global shortcuts are disabled in preferences.")
+		log.Printf("[Hotkey] Quick bar shortcut is disabled in preferences.")
 		return
 	}
 
@@ -120,38 +136,21 @@ func applyActiveListenersLocked(mgr ui.PluginManager) {
 		exec := adapters.NewWallpaperExecutor(src, theme)
 		activeSvc = NewService(makeHostAdapter(), exec, native.RealClock{})
 	}
-	src.SetOnMonitorCountChanged(func(int) {
-		StartListeners(mgr)
-	})
-
-	disabled := make(map[keymap.ActionID]bool)
-	for _, id := range src.GetTier1DisabledActions() {
-		// Legacy "frame" toggle was removed from Preferences; Frame is now strictly single-display.
-		if id == string(keymap.ActionFrame) {
-			continue
-		}
-		disabled[keymap.ActionID(id)] = true
-	}
 
 	timeoutMs := math.Round(src.GetPowerHUDTimeoutSeconds() * 1000)
 	cfg := ServiceConfig{
-		OSName:             runtime.GOOS,
-		ShortcutsDisabled:  false,
-		PowerHUDEnabled:    src.IsPowerHUDEnabled(),
-		Stage2TriggerID:    keymap.Stage2TriggerID(src.GetStage2TriggerPreset()),
-		DisabledStage1:     disabled,
-		FocusModeAllowed:   src.IsFocusModeAllowed(),
-		FrameToggleAllowed: src.IsFrameToggleShortcutAllowed(),
-		SingleDisplay:      src.GetMonitorCount() == 1,
-		IdleTimeout:        time.Duration(timeoutMs) * time.Millisecond,
+		OSName:          runtime.GOOS,
+		QuickBarEnabled: true,
+		Stage2TriggerID: keymap.Stage2TriggerID(src.GetStage2TriggerPreset()),
+		IdleTimeout:     time.Duration(timeoutMs) * time.Millisecond,
 	}
 
-	if _, err := activeSvc.ApplyConfig(cfg); err != nil {
+	if err := activeSvc.ApplyConfig(cfg); err != nil {
 		log.Printf("[Hotkey] Failed to apply shortcut configuration: %v", err)
 	}
 }
 
-// StopListeners cancels any pending reload, cleanly disarms all OS shortcut hooks, and hides any open HUD.
+// StopListeners cancels any pending reload, cleanly disarms OS shortcut hooks, and hides any open HUD.
 func StopListeners() {
 	schedMu.Lock()
 	reloadSeq++
@@ -164,10 +163,6 @@ func StopListeners() {
 	svcMu.Lock()
 	defer svcMu.Unlock()
 
-	if src := getConfigSource(); src != nil {
-		src.SetOnMonitorCountChanged(nil)
-	}
-
 	if activeSvc != nil {
 		if err := activeSvc.Stop(); err != nil {
 			log.Debugf("[Hotkey] Failed to stop hotkey service: %v", err)
@@ -176,7 +171,7 @@ func StopListeners() {
 	}
 }
 
-// HasAccessibility reports true because v3.1 Power Shortcuts requires zero macOS Accessibility permissions.
+// HasAccessibility reports true because Spice Quick Bar shortcuts require zero macOS Accessibility permissions.
 func HasAccessibility() bool {
 	return true
 }

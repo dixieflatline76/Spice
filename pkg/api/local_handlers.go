@@ -109,10 +109,16 @@ func (s *Server) handleLocal(w http.ResponseWriter, r *http.Request) {
 }
 
 type LocalImage struct {
-	ID          string `json:"id"`
-	URL         string `json:"url"`
-	Attribution string `json:"attribution,omitempty"`
-	ProductURL  string `json:"product_url,omitempty"`
+	ID             string `json:"id"`
+	URL            string `json:"url"`
+	Attribution    string `json:"attribution,omitempty"`
+	ProductURL     string `json:"product_url,omitempty"`
+	Title          string `json:"title,omitempty"`
+	Artist         string `json:"artist,omitempty"`
+	Year           string `json:"year,omitempty"`
+	Description    string `json:"description,omitempty"`
+	SourceProvider string `json:"source_provider,omitempty"`
+	SourceID       string `json:"source_id,omitempty"`
 }
 
 func (s *Server) handleLocalListing(w http.ResponseWriter, r *http.Request, rootPath, namespace, collectionID string) {

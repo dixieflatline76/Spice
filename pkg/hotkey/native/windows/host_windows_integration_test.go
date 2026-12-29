@@ -14,7 +14,6 @@ import (
 
 type noopSink struct{}
 
-func (noopSink) OnStage1Action(keymap.ActionID) {}
 func (noopSink) OnStage2Trigger()               {}
 func (noopSink) OnStage2Key(keymap.PhysicalKey) {}
 func (noopSink) OnOutsideClick()                {}
@@ -25,10 +24,6 @@ func TestHost_WindowsLifecycleAndLayeredHUD(t *testing.T) {
 	require.NoError(t, h.Start(noopSink{}))
 	defer func() { _ = h.Stop() }()
 
-	_, err := h.SetStage1Bindings([]native.Stage1Binding{
-		{Action: keymap.ActionNext, Key: keymap.KeyNext, WinVK: 0x27},
-	})
-	require.NoError(t, err)
 	require.NoError(t, h.SetStage2Trigger(true, keymap.TriggerLeftModsTap))
 
 	pt, ok, labels := h.CursorAndGridLabels()

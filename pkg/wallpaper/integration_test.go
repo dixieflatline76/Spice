@@ -15,8 +15,6 @@ import (
 	"fyne.io/fyne/v2"
 	"github.com/dixieflatline76/Spice/v3/asset"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
-	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
-	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -342,42 +340,6 @@ func replaceTestPipeline(wp *Plugin, proc ProcessFunc) {
 	wp.pipeline = p
 	wp.jobSubmitter = p
 	wp.downloadMutex.Unlock()
-}
-
-// Helper to bundle boilerplate setup
-type StubImageProvider struct {
-	icon interface{}
-}
-
-func (s *StubImageProvider) ID() string                             { return "stub" }
-func (s *StubImageProvider) Name() string                           { return "Stub" }
-func (s *StubImageProvider) HomeURL() string                        { return "" }
-func (s *StubImageProvider) ParseURL(webURL string) (string, error) { return "", nil }
-func (s *StubImageProvider) FetchImages(ctx context.Context, apiURL string, page int) ([]provider.Image, error) {
-	return nil, nil
-}
-func (s *StubImageProvider) EnrichImage(ctx context.Context, img provider.Image) (provider.Image, error) {
-	return img, nil
-}
-func (s *StubImageProvider) Title() string                { return "Stub" }
-func (s *StubImageProvider) GetProviderIcon() interface{} { return s.icon }
-func (s *StubImageProvider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
-	return nil
-}
-
-func (s *StubImageProvider) Type() provider.ProviderType {
-	return provider.TypeCommunity
-}
-
-func (s *StubImageProvider) SupportsUserQueries() bool {
-	return true
-}
-func (s *StubImageProvider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl string) *schema.PanelSchema {
-	return nil
-}
-
-func (s *StubImageProvider) GetAttributionType() provider.AttributionType {
-	return provider.AttributionBy
 }
 
 func setupTestPlugin(t *testing.T, prefs fyne.Preferences) *Plugin {

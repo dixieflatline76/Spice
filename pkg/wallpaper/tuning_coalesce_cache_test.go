@@ -15,6 +15,7 @@ import (
 
 	"github.com/disintegration/imaging"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -36,7 +37,7 @@ func setupTuningTestController(t *testing.T, imgW, imgH, monW, monH int, edition
 	src := image.NewNRGBA(image.Rect(0, 0, imgW, imgH))
 	for y := 0; y < imgH; y++ {
 		for x := 0; x < imgW; x++ {
-			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x % 256), G: uint8(y % 256), B: 128, A: 255})
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8(x % 256), G: uint8(y % 256), B: 128, A: 255}) //nolint:gosec // G115: modulo 256 fits in uint8
 		}
 	}
 	require.NoError(t, imaging.Save(src, masterPath))
@@ -442,7 +443,7 @@ func TestSmartImageProcessor_ManualAnchorSkipsEnergy(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 800, 600))
 	for y := 0; y < 600; y++ {
 		for x := 0; x < 800; x++ {
-			src.SetNRGBA(x, y, color.NRGBA{R: uint8((x * 3) % 256), G: uint8((y * 5) % 256), B: 90, A: 255})
+			src.SetNRGBA(x, y, color.NRGBA{R: uint8((x * 3) % 256), G: uint8((y * 5) % 256), B: 90, A: 255}) //nolint:gosec // G115: modulo 256 fits in uint8
 		}
 	}
 
@@ -819,4 +820,269 @@ func TestApplyTuningAndWait_NeverWakesPrematurelyOnPriorAsyncTuning(t *testing.T
 	gotAnchor := mc.State.CurrentImage.GetTuning("320x180").Anchor
 	mc.mu.RUnlock()
 	assert.Equal(t, provider.AnchorBottomRight, gotAnchor)
+}
+
+func TestPlugin_BlockingFrameAndAnchorWait_BusyCountAndAllDisplaysConvergence(t *testing.T) {
+	mc0, mockStore0, _, mockIP0, _, cfg, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mc1, mockStore1, mockOS1, mockIP1, _, _, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mc1.ID = 1
+	mc1.Monitor.ID = 1
+	mockOS1.On("SetWallpaper", mock.Anything, 1).Return(nil).Maybe()
+
+	mockStore0.On("SetTuningOptions", "test_tune_img", "320x180", mock.Anything).Return(true)
+	mockStore1.On("SetTuningOptions", "test_tune_img", "320x180", mock.Anything).Return(true)
+	mockIP0.On("CheckCompatibility", mock.Anything, mock.Anything, 320, 180).Return(nil)
+	mockIP1.On("CheckCompatibility", mock.Anything, mock.Anything, 320, 180).Return(nil)
+
+	fitEntered := make(chan struct{})
+	releaseFit := make(chan struct{})
+	mockIP0.On("FitImage", mock.Anything, mock.Anything, 320, 180, mock.Anything).
+		Run(func(mock.Arguments) {
+			select {
+			case <-fitEntered:
+			default:
+				close(fitEntered)
+			}
+			<-releaseFit
+		}).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil)
+	mockIP1.On("FitImage", mock.Anything, mock.Anything, 320, 180, mock.Anything).
+		Return(image.NewNRGBA(image.Rect(0, 0, 320, 180)), nil)
+
+	wp := &Plugin{
+		cfg:          cfg,
+		imgProcessor: mockIP0,
+		Monitors: map[int]*MonitorController{
+			0: mc0,
+			1: mc1,
+		},
+	}
+
+	// Verify withDefaultTuningTimeout handles no-deadline and explicit-deadline contexts
+	bgCtx, bgCancel := withDefaultTuningTimeout(context.Background())
+	_, hasBgDL := bgCtx.Deadline()
+	assert.True(t, hasBgDL)
+	bgCancel()
+	explicitCtx, explicitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer explicitCancel()
+	gotCtx, noopCancel := withDefaultTuningTimeout(explicitCtx)
+	assert.Equal(t, explicitCtx, gotCtx)
+	noopCancel()
+
+	var nilWP *Plugin
+	assert.False(t, nilWP.IsTuningBusy())
+	assert.False(t, nilWP.ApplyTuningOptionsAndWait(context.Background(), 0, provider.TuningOptions{}))
+	assert.False(t, nilWP.ToggleVirtualFrameAndWait(context.Background(), 0))
+	assert.False(t, nilWP.SetCropAnchorAndWait(context.Background(), 0, provider.AnchorAuto))
+	assert.NotEmpty(t, wp.ProcessingStatusText())
+	assert.False(t, wp.SetCropAnchorAndWait(context.Background(), 0, provider.CropAnchor(999)))
+	assert.False(t, wp.SetCropAnchorAndWait(context.Background(), 99, provider.AnchorAuto))
+	assert.False(t, wp.ToggleVirtualFrameAndWait(context.Background(), 99))
+
+	emptyWP := &Plugin{cfg: cfg, imgProcessor: mockIP0, Monitors: map[int]*MonitorController{}}
+	assert.False(t, emptyWP.ToggleVirtualFrameAndWait(context.Background(), -1))
+	assert.False(t, emptyWP.SetCropAnchorAndWait(context.Background(), -1, provider.AnchorAuto))
+
+	mc0.Start()
+	mc1.Start()
+	defer mc0.Stop()
+	defer mc1.Stop()
+
+	// Buffer a pre-tuning command on mc0.Commands before ToggleVirtualFrameAndWait to verify preTuningCmdDrain
+	mc0.Commands <- CmdPauseOn
+
+	// 1. Single-monitor ToggleVirtualFrameAndWait raises IsTuningBusy() while mid-flight
+	frameRes := make(chan bool, 1)
+	go func() {
+		frameRes <- wp.ToggleVirtualFrameAndWait(context.Background(), 0)
+	}()
+	<-fitEntered
+	assert.True(t, wp.IsTuningBusy(), "IsTuningBusy must be true while reprocess is running")
+	close(releaseFit)
+	require.True(t, <-frameRes)
+	assert.False(t, wp.IsTuningBusy(), "IsTuningBusy must clear once reprocess returns")
+	mc0.mu.RLock()
+	pausedAfterDrain := mc0.State.Paused
+	mc0.mu.RUnlock()
+	assert.True(t, pausedAfterDrain, "pre-queued command on mc.Commands must execute before tuning request")
+
+	// 2. All-Displays (-1) ToggleVirtualFrameAndWait converges Monitor 1 ON (Monitor 0 was already ON)
+	require.True(t, wp.ToggleVirtualFrameAndWait(context.Background(), -1))
+	// And second All-Displays (-1) turns both OFF
+	require.True(t, wp.ToggleVirtualFrameAndWait(context.Background(), -1))
+
+	// 3. Single and All-Displays SetCropAnchorAndWait apply synchronously
+	require.True(t, wp.SetCropAnchorAndWait(explicitCtx, 0, provider.AnchorTopLeft))
+	require.True(t, wp.SetCropAnchorAndWait(context.Background(), -1, provider.AnchorBottomRight))
+
+	// 4. SmartFitOff & FocusMode guards return false cleanly
+	cfg.SetSmartFitMode(SmartFitOff)
+	assert.False(t, wp.ToggleVirtualFrameAndWait(context.Background(), 0))
+	cfg.SetSmartFitMode(SmartFitNormal)
+
+	wp.focusModeActive.Store(true)
+	assert.False(t, wp.ToggleVirtualFrameAndWait(context.Background(), 0))
+	assert.False(t, wp.SetCropAnchorAndWait(context.Background(), 0, provider.AnchorAuto))
+	mc0.Commands <- CmdFocusModeOn
+	assert.False(t, mc0.ApplyAnchorAndWait(context.Background(), provider.AnchorAuto))
+	wp.focusModeActive.Store(false)
+
+	// 5. resizeWithContext canceled context returns nil without leaking its worker goroutine
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	rz := &resizer{resampler: imaging.Lanczos}
+	assert.Nil(t, rz.resizeWithContext(canceledCtx, image.NewNRGBA(image.Rect(0, 0, 1200, 1200)), 800, 600))
+}
+
+func TestSnapshotHUDMonitors_LockFreeCacheReturnsImmediatelyUnderContendedLocks(t *testing.T) {
+	mc, _, _, mockIP, _, cfg, _ := setupTuningTestController(t, 400, 300, 320, 180, DefaultEditionPolicy())
+	mockIP.On("CheckCompatibility", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+	wp := &Plugin{
+		cfg:          cfg,
+		imgProcessor: mockIP,
+		Monitors:     map[int]*MonitorController{0: mc},
+	}
+
+	// Seed the atomic HUD cache (same as Activate / SyncMonitors / updateTrayMenuUI)
+	var nilWP *Plugin
+	nilWP.refreshHUDSnapshotCache()
+	wp.refreshHUDSnapshotCache()
+
+	// Verify mc.syncState fires OnHUDStateChanged callback when store metadata updates
+	syncedCh := make(chan struct{}, 1)
+	mc.OnHUDStateChanged = func() {
+		select {
+		case syncedCh <- struct{}{}:
+		default:
+		}
+	}
+	syncStore := new(MockImageStore)
+	syncStore.On("GetByID", "test_tune_img").Return(mc.State.CurrentImage, true).Once()
+	mc.Store = syncStore
+	mc.syncState()
+	select {
+	case <-syncedCh:
+	case <-time.After(time.Second):
+		t.Fatal("expected mc.syncState to invoke OnHUDStateChanged")
+	}
+
+	// Artificially hold BOTH mc.mu.Lock() (simulating slow Win32 COM SetWallpaper) AND
+	// cfg.mu.Lock() (simulating slow JSON save/flush to disk) simultaneously!
+	mc.mu.Lock()
+	cfg.mu.Lock()
+	defer cfg.mu.Unlock()
+	defer mc.mu.Unlock()
+
+	done := make(chan []HUDMonitorSnapshot, 1)
+	go func() {
+		done <- wp.SnapshotHUDMonitors()
+	}()
+
+	select {
+	case snaps := <-done:
+		require.Len(t, snaps, 1)
+		assert.Equal(t, 0, snaps[0].ID)
+		// Mutating returned slice must not corrupt the cached backing slice
+		snaps[0].Paused = true
+		fresh := wp.SnapshotHUDMonitors()
+		require.Len(t, fresh, 1)
+		assert.False(t, fresh[0].Paused)
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("SnapshotHUDMonitors blocked on contended mc.mu / cfg.mu instead of using lock-free atomic cache!")
+	}
+}
+
+func TestRefreshImagesAndPulse_ImmediatelyRefreshesHUDSnapshotCacheOnSmartFitModeChange(t *testing.T) {
+	ResetConfig()
+	cfg := GetConfig(NewMockPreferences())
+	cfg.SetEditionPolicy(DefaultEditionPolicy())
+	cfg.SetSmartFit(true)
+	cfg.SetSmartFitMode(SmartFitNormal)
+
+	mockOS := new(MockOS)
+	proc := NewSmartImageProcessor(mockOS, cfg, nil)
+
+	// 2200x2200 square painting on a 1920x1080 landscape monitor passes Never-Upscale
+	// (2200 >= 1920 && 2200 >= 1080) but exceeds SmartFitNormal crop-loss tolerance (43.8%),
+	// so LockFrame is true while SmartFitNormal is active and false once switched to SmartFitOff.
+	mc := &MonitorController{
+		ID:       0,
+		Monitor:  Monitor{ID: 0, Name: "Display 1", Primary: true, Rect: image.Rect(0, 0, 1920, 1080)},
+		Commands: make(chan Command, 10),
+		State: &MonitorState{
+			CurrentID: "sq_painting",
+			CurrentImage: provider.Image{
+				ID:     "sq_painting",
+				Width:  2200,
+				Height: 2200,
+				ProcessingFlags: map[string]bool{
+					"VirtualFramed:1920x1080": true,
+				},
+			},
+		},
+	}
+
+	releaseWait := make(chan struct{})
+	mockStore := new(MockImageStore)
+	mockStore.On("Sync", mock.Anything, mock.Anything, mock.Anything).Return().Once()
+	mockStore.On("WaitForImages", mock.Anything).Run(func(_ mock.Arguments) {
+		<-releaseWait
+	}).Return(context.DeadlineExceeded).Once()
+
+	mockPM := new(MockPluginManager)
+	mockPM.On("RebuildTrayMenu").Return().Once()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	wp := &Plugin{
+		ctx:                ctx,
+		cfg:                cfg,
+		os:                 mockOS,
+		fm:                 NewFileManager(t.TempDir()),
+		store:              mockStore,
+		manager:            mockPM,
+		imgProcessor:       proc,
+		Monitors:           map[int]*MonitorController{0: mc},
+		queryContexts:      make(map[string]context.Context),
+		queryCancelFuncs:   make(map[string]context.CancelFunc),
+		fetchingInProgress: util.NewSafeBool(),
+	}
+
+	// Seed lock-free HUD snapshot cache under SmartFitNormal -> LockFrame must be true
+	wp.refreshHUDSnapshotCache()
+	before := wp.SnapshotHUDMonitors()
+	require.Len(t, before, 1)
+	assert.True(t, before[0].FrameActive)
+	assert.True(t, before[0].LockFrame, "square painting must lock unframing under SmartFitNormal")
+
+	// User switches Smart Fit Mode to Off (or Flexibility) and clicks Apply Changes ->
+	// RefreshImagesAndPulse must refresh hudSnapCache immediately after syncStoreWithConfig(),
+	// BEFORE WaitForImages / CmdNext completes!
+	cfg.SetSmartFitMode(SmartFitOff)
+	wp.RefreshImagesAndPulse()
+
+	select {
+	case cmd := <-mc.Commands:
+		assert.Equal(t, CmdUpdateShuffle, cmd)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for CmdUpdateShuffle from RefreshImagesAndPulse")
+	}
+
+	// While WaitForImages is still blocked (no CmdNext yet!), HUD cache must already reflect LockFrame=false
+	afterSync := wp.SnapshotHUDMonitors()
+	require.Len(t, afterSync, 1)
+	assert.True(t, afterSync[0].FrameActive)
+	assert.False(t, afterSync[0].LockFrame, "hudSnapCache must reflect updated SmartFitMode immediately after syncStoreWithConfig")
+
+	close(releaseWait)
+	select {
+	case cmd := <-mc.Commands:
+		assert.Equal(t, CmdNext, cmd)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fallback CmdNext from RefreshImagesAndPulse")
+	}
+	mockStore.AssertExpectations(t)
+	mockPM.AssertExpectations(t)
 }

@@ -46,6 +46,10 @@ func TestValidationRegexes(t *testing.T) {
 			inputs: []string{
 				"https://www.pexels.com/search/nature/",
 				"https://pexels.com/search/test",
+				"https://www.pexels.com/search/?q=erotic%20sexy%20pretty%20women&date_from=last_year&min_height=1440&min_width=3440&people_age=adult&people_count=1",
+				"https://www.pexels.com/search?date_from=last_year&q=waterfall",
+				"https://www.pexels.com/de-de/search/?q=berge",
+				"https://api.pexels.com/v1/search?query=nature",
 			},
 			shouldMatch: true,
 		},
@@ -54,6 +58,7 @@ func TestValidationRegexes(t *testing.T) {
 			regexStr: pexels.PexelsURLRegexp,
 			inputs: []string{
 				"https://www.pexels.com/collections/my-collection-12345/",
+				"https://www.pexels.com/fr-fr/collections/my-collection-12345/",
 			},
 			shouldMatch: true,
 		},
@@ -63,6 +68,10 @@ func TestValidationRegexes(t *testing.T) {
 			inputs: []string{
 				"https://www.pexels.com/",
 				"https://www.pexels.com/license",
+				"https://www.pexels.com/search/",
+				"https://www.pexels.com/search/?q=",
+				"https://www.pexels.com/search/?date_from=last_year",
+				"https://www.pexels.com/collections/",
 				"ftp://pexels.com/search/test",
 			},
 			shouldMatch: false,

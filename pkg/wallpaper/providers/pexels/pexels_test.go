@@ -5,10 +5,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"strings"
 	"testing"
 
+	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
 	"github.com/dixieflatline76/Spice/v3/pkg/wallpaper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockTransport allows mocking HTTP responses (Duplicated for availability)
@@ -70,6 +76,66 @@ func TestProvider_ParseURL(t *testing.T) {
 			name:   "Search with Encoded Characters",
 			webURL: "https://www.pexels.com/search/wirehair%20dachshund/",
 			want:   "https://api.pexels.com/v1/search?query=wirehair%20dachshund",
+		},
+		{
+			name:   "Modern Query-Param Search with Advanced Filters and Min Dimensions",
+			webURL: "https://www.pexels.com/search/?q=erotic%20sexy%20pretty%20women&date_from=last_year&min_height=1440&min_width=3440&people_age=adult&people_count=1",
+			want:   "https://api.pexels.com/v1/search?date_from=last_year&people_age=adult&people_count=1&query=erotic+sexy+pretty+women&res=3440x1440&size=medium",
+		},
+		{
+			name:   "Modern Query-Param Search Without Trailing Slash and Large Resolution",
+			webURL: "https://www.pexels.com/search?date_from=last_month&q=alpine%20peaks&min_width=5120&min_height=2880",
+			want:   "https://api.pexels.com/v1/search?date_from=last_month&query=alpine+peaks&res=5120x2880&size=large",
+		},
+		{
+			name:   "Modern Query-Param Search With query Parameter and Normalized res",
+			webURL: "https://pexels.com/search/?query=waterfall&resolution=1920x1080",
+			want:   "https://api.pexels.com/v1/search?query=waterfall&res=1920x1080&size=small",
+		},
+		{
+			name:   "Localized Search and Collection URLs",
+			webURL: "https://www.pexels.com/de-de/search/?q=berge&orientation=landscape",
+			want:   "https://api.pexels.com/v1/search?orientation=landscape&query=berge",
+		},
+		{
+			name:   "Localized Collection URL With Query Params",
+			webURL: "https://www.pexels.com/fr-fr/collections/nature-abc123/?type=photos",
+			want:   "https://api.pexels.com/v1/collections/abc123",
+		},
+		{
+			name:   "Direct Collection ID Without Slug",
+			webURL: "https://www.pexels.com/collections/987654/",
+			want:   "https://api.pexels.com/v1/collections/987654",
+		},
+		{
+			name:   "API URL Idempotency",
+			webURL: "https://api.pexels.com/v1/search?query=forest",
+			want:   "https://api.pexels.com/v1/search?query=forest",
+		},
+		{
+			name:    "Empty Search Landing Page Without Query",
+			webURL:  "https://www.pexels.com/search/",
+			wantErr: true,
+		},
+		{
+			name:    "Empty q Query Parameter",
+			webURL:  "https://www.pexels.com/search/?q=%20%20",
+			wantErr: true,
+		},
+		{
+			name:    "Nested Video Search Path Rejected",
+			webURL:  "https://www.pexels.com/search/videos/nature/",
+			wantErr: true,
+		},
+		{
+			name:    "Non-HTTP Scheme Rejected",
+			webURL:  "ftp://www.pexels.com/search/nature/",
+			wantErr: true,
+		},
+		{
+			name:    "Malformed URL Rejected",
+			webURL:  "://bad-url",
+			wantErr: true,
 		},
 	}
 
@@ -265,6 +331,190 @@ func TestProvider_PopulatesDimensionsAndSafeWithResolution(t *testing.T) {
 	)
 	cdnURL := "https://images.pexels.com/photos/42/orig.jpeg?cs=srgb"
 	assert.Equal(t, cdnURL, p.WithResolution(cdnURL, 3440, 1440), "Must never mutate CDN image download URLs")
+
+	// Modern /search/?q=... web URL passed into WithResolution converts cleanly and respects explicit min_width/min_height
+	modernFiltered := "https://www.pexels.com/search/?q=mountains&min_width=3440&min_height=1440&date_from=last_year"
+	gotWithRes := p.WithResolution(modernFiltered, 1920, 1080)
+	assert.Equal(t, "https://api.pexels.com/v1/search?date_from=last_year&query=mountains&res=3440x1440&size=medium", gotWithRes)
+
+	modernNoRes := "https://www.pexels.com/de-de/search/?q=ocean"
+	assert.Equal(t, "https://api.pexels.com/v1/search?query=ocean&res=1920x1080&size=small", p.WithResolution(modernNoRes, 1920, 1080))
+	assert.False(t, isPexelsWebURL("://bad"))
+}
+
+func TestProvider_GetDisplayURL_PreservesModernFiltersAndRoundTrips(t *testing.T) {
+	p := &Provider{}
+
+	// 1. Plain search displays canonical /search/{query}/ link
+	plain := p.getDisplayURL(schema.Query{URL: "https://api.pexels.com/v1/search?query=waterfall+landscape&size=medium"})
+	require.NotNil(t, plain)
+	assert.Equal(t, "https://www.pexels.com/search/waterfall%20landscape/", plain.String())
+
+	// 2. Filtered search preserves filters + min_width/min_height as modern /search/?q=... URL and round-trips identically
+	srcWeb := "https://www.pexels.com/search/?q=erotic%20sexy%20pretty%20women&date_from=last_year&min_height=1440&min_width=3440&people_age=adult&people_count=1"
+	apiURL, err := p.ParseURL(srcWeb)
+	require.NoError(t, err)
+
+	disp := p.getDisplayURL(schema.Query{URL: apiURL})
+	require.NotNil(t, disp)
+	dispQ := disp.Query()
+	assert.Equal(t, "erotic sexy pretty women", dispQ.Get("q"))
+	assert.Equal(t, "last_year", dispQ.Get("date_from"))
+	assert.Equal(t, "3440", dispQ.Get("min_width"))
+	assert.Equal(t, "1440", dispQ.Get("min_height"))
+	assert.Equal(t, "adult", dispQ.Get("people_age"))
+	assert.Equal(t, "1", dispQ.Get("people_count"))
+
+	roundTripAPI, err := p.ParseURL(disp.String())
+	require.NoError(t, err)
+	assert.Equal(t, apiURL, roundTripAPI)
+
+	// 3. Collection and fallback display URLs
+	colDisp := p.getDisplayURL(schema.Query{URL: "https://api.pexels.com/v1/collections/abc123"})
+	require.NotNil(t, colDisp)
+	assert.Equal(t, "https://www.pexels.com/collections/abc123/", colDisp.String())
+
+	fallbackDisp := p.getDisplayURL(schema.Query{URL: "https://www.pexels.com/search/ocean/"})
+	require.NotNil(t, fallbackDisp)
+	assert.Equal(t, "https://www.pexels.com/search/ocean/", fallbackDisp.String())
+}
+
+type captureAddQuerySM struct {
+	setting.SettingsManager
+	capturedCfg schema.AddQueryConfig
+	capturedURL string
+}
+
+func (m *captureAddQuerySM) ShowAddQueryDialog(cfg schema.AddQueryConfig, initialURL, _ string, _ func()) {
+	m.capturedCfg = cfg
+	m.capturedURL = initialURL
+}
+
+func (m *captureAddQuerySM) RefreshUI() {}
+
+func (m *captureAddQuerySM) ResetSettings(_ ...setting.SettingReset) {}
+
+func (m *captureAddQuerySM) OpenURL(_ string) {}
+
+type memPrefs struct {
+	wallpaper.Preferences
+	s map[string]string
+}
+
+func (m *memPrefs) String(k string) string { return m.s[k] }
+func (m *memPrefs) StringWithFallback(k, fb string) string {
+	if v, ok := m.s[k]; ok {
+		return v
+	}
+	return fb
+}
+func (m *memPrefs) SetString(k, v string)                          { m.s[k] = v }
+func (m *memPrefs) BoolWithFallback(_ string, fb bool) bool        { return fb }
+func (m *memPrefs) IntWithFallback(_ string, fb int) int           { return fb }
+func (m *memPrefs) FloatWithFallback(_ string, fb float64) float64 { return fb }
+func (m *memPrefs) RemoveValue(k string)                           { delete(m.s, k) }
+
+func TestProvider_EndToEndQueryPanelAddAndWebURLFetch(t *testing.T) {
+	cfg := &wallpaper.Config{Preferences: &memPrefs{s: make(map[string]string)}}
+	p := NewProvider(cfg, &http.Client{})
+	p.SetTokenForTesting("test-api-key")
+
+	// Metadata & utility coverage
+	assert.NotEmpty(t, p.Name())
+	assert.Equal(t, "Pexels", p.Title())
+	assert.NotNil(t, p.GetProviderIcon())
+	assert.Equal(t, provider.TypeCommunity, p.Type())
+	assert.Equal(t, "https://www.pexels.com", p.HomeURL())
+	assert.Equal(t, provider.AttributionBy, p.GetAttributionType())
+	assert.True(t, p.SupportsUserQueries())
+
+	enriched, err := p.EnrichImage(context.Background(), provider.Image{ID: "1"})
+	require.NoError(t, err)
+	assert.Equal(t, "1", enriched.ID)
+
+	norm := p.NormalizeURL("https://www.pexels.com/search/?q=mountains&min_width=3440&min_height=1440")
+	assert.Contains(t, norm, "res=3440x1440")
+	assert.Equal(t, "https://api.pexels.com/v1/search?query=sea", p.NormalizeURL("https://api.pexels.com/v1/search?query=sea"))
+	assert.Equal(t, "://bad", p.NormalizeURL("://bad"))
+
+	// End-to-end Browser Extension -> CreateQueryPanel(pendingUrl) -> URLValidator -> AddHandler -> QueryListItem
+	extURL := "https://www.pexels.com/search/?q=erotic%20sexy%20pretty%20women&date_from=last_year&min_height=1440&min_width=3440&people_age=adult&people_count=1"
+	sm := &captureAddQuerySM{}
+	panel := p.CreateQueryPanel(sm, extURL)
+	require.NotNil(t, panel)
+	assert.Equal(t, extURL, sm.capturedURL)
+	assert.True(t, regexp.MustCompile(sm.capturedCfg.URLValidator).MatchString(extURL))
+
+	qID, err := sm.capturedCfg.AddHandler("Filtered Search", extURL, true)
+	require.NoError(t, err)
+	assert.NotEmpty(t, qID)
+
+	_, err = sm.capturedCfg.AddHandler("Invalid", "https://www.pexels.com/license", true)
+	assert.Error(t, err)
+
+	var qList schema.QueryListItem
+	for _, item := range panel.Sections[0].Items {
+		if ql, ok := item.(schema.QueryListItem); ok {
+			qList = ql
+		}
+	}
+	queries := qList.GetQueries()
+	require.Len(t, queries, 1)
+	disp := qList.GetDisplayURL(queries[0])
+	require.NotNil(t, disp)
+	assert.Equal(t, "erotic sexy pretty women", disp.Query().Get("q"))
+	assert.Equal(t, "last_year", disp.Query().Get("date_from"))
+
+	// FetchImages on-the-fly modern web URL conversion + >500-char error truncation + malformed URL
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/search" {
+			assert.Equal(t, "erotic sexy pretty women", r.URL.Query().Get("query"))
+			assert.Empty(t, r.URL.Query().Get("q"))
+			assert.Equal(t, "last_year", r.URL.Query().Get("date_from"))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"photos":[{"id":7,"width":3840,"height":2160,"url":"https://www.pexels.com/photo/7/","photographer":"Alex","src":{"original":"https://images.pexels.com/photos/7/o.jpg"}}],"total_results":1}`))
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(strings.Repeat("X", 600)))
+	}))
+	defer ts.Close()
+
+	pHTTP := NewProvider(cfg, &http.Client{
+		Transport: &mockPexelsTransport{
+			RoundTripFunc: func(req *http.Request) (*http.Response, error) {
+				u, _ := url.Parse(ts.URL)
+				req.URL.Scheme = u.Scheme
+				req.URL.Host = u.Host
+				return http.DefaultTransport.RoundTrip(req)
+			},
+		},
+	})
+	pHTTP.SetTokenForTesting("test-api-key")
+
+	imgs, err := pHTTP.FetchImages(context.Background(), extURL, 1)
+	require.NoError(t, err)
+	require.Len(t, imgs, 1)
+
+	// Unconvertible Pexels web URL hits warning branch and 502 >500-char error body truncation
+	_, err = pHTTP.FetchImages(context.Background(), "https://www.pexels.com/license", 1)
+	assert.Error(t, err)
+
+	// Malformed URL rejected cleanly
+	_, err = pHTTP.FetchImages(context.Background(), "://bad-url", 1)
+	assert.Error(t, err)
+
+	// Settings panel SecretItem ApplyFunc & OnClear callbacks
+	settingsPanel := p.CreateSettingsPanel(sm)
+	require.NotNil(t, settingsPanel)
+	for _, item := range settingsPanel.Sections[0].Items {
+		if sec, ok := item.(schema.SecretItem); ok {
+			sec.ApplyFunc("px-saved-key")
+			assert.Equal(t, "px-saved-key", cfg.GetPexelsAPIKey())
+			sec.OnClear()
+			assert.Equal(t, "", cfg.GetPexelsAPIKey())
+		}
+	}
 }
 
 func TestProvider_MapPexelsImage_AltTitleAndArtist(t *testing.T) {

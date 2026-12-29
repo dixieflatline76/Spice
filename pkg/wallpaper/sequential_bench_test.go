@@ -78,7 +78,7 @@ func (m *BenchMockProvider) SupportsUserQueries() bool {
 func (m *BenchMockProvider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
 	return nil
 }
-func (m *BenchMockProvider) CreateQueryPanel(sm setting.SettingsManager, pendingUrl string) *schema.PanelSchema {
+func (m *BenchMockProvider) CreateQueryPanel(sm setting.SettingsManager, pendingURL string) *schema.PanelSchema {
 	return nil
 }
 func (m *BenchMockProvider) GetAttributionType() provider.AttributionType {

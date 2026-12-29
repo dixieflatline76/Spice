@@ -234,11 +234,11 @@ func TestConfigImageTuning_CapAvoidSetStartupReconcileAndConcurrentRace(t *testi
 	fittedDir := filepath.Join(tmpDir, FittedRootDir, QualityDir, StandardDir, "3440x1440")
 	require.NoError(t, os.MkdirAll(fittedDir, 0755))
 	staleSibMaster := filepath.Join(tmpDir, "LocalFolder_favorite_images_Wallhaven_harvest1.jpg")
-	require.NoError(t, os.WriteFile(staleSibMaster, []byte("raw_master_must_survive"), 0644))
+	require.NoError(t, os.WriteFile(staleSibMaster, []byte("raw_master_must_survive"), 0600))
 	staleSibDeriv := filepath.Join(fittedDir, "LocalFolder_favorite_images_Wallhaven_harvest1.jpg")
-	require.NoError(t, os.WriteFile(staleSibDeriv, []byte("unframed"), 0644))
+	require.NoError(t, os.WriteFile(staleSibDeriv, []byte("unframed"), 0600))
 	staleFlagDeriv := filepath.Join(fittedDir, "Wallhaven_harvest2.jpg")
-	require.NoError(t, os.WriteFile(staleFlagDeriv, []byte("unframed2"), 0644))
+	require.NoError(t, os.WriteFile(staleFlagDeriv, []byte("unframed2"), 0600))
 
 	require.True(t, store.Add(provider.Image{
 		ID:       "Wallhaven_harvest1",

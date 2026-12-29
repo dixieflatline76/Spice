@@ -121,9 +121,20 @@ type showImageRequest struct {
 	done chan bool
 }
 
+type tuningReqKind uint8
+
+const (
+	tuningReqExplicit tuningReqKind = iota
+	tuningReqFrameMode
+	tuningReqAnchor
+)
+
 type tuningRequest struct {
-	opts provider.TuningOptions
-	done chan bool
+	kind      tuningReqKind
+	opts      provider.TuningOptions
+	frameMode int
+	anchor    provider.CropAnchor
+	done      chan bool
 }
 
 // MonitorController is an Actor that manages one specific monitor.
@@ -148,6 +159,7 @@ type MonitorController struct {
 	isRunning          bool
 	actorDone          chan struct{}
 	OnWallpaperChanged func(img provider.Image, monitorID int)
+	OnHUDStateChanged  func()
 	OnFavoriteRequest  func(img provider.Image)
 	OnFetchRequest     func()
 	OnNotifyUser       func(title, message string)
@@ -210,6 +222,30 @@ func (mc *MonitorController) notifyUserAsync(title, message string) {
 // THIS request finishes (including early error/skip/FocusMode paths), or ctx/actor terminates.
 // Returns true only when the tuned derivative was actually rendered and applied to the OS desktop.
 func (mc *MonitorController) ApplyTuningAndWait(ctx context.Context, opts provider.TuningOptions) bool {
+	return mc.submitTuningRequestAndWait(ctx, tuningRequest{
+		kind: tuningReqExplicit,
+		opts: opts,
+	})
+}
+
+// ApplyFrameModeAndWait toggles (mode=0) or forces (mode=1 on, mode=-1 off) Virtual Frame on the
+// monitor actor and blocks until reprocessing finishes or refuses.
+func (mc *MonitorController) ApplyFrameModeAndWait(ctx context.Context, mode int) bool {
+	return mc.submitTuningRequestAndWait(ctx, tuningRequest{
+		kind:      tuningReqFrameMode,
+		frameMode: mode,
+	})
+}
+
+// ApplyAnchorAndWait applies a crop anchor on the monitor actor and blocks until reprocessing finishes.
+func (mc *MonitorController) ApplyAnchorAndWait(ctx context.Context, anchor provider.CropAnchor) bool {
+	return mc.submitTuningRequestAndWait(ctx, tuningRequest{
+		kind:   tuningReqAnchor,
+		anchor: anchor,
+	})
+}
+
+func (mc *MonitorController) submitTuningRequestAndWait(ctx context.Context, req tuningRequest) bool {
 	if mc == nil || mc.tuningReqChan == nil {
 		return false
 	}
@@ -224,10 +260,7 @@ func (mc *MonitorController) ApplyTuningAndWait(ctx context.Context, opts provid
 		return false
 	}
 
-	req := tuningRequest{
-		opts: opts,
-		done: make(chan bool, 1),
-	}
+	req.done = make(chan bool, 1)
 
 	select {
 	case mc.tuningReqChan <- req:
@@ -645,12 +678,30 @@ func (mc *MonitorController) Run(ctx context.Context) {
 			if !ok {
 				return
 			}
+			// Drain any already-buffered commands first so an immediately preceding
+			// Next/Prev on mc.Commands always transitions CurrentImage before tuning runs.
+		preTuningCmdDrain:
+			for commandsOpen || deferredCmd != nil {
+				if deferredCmd != nil {
+					cmd := *deferredCmd
+					deferredCmd = nil
+					processCmd(cmd)
+					continue
+				}
+				select {
+				case cmd, ok2 := <-mc.Commands:
+					if !ok2 {
+						commandsOpen = false
+						break preTuningCmdDrain
+					}
+					processCmd(cmd)
+				default:
+					break preTuningCmdDrain
+				}
+			}
 			mc.mu.Lock()
 			mc.actorLocked = true
-			applied := false
-			if !mc.State.FocusMode {
-				applied = mc.reprocessWithTuning(req.opts)
-			}
+			applied := mc.executeTuningRequestLocked(req)
 			mc.actorLocked = false
 			mc.mu.Unlock()
 			if req.done != nil {
@@ -706,17 +757,7 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 
 	// Legacy Anchor commands (200-209)
 	if cmd >= CmdAnchorAuto && cmd <= CmdAnchorBR {
-		if mc.State.FocusMode {
-			return
-		}
-		img := mc.State.CurrentImage
-		if img.ID == "" {
-			return
-		}
-		resKey := fmt.Sprintf("%dx%d", mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
-		opts := img.GetTuning(resKey)
-		opts.Anchor = provider.CropAnchor(cmd)
-		mc.reprocessWithTuning(opts)
+		mc.applyCropAnchorLocked(provider.CropAnchor(cmd))
 		return
 	}
 
@@ -772,23 +813,51 @@ func (mc *MonitorController) handleCommand(cmd Command) {
 	}
 }
 
-func (mc *MonitorController) setVirtualFrameModeLocked(mode int) {
+func (mc *MonitorController) executeTuningRequestLocked(req tuningRequest) bool {
 	if mc.State.FocusMode {
-		return
+		return false
+	}
+	switch req.kind {
+	case tuningReqFrameMode:
+		return mc.setVirtualFrameModeLocked(req.frameMode)
+	case tuningReqAnchor:
+		return mc.applyCropAnchorLocked(req.anchor)
+	default:
+		return mc.reprocessWithTuning(req.opts)
+	}
+}
+
+func (mc *MonitorController) applyCropAnchorLocked(anchor provider.CropAnchor) bool {
+	if mc.State.FocusMode || anchor < provider.AnchorAuto || anchor > provider.AnchorBottomRight {
+		return false
+	}
+	img := mc.State.CurrentImage
+	if img.ID == "" {
+		return false
+	}
+	resKey := fmt.Sprintf("%dx%d", mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy())
+	opts := img.GetTuning(resKey)
+	opts.Anchor = anchor
+	return mc.reprocessWithTuning(opts)
+}
+
+func (mc *MonitorController) setVirtualFrameModeLocked(mode int) bool {
+	if mc.State.FocusMode {
+		return false
 	}
 	if mc.cfg != nil {
 		if !mc.cfg.GetEditionPolicy().IsFrameToggleShortcutAllowed() {
-			return
+			return false
 		}
 		if mc.cfg.GetSmartFitMode() == SmartFitOff {
 			mc.notifyUserAsync(i18n.T("Virtual Museum Frame"), i18n.T("Enable Smart Fit to use Virtual Framing"))
-			return
+			return false
 		}
 	}
 	img := mc.State.CurrentImage
 	monW, monH := mc.Monitor.Rect.Dx(), mc.Monitor.Rect.Dy()
 	if img.ID == "" || monW <= 0 || monH <= 0 {
-		return
+		return false
 	}
 
 	resKey := fmt.Sprintf("%dx%d", monW, monH)
@@ -801,12 +870,12 @@ func (mc *MonitorController) setVirtualFrameModeLocked(mode int) {
 	switch {
 	case mode > 0:
 		if currentlyFramed {
-			return
+			return false
 		}
 		wantOn = true
 	case mode < 0:
 		if !currentlyFramed {
-			return
+			return false
 		}
 		wantOn = false
 	default:
@@ -825,14 +894,14 @@ func (mc *MonitorController) setVirtualFrameModeLocked(mode int) {
 						i18n.Tf("Display {{.ID}}: Frame Required (Aspect Ratio)", map[string]any{"ID": mc.ID + 1}),
 					)
 				}
-				return
+				return false
 			}
 		}
 		opts.FrameOverride = provider.FrameOverrideForceOff
 	} else {
 		opts.FrameOverride = provider.FrameOverrideForceOn
 	}
-	mc.reprocessWithTuning(opts)
+	return mc.reprocessWithTuning(opts)
 }
 
 func (mc *MonitorController) enterFocusMode() {
@@ -971,6 +1040,10 @@ func (mc *MonitorController) next(manual bool) {
 		img, ok := mc.Store.GetByID(nextID)
 		if !ok {
 			log.Debugf("[Monitor %d] Skipping image missing from store (likely recently deleted): %s", mc.ID, nextID)
+			continue
+		}
+		if mc.cfg != nil && mc.cfg.IsImageAvoided(img) {
+			log.Debugf("[Monitor %d] Skipping blocked upstream image during rotation: %s (source: %s)", mc.ID, nextID, img.SourceID)
 			continue
 		}
 
@@ -1385,9 +1458,12 @@ func (mc *MonitorController) deleteCurrent() {
 	log.Printf("[Monitor %d] Deleting image %s", mc.ID, img.ID)
 	// 1. Mark as blocked/deleted in store
 	mc.Store.Remove(img.ID)
-	// 2. Add to avoid set
+	// 2. Add to avoid set (including upstream SourceID provenance when present)
 	if mc.cfg != nil {
 		mc.cfg.AddToAvoidSet(img.ID)
+		if srcID := img.EffectiveSourceID(); srcID != "" && srcID != img.ID {
+			mc.cfg.AddToAvoidSet(srcID)
+		}
 	}
 
 	// 3. Move to next
@@ -1416,6 +1492,9 @@ func (mc *MonitorController) syncState() {
 	if img, ok := mc.Store.GetByID(mc.State.CurrentID); ok {
 		log.Debugf("[Monitor %d] Metadata updated for %s (Favorited: %v)", mc.ID, img.ID, img.IsFavorited)
 		mc.State.CurrentImage = img
+		if mc.OnHUDStateChanged != nil {
+			go mc.OnHUDStateChanged()
+		}
 	}
 }
 
@@ -1582,7 +1661,7 @@ func (mc *MonitorController) reprocessWithTuning(opts provider.TuningOptions) bo
 	virtualMatted := false
 	ctx = context.WithValue(ctx, provider.VirtualFramedKey, &virtualFramed)
 	ctx = context.WithValue(ctx, provider.VirtualMattedKey, &virtualMatted)
-	ctx = context.WithValue(ctx, provider.ProviderIDKey, effectiveFramingProviderID(img.Provider, img.ID))
+	ctx = context.WithValue(ctx, provider.ProviderIDKey, framingProviderForImage(img))
 
 	processedImg, err := mc.processor.FitImage(ctx, srcImg, width, height, opts)
 	if err != nil {
