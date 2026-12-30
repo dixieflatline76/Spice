@@ -1,0 +1,178 @@
+language: "zh-Hant"
+settings:
+  ignore_whitespace: true
+skip_words:
+  - "請"
+  - "幫我"
+  - "麻煩"
+
+expansion_rules:
+  on_target: "[在]{display}[上]"
+  wp_noun: "(桌布 | 壁紙 | 背景 | 圖片 | 照片 | 畫作 | 油畫 | 作品)"
+
+lists:
+  anchor:
+    values:
+      - in: "(自動 | 智慧 | 預設 | 重設)"
+        out: "auto"
+      - in: "(置中 | 中心 | 中間)"
+        out: "center"
+      - in: "(頂部 | 上方 | 往上 | 上面)"
+        out: "top"
+      - in: "(底部 | 下方 | 往下 | 下面)"
+        out: "bottom"
+      - in: "(左邊 | 左側 | 往左)"
+        out: "left"
+      - in: "(右邊 | 右側 | 往右)"
+        out: "right"
+      - in: "(左上 | 左上角)"
+        out: "top_left"
+      - in: "(右上 | 右上角)"
+        out: "top_right"
+      - in: "(左下 | 左下角)"
+        out: "bottom_left"
+      - in: "(右下 | 右下角)"
+        out: "bottom_right"
+
+  help_topic:
+    values:
+      - in: "(快捷鍵 | 鍵盤快捷鍵 | 熱鍵 | 快捷列)"
+        out: "shortcuts"
+      - in: "(博物館 | 圖源 | 來源 | 目錄 | 畫廊)"
+        out: "sources"
+      - in: "(畫框 | 博物館畫框 | 裁切 | 裁剪)"
+        out: "framing"
+      - in: "(專注模式 | 會議模式 | 簡報模式)"
+        out: "focus"
+      - in: "(輪播 | 排除 | 過濾 | 儲存 | 收藏)"
+        out: "search"
+      - in: "(離線 | 隱私 | 本機 | 雲端 | 模型)"
+        out: "privacy"
+
+intents:
+  NextWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>](下一張[<wp_noun>] | 下一個 | 換一張[<wp_noun>] | 跳過 | 隨機換一張)"
+
+  PreviousWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>](上一張[<wp_noun>] | 上一個 | 返回上一張 | 復原)"
+
+  ShuffleWallpapers:
+    data:
+      - sentences:
+          - "[<on_target>](隨機打亂 | 打亂順序 | 重新洗牌)"
+
+  PauseRotation:
+    data:
+      - sentences:
+          - "[<on_target>]暫停[輪播 | 播放 | 切換]"
+          - "暫停<on_target>[的輪播]"
+
+  ResumeRotation:
+    data:
+      - sentences:
+          - "[<on_target>](繼續 | 恢復 | 開始)[輪播 | 播放 | 切換]"
+          - "(繼續 | 恢復)<on_target>[的輪播]"
+
+  EnterFocusMode:
+    data:
+      - sentences:
+          - "(進入 | 開啟 | 打開)(專注模式 | 會議模式 | 簡報模式)"
+          - "我(在開會 | 正在開會 | 要開會了)"
+
+  ExitFocusMode:
+    data:
+      - sentences:
+          - "(退出 | 關閉 | 結束)(專注模式 | 會議模式 | 簡報模式)"
+          - "(會議 | 簡報)(結束了 | 開完了)"
+
+  FavoriteAdd:
+    data:
+      - sentences:
+          - "[<on_target>](收藏[這張 | 目前<wp_noun>] | 加入最愛 | 加入收藏 | 我很喜歡這張)"
+
+  FavoriteRemove:
+    data:
+      - sentences:
+          - "[<on_target>](取消收藏 | 從最愛移除)"
+
+  BlockWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>](封鎖[這張 | 目前<wp_noun>] | 刪除並封鎖 | 不要再顯示這張)"
+
+  FrameOn:
+    data:
+      - sentences:
+          - "[<on_target>](加上 | 開啟 | 顯示)(畫框 | 博物館畫框 | 虛擬畫框)"
+
+  FrameOff:
+    data:
+      - sentences:
+          - "[<on_target>](去掉 | 關閉 | 移除 | 隱藏)(畫框 | 博物館畫框 | 虛擬畫框)"
+
+  CropAnchor:
+    data:
+      - sentences:
+          - "[<on_target>](裁切到 | 對齊到 | 移到){anchor}"
+      - sentences:
+          - "[<on_target>]([人物]頭部被裁掉了 | 頭被切掉了 | 臉被裁掉了)"
+        slots:
+          anchor: "top"
+      - sentences:
+          - "[<on_target>](置中裁切 | 畫面置中)"
+        slots:
+          anchor: "center"
+      - sentences:
+          - "[<on_target>](重設裁切 | 自動裁切)"
+        slots:
+          anchor: "auto"
+
+  OpenPreferences:
+    data:
+      - sentences:
+          - "(開啟 | 打開 | 顯示)(設定 | 偏好設定)"
+
+  OpenWallpaperSource:
+    data:
+      - sentences:
+          - "[<on_target>](開啟(原網頁 | 來源網頁 | 博物館頁面) | 在瀏覽器中開啟)"
+
+  HelpCapabilities:
+    data:
+      - sentences:
+          - "(你能做什麼 | 你會做什麼 | 說明 | 幫助 | 指令列表 | 你好)"
+      - sentences:
+          - "(關於 | 介紹 | 怎麼用){help_topic}[的說明]"
+      - sentences:
+          - "(你是離線的嗎 | 是否離線運作 | 需要連網嗎)"
+        slots:
+          help_topic: "privacy"
+
+  InspectWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>](這幅畫是誰畫的 | 這是誰畫的 | 作者是誰 | 這張<wp_noun>叫什麼 | 目前顯示的是什麼 | 桌布資訊)"
+
+  RotationStatus:
+    data:
+      - sentences:
+          - "(目前狀態 | 輪播狀態 | 查看狀態)"
+
+  AnaphoraArtist:
+    data:
+      - sentences:
+          - "[<on_target>][顯示 | 來點]這位(畫家 | 藝術家 | 作者 | 攝影師)的(其他作品 | 更多作品)"
+
+  AnaphoraSimilar:
+    data:
+      - sentences:
+          - "[<on_target>][顯示 | 來點](類似這張的[<wp_noun>] | 相似的<wp_noun> | 更多類似的)"
+
+  AnaphoraSource:
+    data:
+      - sentences:
+          - "[<on_target>][顯示 | 來點]這個(博物館 | 來源 | 圖源)的(其他作品 | 更多作品)"

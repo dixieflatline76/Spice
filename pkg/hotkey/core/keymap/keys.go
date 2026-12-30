@@ -22,7 +22,8 @@ const (
 	KeyDigit9
 	KeyTab
 	KeyShiftTab
-	KeyCommitClose // Space, Return, or Escape inside Stage 2
+	KeyCommitClose // Return or Escape inside Stage 2
+	KeyAskChilli   // Space inside Stage 2 (repurposed to summon Ask Chilli in Full Edition; closes in Lite)
 
 	// Positional 3x3 crop anchor block (US QWERTY: Q W E / A S D / Z X C)
 	KeyGridTL
@@ -79,6 +80,7 @@ const (
 	ActionPreferences ActionID = "preferences"
 	ActionSync        ActionID = "sync"
 	ActionCommitClose ActionID = "commit_close"
+	ActionAskChilli   ActionID = "ask_chilli"
 )
 
 // CropAnchor numeric values mirror pkg/provider.CropAnchor (200..209) so core/keymap
@@ -159,6 +161,8 @@ func Stage2ActionForKey(k PhysicalKey) (ActionID, bool) {
 		return ActionFocusMode, true
 	case KeyCommitClose:
 		return ActionCommitClose, true
+	case KeyAskChilli:
+		return ActionAskChilli, true
 	default:
 		return ActionNone, false
 	}

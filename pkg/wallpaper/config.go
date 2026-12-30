@@ -67,6 +67,7 @@ type Config struct {
 	secretCache       map[string]string // In-memory keyring cache (presence == loaded, including ErrNotFound -> "")
 	queryFilterEpoch  atomic.Uint64     // Monotonic epoch bumped whenever config/query filters change
 	ratingRotations   atomic.Int64      // Lock-free rotation counter cached for O(1) Store rating milestone checks
+	quickBarUses      atomic.Int64      // Lock-free Quick Bar action counter for 15-use progressive label graduation
 	// Advanced
 	LogLevel                string             `json:"-"`
 	MaxConcurrentProcessors int                `json:"-"`
@@ -90,6 +91,7 @@ type Config struct {
 	PowerHUDEnabled             bool                                         `json:"power_hud_enabled"`
 	PowerHUDEnabledSet          bool                                         `json:"power_hud_enabled_set,omitempty"`
 	PowerHUDTimeoutSeconds      float64                                      `json:"power_hud_timeout_seconds,omitempty"`
+	QuickBarStyle               QuickBarStyleMode                            `json:"quick_bar_style,omitempty"`
 	Stage2TriggerPreset         string                                       `json:"stage2_trigger_preset,omitempty"`
 	Tier1DisabledActions        []string                                     `json:"tier1_disabled_actions,omitempty"`
 	MCPAccessMode               string                                       `json:"mcp_access_mode,omitempty"`
@@ -400,6 +402,7 @@ func (c *Config) loadFromPrefs() error {
 		c.PowerHUDEnabledSet = true
 	}
 	c.PowerHUDTimeoutSeconds = normalizePowerHUDTimeoutSeconds(c.PowerHUDTimeoutSeconds)
+	c.QuickBarStyle = normalizeQuickBarStyleMode(int(c.QuickBarStyle))
 	c.Tier1DisabledActions = normalizeActionIDs(c.Tier1DisabledActions)
 	c.MCPAccessMode = string(api.NormalizeMCPAccessMode(c.MCPAccessMode))
 	c.MCPPort = api.NormalizeMCPPort(c.MCPPort)
@@ -432,6 +435,7 @@ func (c *Config) loadFromPrefs() error {
 		c.Queries[i].TargetMonitors = normalizeTargetMonitors(c.Queries[i].TargetMonitors)
 	}
 	c.ratingRotations.Store(int64(c.IntWithFallback(StoreRatingRotationsPrefKey, 0)))
+	c.quickBarUses.Store(int64(c.IntWithFallback(QuickBarUseCountPrefKey, 0)))
 	c.queryFilterEpoch.Add(1)
 
 	return nil
@@ -1425,6 +1429,103 @@ func (c *Config) SetPowerHUDTimeoutSeconds(sec float64) {
 	c.save()
 }
 
+// QuickBarStyleMode controls whether the floating Quick Bar displays progressive zone helper labels.
+type QuickBarStyleMode int
+
+const (
+	QuickBarStyleAuto      QuickBarStyleMode = 0 // Show zone labels until QuickBarGraduationUses completed actions (default)
+	QuickBarStyleCompact   QuickBarStyleMode = 1 // Always compact glass without zone headers
+	QuickBarStyleLabeled   QuickBarStyleMode = 2 // Always display zone headers and ALL-mode hint
+	QuickBarGraduationUses int               = 15
+)
+
+func (m QuickBarStyleMode) String() string {
+	switch m {
+	case QuickBarStyleAuto:
+		return i18n.T("Auto (Hide labels after 15 uses)")
+	case QuickBarStyleCompact:
+		return i18n.T("Compact")
+	case QuickBarStyleLabeled:
+		return i18n.T("Always show labels")
+	default:
+		return i18n.T("Auto (Hide labels after 15 uses)")
+	}
+}
+
+// GetQuickBarStyleOptions returns the localized dropdown labels for QuickBarStyleMode.
+func GetQuickBarStyleOptions() []string {
+	return []string{
+		QuickBarStyleAuto.String(),
+		QuickBarStyleCompact.String(),
+		QuickBarStyleLabeled.String(),
+	}
+}
+
+func normalizeQuickBarStyleMode(raw int) QuickBarStyleMode {
+	mode := QuickBarStyleMode(raw)
+	if mode < QuickBarStyleAuto || mode > QuickBarStyleLabeled {
+		return QuickBarStyleAuto
+	}
+	return mode
+}
+
+// GetQuickBarStyleMode returns the persisted Quick Bar layout density mode (default: QuickBarStyleAuto).
+func (c *Config) GetQuickBarStyleMode() QuickBarStyleMode {
+	if c == nil {
+		return QuickBarStyleAuto
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return normalizeQuickBarStyleMode(int(c.QuickBarStyle))
+}
+
+// SetQuickBarStyleMode clamps and persists the Quick Bar layout density mode.
+func (c *Config) SetQuickBarStyleMode(mode QuickBarStyleMode) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.QuickBarStyle = normalizeQuickBarStyleMode(int(mode))
+	c.save()
+}
+
+// GetQuickBarUseCount returns the number of completed Quick Bar feature actions.
+func (c *Config) GetQuickBarUseCount() int {
+	if c == nil {
+		return 0
+	}
+	n := int(c.quickBarUses.Load())
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// RecordQuickBarAction increments the progressive Quick Bar onboarding counter in O(1).
+// Once graduated past QuickBarGraduationUses, disk preference writes stop automatically.
+func (c *Config) RecordQuickBarAction() {
+	if c == nil {
+		return
+	}
+	n := c.quickBarUses.Add(1)
+	if c.Preferences != nil && n <= int64(QuickBarGraduationUses) {
+		c.SetInt(QuickBarUseCountPrefKey, int(n))
+	}
+}
+
+// ShouldShowQuickBarLabels reports whether the Quick Bar should render zone headers & ALL-mode hints.
+func (c *Config) ShouldShowQuickBarLabels() bool {
+	switch c.GetQuickBarStyleMode() {
+	case QuickBarStyleCompact:
+		return false
+	case QuickBarStyleLabeled:
+		return true
+	default:
+		return c.GetQuickBarUseCount() < QuickBarGraduationUses
+	}
+}
+
 // GetStage2TriggerPreset returns the persisted Stage 2 summon trigger preset ID (empty means platform default).
 func (c *Config) GetStage2TriggerPreset() string {
 	if c == nil {
@@ -1670,6 +1771,7 @@ func (c *Config) save() {
 		PowerHUDEnabled:        c.PowerHUDEnabled,
 		PowerHUDEnabledSet:     c.PowerHUDEnabledSet,
 		PowerHUDTimeoutSeconds: c.PowerHUDTimeoutSeconds,
+		QuickBarStyle:          c.QuickBarStyle,
 		Stage2TriggerPreset:    c.Stage2TriggerPreset,
 		MCPAccessMode:          c.MCPAccessMode,
 		MCPPort:                c.MCPPort,

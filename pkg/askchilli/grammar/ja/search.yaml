@@ -1,0 +1,39 @@
+language: "ja"
+settings:
+  ignore_whitespace: true
+skip_words:
+  - "ください"
+  - "お願いします"
+
+expansion_rules:
+  on_target_req: "{display}(に | で)"
+  from_source: "{provider}(から | で)"
+  wp_tail: "[の壁紙 | の背景 | の画像]"
+  show_verb: "(を表示[して] | を見せて | に設定[して] | にして | に変えて | を検索[して] | を探して)"
+  add_verb: "(を[ローテーションに]追加[して] | を登録[して] | をローテーションに入れて)"
+
+lists:
+  query:
+    wildcard: true
+
+intents:
+  AddWallpaperQuery:
+    data:
+      - sentences:
+          - "<on_target_req><from_source>{query}<wp_tail><add_verb>"
+          - "<from_source><on_target_req>{query}<wp_tail><add_verb>"
+          - "<on_target_req>{query}<wp_tail><add_verb>"
+          - "<from_source>{query}<wp_tail><add_verb>"
+          - "{query}<wp_tail><add_verb>"
+
+  ShowWallpaper:
+    data:
+      - sentences:
+          - "<on_target_req><from_source>{query}<wp_tail><show_verb>"
+          - "<from_source><on_target_req>{query}<wp_tail><show_verb>"
+          - "<on_target_req>{query}<wp_tail><show_verb>"
+          - "<from_source>{query}<wp_tail><show_verb>"
+          - "{query}<wp_tail><show_verb>"
+          - "<on_target_req><from_source>{query}<wp_tail>"
+          - "<on_target_req>{query}<wp_tail>"
+          - "<from_source>{query}<wp_tail>"

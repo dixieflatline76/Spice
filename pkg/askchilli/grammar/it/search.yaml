@@ -1,0 +1,37 @@
+language: "it"
+
+expansion_rules:
+  on_target_req: "(su | sul | sullo | sulla | sui | sugli | per) [il | lo | la | mio | miei] {display}"
+  on_target_opt: "[su | sul | sullo | sulla | sui | sugli | per] [il | lo | la | mio | miei] {display}"
+  from_source: "(da | dal | dalla | su | via) {provider}"
+  show_verb: "(mostra | mostrami | metti | imposta | cerca | trova | carica)"
+  add_verb: "(aggiungi | salva | iscriviti a)"
+
+lists:
+  query:
+    wildcard: true
+
+intents:
+  AddWallpaperQuery:
+    data:
+      - sentences:
+          - "<add_verb> {query} <from_source> <on_target_req>"
+          - "<add_verb> {query} <on_target_req> <from_source>"
+          - "<add_verb> {query} <from_source>"
+          - "<add_verb> {query} <on_target_req>"
+          - "<add_verb> {query}"
+
+  ShowWallpaper:
+    data:
+      - sentences:
+          - "<show_verb> {query} <from_source> <on_target_req>"
+          - "<show_verb> {query} <on_target_req> <from_source>"
+          - "<show_verb> {query} <from_source>"
+          - "<show_verb> {query} <on_target_req>"
+          - "<on_target_opt> <show_verb> {query} <from_source>"
+          - "<on_target_opt> <show_verb> {query}"
+          - "<show_verb> {query}"
+          - "{query} <from_source> <on_target_req>"
+          - "{query} <on_target_req> <from_source>"
+          - "{query} <from_source>"
+          - "{query} <on_target_req>"

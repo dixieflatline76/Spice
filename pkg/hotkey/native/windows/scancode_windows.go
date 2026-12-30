@@ -224,7 +224,7 @@ func defaultStage2Specs() []stage2Spec {
 		{id: hotkeyIDStage2Base + 23, key: keymap.KeyNext, vk: 0x27},
 		{id: hotkeyIDStage2Base + 24, key: keymap.KeyFav, vk: 0x26},
 		{id: hotkeyIDStage2Base + 25, key: keymap.KeyBlock, vk: 0x28},
-		{id: hotkeyIDStage2Base + 26, key: keymap.KeyCommitClose, vk: 0x20}, // Space
+		{id: hotkeyIDStage2Base + 26, key: keymap.KeyAskChilli, vk: 0x20},   // Space (Ask Chilli in Full; close in Lite)
 		{id: hotkeyIDStage2Base + 27, key: keymap.KeyCommitClose, vk: 0x0D}, // Return
 		{id: hotkeyIDStage2Base + 28, key: keymap.KeyCommitClose, vk: 0x1B}, // Esc
 

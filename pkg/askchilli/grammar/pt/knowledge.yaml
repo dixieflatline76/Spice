@@ -1,0 +1,176 @@
+language: "pt"
+
+lists:
+  vibe_rewrite:
+    values:
+      - in: "(nenúfares [de monet] | nenufares [de monet] | lírios d'água de monet)"
+        out: "Claude Monet Water Lilies"
+        metadata: { style: "classic_art" }
+      - in: "(noite estrelada | a noite estrelada [de van gogh])"
+        out: "Van Gogh Starry Night"
+        metadata: { style: "classic_art" }
+      - in: "(a grande onda [de kanagawa] | onda de hokusai)"
+        out: "Katsushika Hokusai Great Wave"
+        metadata: { style: "classic_art" }
+      - in: "(moça com brinco de pérola | rapariga com brinco de pérola)"
+        out: "Vermeer Girl with a Pearl Earring"
+        metadata: { style: "classic_art" }
+      - in: "(a ronda noturna | ronda da noite)"
+        out: "Rembrandt Night Watch"
+        metadata: { style: "classic_art" }
+      - in: "(caminhante sobre o mar de névoa)"
+        out: "Caspar David Friedrich Wanderer above the Sea of Fog"
+        metadata: { style: "classic_art" }
+      - in: "(o beijo [de klimt])"
+        out: "Gustav Klimt The Kiss"
+        metadata: { style: "classic_art" }
+      - in: "(o grito [de munch])"
+        out: "Edvard Munch The Scream"
+        metadata: { style: "classic_art" }
+      - in: "(o nascimento de vênus | nascimento de venus | mona lisa)"
+        out: "Botticelli Birth of Venus"
+        metadata: { style: "classic_art" }
+      - in: "(a escola de atenas | escola de atenas)"
+        out: "Raphael School of Athens"
+        metadata: { style: "classic_art" }
+      - in: "(impressionismo | pintura impressionista | quadros impressionistas)"
+        out: "impressionist painting"
+        metadata: { style: "classic_art" }
+      - in: "(renascimento | pintura renascentista | renascimento italiano)"
+        out: "Italian Renaissance painting"
+        metadata: { style: "classic_art" }
+      - in: "(barroco | pintura barroca | claro-escuro)"
+        out: "Baroque oil painting"
+        metadata: { style: "classic_art" }
+      - in: "(romantismo | pintura romântica)"
+        out: "Romanticism landscape painting"
+        metadata: { style: "classic_art" }
+      - in: "(art nouveau | expressionismo | cubismo | surrealismo | pontilhismo)"
+        out: "modernist fine art painting"
+        metadata: { style: "classic_art" }
+      - in: "(pintura a óleo | pinturas a oleo | arte clássica | grandes mestres)"
+        out: "classical oil painting"
+        metadata: { style: "classic_art" }
+      - in: "(aguarela | aquarela | ilustração botânica | natureza-morta)"
+        out: "watercolor botanical still life painting"
+        metadata: { style: "classic_art" }
+      - in: "(gravura japonesa | ukiyo-e japonês | pintura chinesa a tinta)"
+        out: "ukiyo-e woodblock print"
+        metadata: { style: "classic_art" }
+      - in: "([algo] (relaxante | calmo | tranquilo | sereno | pacífico))"
+        out: "serene misty mountain lake"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "([algo] (aconchegante | acolhedor) | cabana de outono | café chuvoso)"
+        out: "cozy warm autumn cabin"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "([algo] (sombrio | melancólico | atmosférico))"
+        out: "moody foggy pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(para programar | minimalista escuro | preto oled)"
+        out: "dark minimalist abstract"
+        metadata: { style: "digital_art", exclude: "people" }
+      - in: "(floresta nebulosa | floresta com neblina | floresta de pinheiros)"
+        out: "misty pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(floresta de outono | folhas de outono | outono dourado)"
+        out: "autumn forest foliage"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(cerejeiras em flor | flores de cerejeira)"
+        out: "cherry blossoms kyoto"
+        metadata: { style: "photo" }
+      - in: "(aurora boreal | luzes do norte)"
+        out: "aurora borealis night sky"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(via láctea | via lactea | céu estrelado | espaço profundo | nebulosa | galáxia)"
+        out: "milky way deep space nebula"
+        metadata: { style: "photo" }
+      - in: "(montanhas nevadas | alpes suíços | picos alpinos)"
+        out: "snowy alpine mountain peaks"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(ondas do mar | costa | pôr do sol no mar | recife de corais)"
+        out: "ocean coastline sunset waves"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(cachoeira | cachoeiras | cascata | islândia | fiordes noruegueses)"
+        out: "iceland waterfall fjord landscape"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(deserto | dunas de areia | saara)"
+        out: "sahara desert sand dunes"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(tóquio à noite | toquio a noite | cidade neon | noite chuvosa em tóquio)"
+        out: "tokyo night neon rain"
+        metadata: { style: "photo" }
+      - in: "(catedral gótica | arquitetura brutalista | arquitetura preto e branco)"
+        out: "architectural photography"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(vida selvagem | animais selvagens | fotografia da natureza)"
+        out: "wildlife nature photography"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(hora dourada | hora azul | pôr do sol nas montanhas)"
+        out: "golden hour mountain sunset"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(a viagem de chihiro)"
+        out: "Studio Ghibli Spirited Away"
+        metadata: { style: "anime" }
+      - in: "(meu amigo totoro | o meu vizinho totoro)"
+        out: "Studio Ghibli My Neighbor Totoro"
+        metadata: { style: "anime" }
+      - in: "(o castelo animado)"
+        out: "Studio Ghibli Howl's Moving Castle"
+        metadata: { style: "anime" }
+      - in: "(princesa mononoke)"
+        out: "Studio Ghibli Princess Mononoke"
+        metadata: { style: "anime" }
+      - in: "(ficção científica | ficcao cientifica | cidade futurista | nave espacial)"
+        out: "futuristic sci-fi concept art"
+        metadata: { style: "digital_art" }
+
+  known_subject:
+    values:
+      - in: "(monet | claude monet | water lilies | giverny | van gogh | vincent van gogh | edward hopper | hopper | nighthawks)"
+        out: "classic_art"
+      - in: "(rembrandt | vermeer | johannes vermeer | renoir | degas | cezanne | paul cezanne | cézanne | manet | edouard manet | édouard manet)"
+        out: "classic_art"
+      - in: "(pissarro | sisley | morisot | cassatt | caillebotte | seurat | signac | gauguin | toulouse lautrec | toulouse-lautrec)"
+        out: "classic_art"
+      - in: "(klimt | gustav klimt | schiele | egon schiele | munch | edvard munch | mucha | alphonse mucha | matisse | henri matisse)"
+        out: "classic_art"
+      - in: "(kandinsky | paul klee | mondrian | malevich | franz marc | modigliani | chagall | marc chagall | henri rousseau | odilon redon)"
+        out: "classic_art"
+      - in: "(bruegel | pieter bruegel | bosch | hieronymus bosch | van eyck | durer | dürer | albrecht dürer | holbein | frans hals | ruisdael)"
+        out: "classic_art"
+      - in: "(leonardo da vinci | da vinci | michelangelo | raphael | raffaello | botticelli | sandro botticelli | titian | tiziano | tintoretto | veronese | caravaggio | gentileschi)"
+        out: "classic_art"
+      - in: "(velazquez | velázquez | diego velázquez | las meninas | el greco | goya | francisco goya | sorolla | joaquin sorolla | joaquín sorolla)"
+        out: "classic_art"
+      - in: "(rubens | van dyck | poussin | claude lorrain | canaletto | tiepolo | watteau | fragonard | david | ingres | delacroix | eugène delacroix | courbet | millet | corot)"
+        out: "classic_art"
+      - in: "(turner | william turner | constable | caspar david friedrich | friedrich | waterhouse | millais | rossetti | zorn | carl larsson | hammershoi | hammershøi)"
+        out: "classic_art"
+      - in: "(aivazovsky | shishkin | levitan | repin | sargent | whistler | winslow homer | bierstadt | thomas cole | hokusai | katsushika hokusai | hiroshige | kawase hasui | ukiyo-e)"
+        out: "classic_art"
+      - in: "(dolomites | dolomiti | seceda | tre cime | patagonia | torres del paine | fitz roy | lofoten | matterhorn | zermatt | lauterbrunnen)"
+        out: "photo"
+      - in: "(yosemite | el capitan | banff | moraine lake | lake louise | yellowstone | grand canyon | monument valley | antelope canyon)"
+        out: "photo"
+      - in: "(mount fuji | fuji | kyoto | arashiyama | amalfi | positano | cinque terre | santorini | isle of skye | glencoe | sahara | namib | ansel adams)"
+        out: "photo"
+      - in: "(shibuya | shinjuku | manhattan | porsche 911 | formula 1)"
+        out: "photo"
+      - in: "(cyberpunk 2077 | cyberpunk | night city | edgerunners | blade runner | blade runner 2049 | dune | arrakis | interstellar | star wars | mandalorian | tron)"
+        out: "digital_art"
+      - in: "(elden ring | dark souls | bloodborne | sekiro | zelda | breath of the wild | tears of the kingdom | hyrule | witcher | the witcher)"
+        out: "digital_art"
+      - in: "(halo | mass effect | starfield | red dead redemption | ghost of tsushima | horizon zero dawn | firewatch | hollow knight | silksong | subnautica | warhammer 40k | arcane)"
+        out: "digital_art"
+      - in: "(solarpunk | steampunk | biopunk | retrowave | vaporwave | synthwave | outrun | pixel art | low poly | isometric)"
+        out: "digital_art"
+      - in: "(ghibli | studio ghibli | hayao miyazaki | miyazaki | totoro | spirited away | princess mononoke | laputa | nausicaa | porco rosso)"
+        out: "anime"
+      - in: "(makoto shinkai | shinkai | your name | kimi no na wa | suzume | akira | ghost in the shell | evangelion | cowboy bebop | violet evergarden | frieren | jujutsu kaisen | demon slayer | one piece | berserk | vinland saga)"
+        out: "anime"
+
+intents:
+  CuratedVibeRewrite:
+    data:
+      - sentences:
+          - "{vibe_rewrite}"

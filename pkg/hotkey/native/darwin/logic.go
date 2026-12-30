@@ -249,7 +249,9 @@ func MapDarwinKeyCode(kc uint16, shift bool) keymap.PhysicalKey {
 			return keymap.KeyShiftTab
 		}
 		return keymap.KeyTab
-	case 49, 36, 53: // Space, Return, Escape
+	case 49: // Space
+		return keymap.KeyAskChilli
+	case 36, 53: // Return, Escape
 		return keymap.KeyCommitClose
 	case 29, 82:
 		return keymap.KeyDigit0

@@ -67,6 +67,8 @@ type SpiceApp struct {
 	pendingUpdateItem *fyne.MenuItem
 	winLifecycleMu    sync.Mutex
 	winLifecycle      *windowLifecycleTracker
+	askChilliMu       sync.Mutex
+	askChilliOverlay  *askChilliOverlayController
 	tuneSeq           atomic.Uint64
 	darkThemeCached   atomic.Bool
 	darkThemeInit     atomic.Bool
@@ -527,6 +529,7 @@ func (sa *SpiceApp) UnlockTrayMenu() {
 
 // DeactivateAllPlugins deactivates all plugins in the application
 func (sa *SpiceApp) deactivateAllPlugins() {
+	sa.closeAskChilliOverlay()
 	// Deactivate all plugins
 	for _, plugin := range sa.plugins {
 		plugin.Deactivate()
@@ -1483,6 +1486,30 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 		},
 	}
 
+	legendItems := []schema.ItemSchema{
+		shortcutLegendRow("Tab / Shift+Tab / 0–9", i18n.T("Cycle target (ALL → #1 → #2) or jump directly (0 = ALL)"), true),
+		shortcutLegendRow("← / →  (V / B)", i18n.T("Previous / Next wallpaper (ALL or targeted display)"), true),
+		shortcutLegendRow("P / R", i18n.T("Pause or resume rotation / Shuffle deck (ALL or targeted display)"), true),
+		shortcutLegendRow("↑ / ↓", i18n.T("Favorite or unfavorite / Delete & block image (targeted display)"), true),
+		shortcutLegendRow("Q W E / A S D / Z X C, G", i18n.T("9-way crop anchor grid and Auto smart crop (targeted display)"), true),
+		shortcutLegendRow("F (M) / I", i18n.T("Toggle virtual gallery frame / Open image source in browser (targeted display)"), true),
+	}
+	if wp := wallpaper.GetInstance(); wp != nil && wp.IsAskChilliAllowed() {
+		legendItems = append(legendItems,
+			shortcutLegendRow("Space", i18n.T("Ask Chilli — find wallpapers or control displays by typing"), true),
+			shortcutLegendRow("H / O / Esc", i18n.T("Toggle Focus Mode / Open Preferences / Close quick bar"), false),
+		)
+	} else {
+		legendItems = append(legendItems,
+			shortcutLegendRow("H / O / Space, Esc", i18n.T("Toggle Focus Mode / Open Preferences / Close quick bar"), false),
+		)
+	}
+	legendItems = append(legendItems, schema.HyperlinkItem{
+		ID:   "shortcutsLink",
+		Text: i18n.T("View all shortcuts →"),
+		URL:  "https://github.com/dixieflatline76/Spice/blob/main/docs/user_guide.md#keyboard-shortcuts",
+	})
+
 	shortcutsPanel := &schema.PanelSchema{
 		Sections: []schema.SectionSchema{
 			{
@@ -1536,26 +1563,27 @@ func (sa *SpiceApp) buildAppPrefsTabsSchema(
 							return v == nil || v.(bool)
 						},
 					},
+					schema.SelectItem{
+						Name:         "quickBarStyle",
+						Options:      wallpaper.GetQuickBarStyleOptions(),
+						InitialValue: int(wallpaper.GetInstance().GetQuickBarStyleMode()),
+						Label:        i18n.T("Quick bar style:"),
+						Help:         i18n.T("Show helper labels on the floating quick bar while learning shortcuts, or keep it compact."),
+						ApplyFunc: func(val interface{}) {
+							wallpaper.GetInstance().SetQuickBarStyleMode(wallpaper.QuickBarStyleMode(val.(int)))
+						},
+						EnabledIf: func() bool {
+							v := sm.GetValue("enableQuickBar")
+							return v == nil || v.(bool)
+						},
+					},
 				},
 			},
 			{
 				Title:       i18n.T("Quick Bar Key Reference"),
 				Description: i18n.T("Once summoned, tap single keys to control all displays or a targeted screen:"),
 				Compact:     true,
-				Items: []schema.ItemSchema{
-					shortcutLegendRow("Tab / Shift+Tab / 0–9", i18n.T("Cycle target (ALL → #1 → #2) or jump directly (0 = ALL)"), true),
-					shortcutLegendRow("← / →  (V / B)", i18n.T("Previous / Next wallpaper (ALL or targeted display)"), true),
-					shortcutLegendRow("P / R", i18n.T("Pause or resume rotation / Shuffle deck (ALL or targeted display)"), true),
-					shortcutLegendRow("↑ / ↓", i18n.T("Favorite or unfavorite / Delete & block image (targeted display)"), true),
-					shortcutLegendRow("Q W E / A S D / Z X C, G", i18n.T("9-way crop anchor grid and Auto smart crop (targeted display)"), true),
-					shortcutLegendRow("F (M) / I", i18n.T("Toggle virtual gallery frame / Open image source in browser (targeted display)"), true),
-					shortcutLegendRow("H / O / Space, Esc", i18n.T("Toggle Focus Mode / Open Preferences / Close quick bar"), false),
-					schema.HyperlinkItem{
-						ID:   "shortcutsLink",
-						Text: i18n.T("View all shortcuts →"),
-						URL:  "https://github.com/dixieflatline76/Spice/blob/main/docs/user_guide.md#keyboard-shortcuts",
-					},
-				},
+				Items:       legendItems,
 			},
 		},
 	}

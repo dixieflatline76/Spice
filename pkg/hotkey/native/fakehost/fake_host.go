@@ -207,6 +207,9 @@ type SpyWallpaperPort struct {
 	DarkTheme        bool
 	FocusModeActive  bool
 	FocusModeAllowed bool
+	AskChilliAllowed bool
+	ShowZoneLabels   bool
+	QuickBarActions  int
 	FrameToggleAllow bool
 	TuningBusy       bool
 	StatusText       string
@@ -220,6 +223,7 @@ func NewSpyWallpaperPort(monitors ...native.MonitorSnapshot) *SpyWallpaperPort {
 		Monitors:         monitors,
 		DarkTheme:        true,
 		FocusModeAllowed: true,
+		AskChilliAllowed: true,
 		FrameToggleAllow: true,
 	}
 }
@@ -263,6 +267,24 @@ func (s *SpyWallpaperPort) IsFocusModeAllowed() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.FocusModeAllowed
+}
+func (s *SpyWallpaperPort) IsAskChilliAllowed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.AskChilliAllowed
+}
+func (s *SpyWallpaperPort) ShouldShowQuickBarLabels() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ShowZoneLabels
+}
+func (s *SpyWallpaperPort) RecordQuickBarAction() {
+	s.mu.Lock()
+	s.QuickBarActions++
+	s.mu.Unlock()
+}
+func (s *SpyWallpaperPort) QuickBarLabels() ([4]string, string, string) {
+	return [4]string{"SCREENS", "CROP", "CYCLE / RATE", "MODES"}, "Press Tab or 1–2 for crop & frame", "Space"
 }
 func (s *SpyWallpaperPort) IsFrameToggleAllowed() bool {
 	s.mu.Lock()
@@ -321,3 +343,6 @@ func (s *SpyWallpaperPort) ToggleFocusMode() {
 	s.record("FocusMode", -1, 0)
 }
 func (s *SpyWallpaperPort) OpenSettings() { s.record("Settings", -1, 0) }
+func (s *SpyWallpaperPort) TriggerAskChilli(monitorID int, _ image.Rectangle) {
+	s.record("AskChilli", monitorID, 0)
+}

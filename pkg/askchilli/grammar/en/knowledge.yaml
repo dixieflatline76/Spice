@@ -1,0 +1,168 @@
+language: "en"
+
+# Embedded Hassil Vellum-FST Domain Knowledge Base for Ask Chilli.
+# 1. vibe_rewrite: Translates abstract human moods, aesthetics, work contexts, acronyms,
+#    and common misspellings into crisp catalog search queries + QueryStyle + optional exclusions.
+# 2. known_subject: Instant (< 0.1 ms) Vellum-FST encyclopedia of 250+ artists, masterworks,
+#    art movements, photography destinations, sci-fi/gaming worlds, and anime series that classifies
+#    QueryStyle deterministically while preserving the user's exact query words.
+lists:
+  vibe_rewrite:
+    values:
+      # ── Artist & Movement Spelling / Shorthand Normalizations ──
+      - in: "(vangogh | vincent vangogh)"
+        out: "van gogh"
+        metadata: { style: "classic_art" }
+      - in: "(waterlilies | nympheas)"
+        out: "water lilies"
+        metadata: { style: "classic_art" }
+      - in: "(ukiyo e | ukiyoe)"
+        out: "ukiyo-e"
+        metadata: { style: "classic_art" }
+      - in: "(okeeffe | o keeffe)"
+        out: "Georgia O'Keeffe"
+        metadata: { style: "classic_art" }
+      - in: "(pre raphaelite | preraphaelite)"
+        out: "Pre-Raphaelite"
+        metadata: { style: "classic_art" }
+      - in: "(shan shui | shanshui)"
+        out: "Chinese ink landscape"
+        metadata: { style: "classic_art" }
+
+      # ── Human Moods, Emotions, Work Modes & Aesthetic Vibes ──
+      - in: "(calm | calming | relaxing | peaceful | serene | tranquil | soothing | chill | zen) [vibe | vibes | mood | scenery | nature | scene]"
+        out: "serene misty mountain lake"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(cozy | cosy | hygge | warm cozy | rainy cafe | autumn cabin) [vibe | vibes | mood | aesthetic | scene]"
+        out: "cozy warm autumn cabin"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(dark and moody | moody | brooding | atmospheric dark | moody nature | gloomy)"
+        out: "moody foggy pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(dark academia) [aesthetic | vibe | art | mood]"
+        out: "classical oil painting library"
+        metadata: { style: "classic_art" }
+      - in: "(light academia) [aesthetic | vibe | art]"
+        out: "classical architecture sunlight"
+        metadata: { style: "classic_art" }
+      - in: "(cottagecore) [aesthetic | vibe | mood]"
+        out: "wildflower meadow countryside"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(oled | amoled | pure black | pitch black | true black | dark oled) [minimal | minimalist | dark]"
+        out: "oled black minimalist"
+        metadata: { style: "digital_art" }
+      - in: "(coding | programming | developer | work | productivity | clean desk | subtle | non distracting | low contrast) [vibe | mode | aesthetic]"
+        out: "dark minimalist abstract"
+        metadata: { style: "digital_art", exclude: "people" }
+      - in: "(lofi | lo-fi | lo fi) [chill | study | beats | aesthetic | night | girl | room]"
+        out: "cozy night window anime scenery"
+        metadata: { style: "anime" }
+      - in: "(vaporwave | retrowave | outrun | 80s neon) [aesthetic | vibe]"
+        out: "synthwave retrowave neon"
+        metadata: { style: "digital_art" }
+      - in: "(liminal | liminal space | dreamcore) [aesthetic | vibe]"
+        out: "minimalist foggy architecture"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(golden hour | warm sunset | sunset glow)"
+        out: "golden hour mountain sunset"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(blue hour | twilight glow)"
+        out: "blue hour twilight landscape"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(jwst | james webb | james webb telescope | hubble telescope)"
+        out: "deep space nebula galaxy"
+        metadata: { style: "photo" }
+      - in: "(northern lights | aurora lights)"
+        out: "aurora borealis"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(sakura | sakura blossoms)"
+        out: "cherry blossoms"
+        metadata: { style: "photo" }
+
+  known_subject:
+    values:
+      # ── 1. Classic Art: Master Painters, Sculptors, Movements & Iconic Works ──
+      - in: "(monet | claude monet | water lilies | impression sunrise | giverny)"
+        out: "classic_art"
+      - in: "(van gogh | vincent van gogh | starry night | cafe terrace at night | almond blossoms)"
+        out: "classic_art"
+      - in: "(edward hopper | hopper | nighthawks)"
+        out: "classic_art"
+      - in: "(rembrandt | rembrandt van rijn | night watch | the night watch)"
+        out: "classic_art"
+      - in: "(vermeer | johannes vermeer | jan vermeer | girl with a pearl earring | the milkmaid)"
+        out: "classic_art"
+      - in: "(renoir | pierre auguste renoir | degas | edgar degas | cezanne | paul cezanne | manet | edouard manet)"
+        out: "classic_art"
+      - in: "(pissarro | camille pissarro | sisley | alfred sisley | morisot | berthe morisot | cassatt | mary cassatt | caillebotte)"
+        out: "classic_art"
+      - in: "(seurat | georges seurat | la grande jatte | signac | paul signac | gauguin | paul gauguin | toulouse lautrec)"
+        out: "classic_art"
+      - in: "(klimt | gustav klimt | the kiss | schiele | egon schiele | munch | edvard munch | the scream | mucha | alphonse mucha)"
+        out: "classic_art"
+      - in: "(matisse | henri matisse | kandinsky | wassily kandinsky | paul klee | mondrian | piet mondrian | malevich | franz marc | modigliani | chagall | marc chagall | henri rousseau | odilon redon)"
+        out: "classic_art"
+      - in: "(frans hals | jan steen | pieter de hooch | jacob van ruisdael | ruisdael | hobbema | aelbert cuyp)"
+        out: "classic_art"
+      - in: "(bruegel | pieter bruegel | hunters in the snow | hieronymus bosch | bosch | garden of earthly delights | jan van eyck | van eyck | albrecht durer | durer | hans holbein | holbein)"
+        out: "classic_art"
+      - in: "(leonardo da vinci | da vinci | mona lisa | michelangelo | raphael | school of athens | botticelli | sandro botticelli | birth of venus | primavera)"
+        out: "classic_art"
+      - in: "(titian | tintoretto | veronese | caravaggio | artemisia gentileschi | gentileschi | velazquez | diego velazquez | las meninas | el greco | goya | francisco goya)"
+        out: "classic_art"
+      - in: "(rubens | peter paul rubens | van dyck | nicolas poussin | poussin | claude lorrain | lorrain | canaletto | guardi | tiepolo | watteau | fragonard | boucher | jacques louis david | ingres)"
+        out: "classic_art"
+      - in: "(turner | jmw turner | william turner | fighting temeraire | constable | john constable | hay wain | caspar david friedrich | friedrich | wanderer above the sea of fog)"
+        out: "classic_art"
+      - in: "(delacroix | eugene delacroix | gericault | courbet | gustave courbet | millet | corot | camille corot | bouguereau | alma tadema | leighton)"
+        out: "classic_art"
+      - in: "(waterhouse | john william waterhouse | lady of shalott | millais | ophelia | rossetti | burne jones | pre-raphaelite)"
+        out: "classic_art"
+      - in: "(sorolla | joaquin sorolla | anders zorn | zorn | carl larsson | hammershoi | vilhelm hammershoi | kroyer | eckersberg | cw eckersberg)"
+        out: "classic_art"
+      - in: "(aivazovsky | ivan aivazovsky | ninth wave | shishkin | ivan shishkin | levitan | isaac levitan | repin | ilya repin | kuindzhi)"
+        out: "classic_art"
+      - in: "(sargent | john singer sargent | whistler | james mcneill whistler | winslow homer | bierstadt | albert bierstadt | frederic church | thomas cole | the oxbow | thomas moran | georgia o'keeffe | childe hassam | maxfield parrish | nc wyeth | andrew wyeth | thomas eakins)"
+        out: "classic_art"
+      - in: "(hokusai | katsushika hokusai | great wave | the great wave | hiroshige | utagawa hiroshige | kawase hasui | hasui | hiroshi yoshida | ukiyo-e | shin hanga)"
+        out: "classic_art"
+      - in: "(impressionism | post-impressionism | post impressionism | dutch golden age | hudson river school | renaissance | italian renaissance | northern renaissance | baroque | chiaroscuro | rococo | romanticism | neoclassicism | neoclassical | art nouveau | art deco | bauhaus | pointillism | fauvism | expressionism | cubism | surrealism | botanical illustration | still life)"
+        out: "classic_art"
+
+      # ── 2. Photography: World Landmarks, Nature, Architecture, Wildlife & Space ──
+      - in: "(dolomites | italian alps | seceda | tre cime | patagonia | torres del paine | fitz roy | iceland | lofoten | norwegian fjords | swiss alps | matterhorn | lauterbrunnen | zermatt)"
+        out: "photo"
+      - in: "(yosemite | el capitan | half dome | banff | moraine lake | lake louise | canadian rockies | grand teton | yellowstone | zion | grand canyon | monument valley | antelope canyon)"
+        out: "photo"
+      - in: "(mount fuji | mt fuji | kyoto | arashiyama | amalfi | amalfi coast | positano | cinque terre | santorini | scottish highlands | isle of skye | glencoe | sahara | namib)"
+        out: "photo"
+      - in: "(misty forest | foggy forest | pine forest | redwood forest | pacific northwest | autumn foliage | autumn forest | fall leaves | cherry blossoms | snowy mountains | alpine peaks)"
+        out: "photo"
+      - in: "(ocean waves | coastline | coral reef | waterfall | waterfalls | fjord | fjords | wildflower meadow | desert dunes | sand dunes | aurora | aurora borealis | milky way | night sky | deep space | nebula | ansel adams)"
+        out: "photo"
+      - in: "(tokyo night | shibuya | shinjuku | hong kong | manhattan skyline | new york skyline | chicago skyline | gothic cathedral | brutalist | brutalism | architectural | wildlife | macro nature | porsche 911 | classic porsche | formula 1 | aviation)"
+        out: "photo"
+
+      # ── 3. Digital Art: Sci-Fi, Gaming, Concept Art & Minimal / Neon Themes ──
+      - in: "(cyberpunk 2077 | night city | edgerunners | blade runner | blade runner 2049 | dune | arrakis | interstellar | star wars | mandalorian | tron | tron legacy)"
+        out: "digital_art"
+      - in: "(elden ring | erdtree | dark souls | bloodborne | sekiro | zelda | breath of the wild | tears of the kingdom | hyrule | witcher | the witcher)"
+        out: "digital_art"
+      - in: "(halo | mass effect | no mans sky | starfield | red dead redemption | ghost of tsushima | horizon zero dawn | horizon forbidden west | firewatch | hollow knight | silksong | subnautica | warhammer 40k | arcane | spider-verse | spider verse)"
+        out: "digital_art"
+      - in: "(solarpunk | steampunk | biopunk | dieselpunk | retrowave | vaporwave | outrun | concept art | low poly | isometric | pixel art | fractal | wireframe)"
+        out: "digital_art"
+
+      # ── 4. Anime & Japanese Animation ──
+      - in: "(ghibli | studio ghibli | hayao miyazaki | miyazaki | totoro | my neighbor totoro | spirited away | howls moving castle | howl's moving castle | princess mononoke | kikis delivery service | castle in the sky | laputa | nausicaa | porco rosso)"
+        out: "anime"
+      - in: "(makoto shinkai | shinkai | your name | kimi no na wa | weathering with you | suzume | 5 centimeters per second | garden of words)"
+        out: "anime"
+      - in: "(akira | neo tokyo | ghost in the shell | evangelion | neon genesis evangelion | cowboy bebop | samurai champloo | violet evergarden | frieren | sousou no frieren | jujutsu kaisen | demon slayer | kimetsu no yaiba | attack on titan | chainsaw man | one piece | berserk | vinland saga)"
+        out: "anime"
+
+intents:
+  CuratedVibeRewrite:
+    data:
+      - sentences:
+          - "{vibe_rewrite}"

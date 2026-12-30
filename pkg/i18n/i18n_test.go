@@ -26,8 +26,8 @@ func TestSetLanguage(t *testing.T) {
 	}
 
 	SetLanguage("Français")
-	if currentLanguage != "fr" {
-		t.Errorf("Expected currentLanguage to be 'fr', got %s", currentLanguage)
+	if currentLanguage != "fr" || EffectiveLanguage() != "fr" {
+		t.Errorf("Expected currentLanguage/EffectiveLanguage to be 'fr', got %s / %s", currentLanguage, EffectiveLanguage())
 	}
 
 	SetLanguage("简体中文")

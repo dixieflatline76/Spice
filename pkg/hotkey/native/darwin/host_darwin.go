@@ -70,11 +70,12 @@ func (h *Host) SetStage2Trigger(enabled bool, preset keymap.Stage2TriggerID) err
 
 func (h *Host) ArmStage2AndShowHUD(vm native.HUDViewModel) error {
 	primaryH := int(C.spice_hk_primary_height())
-	x, y := CocoaPillOrigin(vm.SpawnBounds, primaryH, hudrender.PillLogicalWidth, hudrender.PillLogicalHeight)
+	logW, logH := hudrender.LogicalSize(vm)
+	x, y := CocoaPillOrigin(vm.SpawnBounds, primaryH, logW, logH)
 	img := hudrender.RenderPill(vm, 2.0) // Retina 2x backing buffer
 	C.spice_hud_show(
 		C.double(x), C.double(y),
-		C.int(hudrender.PillLogicalWidth), C.int(hudrender.PillLogicalHeight),
+		C.int(logW), C.int(logH),
 		(*C.uint8_t)(unsafe.Pointer(&img.Pix[0])), //nolint:gosec // G103: CGo RGBA buffer
 		C.int(img.Bounds().Dx()), C.int(img.Bounds().Dy()),
 	)
@@ -83,11 +84,12 @@ func (h *Host) ArmStage2AndShowHUD(vm native.HUDViewModel) error {
 
 func (h *Host) UpdateHUD(vm native.HUDViewModel) error {
 	primaryH := int(C.spice_hk_primary_height())
-	x, y := CocoaPillOrigin(vm.SpawnBounds, primaryH, hudrender.PillLogicalWidth, hudrender.PillLogicalHeight)
+	logW, logH := hudrender.LogicalSize(vm)
+	x, y := CocoaPillOrigin(vm.SpawnBounds, primaryH, logW, logH)
 	img := hudrender.RenderPill(vm, 2.0)
 	C.spice_hud_update(
 		C.double(x), C.double(y),
-		C.int(hudrender.PillLogicalWidth), C.int(hudrender.PillLogicalHeight),
+		C.int(logW), C.int(logH),
 		(*C.uint8_t)(unsafe.Pointer(&img.Pix[0])), //nolint:gosec // G103: CGo RGBA buffer
 		C.int(img.Bounds().Dx()), C.int(img.Bounds().Dy()),
 	)
