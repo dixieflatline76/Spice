@@ -14,6 +14,7 @@ import (
 	"github.com/disintegration/imaging"
 	"github.com/dixieflatline76/Spice/v3/asset"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
+	"github.com/dixieflatline76/Spice/v3/pkg/ui"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
 	"github.com/dixieflatline76/Spice/v3/util"
 	"github.com/stretchr/testify/assert"
@@ -110,6 +111,8 @@ func (s *tunePopupSpyManager) ShowTuneImagePopup(_ int, _ string, _ image.Rectan
 	s.lastOnApply = onApply
 	s.lastOnClose = onClose
 }
+
+func (s *tunePopupSpyManager) ShowAskChilliPopup(_ ui.AskChilliPopupSpec) {}
 
 func findMenuItemByLabel(items []schema.MenuItemSchema, label string) (schema.MenuItemSchema, bool) {
 	for _, it := range items {

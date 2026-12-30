@@ -24,6 +24,7 @@ import (
 
 	"github.com/dixieflatline76/Spice/v3/asset"
 	"github.com/dixieflatline76/Spice/v3/config"
+	"github.com/dixieflatline76/Spice/v3/pkg/askchilli"
 	"github.com/dixieflatline76/Spice/v3/pkg/i18n"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
 	"github.com/dixieflatline76/Spice/v3/pkg/ui"
@@ -121,6 +122,12 @@ type Plugin struct {
 	queryContexts    map[string]context.Context
 	queryCancelFuncs map[string]context.CancelFunc
 	queryCancelMu    sync.Mutex
+
+	// Ask Chilli lazy NLU engine (0 MB idle RAM until first open)
+	askChilliMu     sync.Mutex
+	askChilliEngine *askchilli.Engine
+	askChilliCls    *askchilli.HugotClassifier
+	askChilliCache  string // Optional cache root override for hermetic tests
 
 	// Rate limiters & Engine-level circuit breakers for providers
 	apiLimiters       sync.Map // string (providerID) -> *rate.Limiter
@@ -696,6 +703,7 @@ func (wp *Plugin) Deactivate() {
 	// downloads, giving the fetch goroutine time to send a spurious notification.
 	wp.CancelFetchContext()
 	wp.stopAllAIPackWorkers()
+	wp.closeAskChilliEngine()
 
 	wp.downloadMutex.Lock()
 	if wp.stopNightlyRefresh != nil {
@@ -977,9 +985,43 @@ func (wp *Plugin) SetQuickBarShortcutEnabled(enabled bool) {
 }
 func (wp *Plugin) GetPowerHUDTimeoutSeconds() float64    { return wp.cfg.GetPowerHUDTimeoutSeconds() }
 func (wp *Plugin) SetPowerHUDTimeoutSeconds(sec float64) { wp.cfg.SetPowerHUDTimeoutSeconds(sec) }
-func (wp *Plugin) GetStage2TriggerPreset() string        { return wp.cfg.GetStage2TriggerPreset() }
-func (wp *Plugin) SetStage2TriggerPreset(preset string)  { wp.cfg.SetStage2TriggerPreset(preset) }
-func (wp *Plugin) IsTier1ActionEnabled(id string) bool   { return wp.cfg.IsTier1ActionEnabled(id) }
+func (wp *Plugin) GetQuickBarStyleMode() QuickBarStyleMode {
+	if wp == nil {
+		return QuickBarStyleAuto
+	}
+	return wp.cfg.GetQuickBarStyleMode()
+}
+func (wp *Plugin) SetQuickBarStyleMode(mode QuickBarStyleMode) {
+	if wp == nil {
+		return
+	}
+	wp.cfg.SetQuickBarStyleMode(mode)
+}
+func (wp *Plugin) ShouldShowQuickBarLabels() bool {
+	if wp == nil {
+		return true
+	}
+	return wp.cfg.ShouldShowQuickBarLabels()
+}
+func (wp *Plugin) RecordQuickBarAction() {
+	if wp == nil {
+		return
+	}
+	wp.cfg.RecordQuickBarAction()
+}
+func (wp *Plugin) QuickBarLabels() (zones [4]string, allHint string, spaceLabel string) {
+	return [4]string{
+			i18n.T("SCREENS"),
+			i18n.T("CROP"),
+			i18n.T("CYCLE / RATE"),
+			i18n.T("MODES"),
+		},
+		i18n.T("Press Tab or 1–2 for crop & frame"),
+		i18n.T("Space")
+}
+func (wp *Plugin) GetStage2TriggerPreset() string       { return wp.cfg.GetStage2TriggerPreset() }
+func (wp *Plugin) SetStage2TriggerPreset(preset string) { wp.cfg.SetStage2TriggerPreset(preset) }
+func (wp *Plugin) IsTier1ActionEnabled(id string) bool  { return wp.cfg.IsTier1ActionEnabled(id) }
 func (wp *Plugin) SetTier1ActionEnabled(id string, enabled bool) {
 	wp.cfg.SetTier1ActionEnabled(id, enabled)
 }

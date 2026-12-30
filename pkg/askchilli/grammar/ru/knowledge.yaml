@@ -1,0 +1,124 @@
+language: "ru"
+
+lists:
+  vibe_rewrite:
+    values:
+      - in: "(кувшинки [моне] | моне кувшинки | водяные лилии [моне])"
+        out: "Claude Monet Water Lilies"
+        metadata: { style: "classic_art" }
+      - in: "(звездная ночь | звёздная ночь | ван гог звездная ночь)"
+        out: "Van Gogh Starry Night"
+        metadata: { style: "classic_art" }
+      - in: "(большая волна [в канагаве] | волна хокусая | хокусай)"
+        out: "Katsushika Hokusai Great Wave"
+        metadata: { style: "classic_art" }
+      - in: "(девушка с жемчужной сережкой | девушка с жемчужной серёжкой | вермеер)"
+        out: "Vermeer Girl with a Pearl Earring"
+        metadata: { style: "classic_art" }
+      - in: "(ночной дозор | рембрандт)"
+        out: "Rembrandt Night Watch"
+        metadata: { style: "classic_art" }
+      - in: "(странник над морем тумана)"
+        out: "Caspar David Friedrich Wanderer above the Sea of Fog"
+        metadata: { style: "classic_art" }
+      - in: "(поцелуй климта | густав климт)"
+        out: "Gustav Klimt The Kiss"
+        metadata: { style: "classic_art" }
+      - in: "(крик мунка | эдвард мунк)"
+        out: "Edvard Munch The Scream"
+        metadata: { style: "classic_art" }
+      - in: "(рождение венеры | боттичелли | мона лиза | леонардо да винчи)"
+        out: "Italian Renaissance masterpiece painting"
+        metadata: { style: "classic_art" }
+      - in: "(айвазовский | девятый вал | иван айвазовский)"
+        out: "Ivan Aivazovsky seascape painting"
+        metadata: { style: "classic_art" }
+      - in: "(шишкин | иван шишкин | утро в сосновом лесу)"
+        out: "Ivan Shishkin forest painting"
+        metadata: { style: "classic_art" }
+      - in: "(левитан | исаак левитан | репин | илья репин | куинджи)"
+        out: "Russian landscape oil painting"
+        metadata: { style: "classic_art" }
+      - in: "(моне | клод моне)"
+        out: "Claude Monet"
+        metadata: { style: "classic_art" }
+      - in: "(ван гог | винсент ван гог)"
+        out: "Vincent van Gogh"
+        metadata: { style: "classic_art" }
+      - in: "(импрессионизм | картины импрессионистов)"
+        out: "impressionist painting"
+        metadata: { style: "classic_art" }
+      - in: "(ренессанс | эпоха возрождения | возрождение)"
+        out: "Italian Renaissance painting"
+        metadata: { style: "classic_art" }
+      - in: "(барокко | романтизм | модерн | ар-нуво | сюрреализм | кубизм)"
+        out: "classical oil painting"
+        metadata: { style: "classic_art" }
+      - in: "(картины маслом | масляная живопись | классическая живопись | акварель | натюрморт)"
+        out: "classical oil painting"
+        metadata: { style: "classic_art" }
+      - in: "(укиё-э | японская гравюра | китайская живопись тушью)"
+        out: "ukiyo-e woodblock print"
+        metadata: { style: "classic_art" }
+      - in: "([что-нибудь | что-то] (расслабляющее | спокойное | умиротворяющее | тихое))"
+        out: "serene misty mountain lake"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "([что-нибудь | что-то] (уютное | теплое | тёплое) | осенний домик)"
+        out: "cozy warm autumn cabin"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "([что-нибудь | что-то] (мрачное | атмосферное | темное | тёмное))"
+        out: "moody foggy pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(для программирования | темный минимализм | тёмный минимализм | черный oled)"
+        out: "dark minimalist abstract"
+        metadata: { style: "digital_art", exclude: "people" }
+      - in: "(туманный лес | лес в тумане | сосновый лес)"
+        out: "misty pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(горы в тумане | туманные горы | снежные горы | альпы | доломиты)"
+        out: "misty mountains"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(осенний лес | золотая осень)"
+        out: "autumn forest foliage"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(цветение сакуры | сакура | киото)"
+        out: "cherry blossoms kyoto"
+        metadata: { style: "photo" }
+      - in: "(северное сияние | аврора)"
+        out: "aurora borealis night sky"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(млечный путь | космос | глубокий космос | туманность | галактика | звездное небо)"
+        out: "milky way deep space nebula"
+        metadata: { style: "photo" }
+      - in: "(океан | морские волны | побережье | закат на море | водопад | исландия | фьорды)"
+        out: "ocean coastline sunset waves"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(пустыня | песчаные дюны | сахара)"
+        out: "sahara desert sand dunes"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(ночной токио | неоновый город)"
+        out: "tokyo night neon rain"
+        metadata: { style: "photo" }
+      - in: "(киберпанк | киберпанк 2077 | научная фантастика | футуристический город)"
+        out: "cyberpunk"
+        metadata: { style: "digital_art" }
+      - in: "(аниме | студия гибли | гибли | миядзаки | мой сосед тоторо | тоторо | унесенные призраками | унесённые призраками)"
+        out: "Studio Ghibli"
+        metadata: { style: "anime" }
+
+  known_subject:
+    values:
+      - in: "(моне | ван гог | рембрандт | вермеер | айвазовский | шишкин | левитан | репин | хокусай)"
+        out: "classic_art"
+      - in: "(доломиты | патагония | исландия | фудзи | киото | сахара)"
+        out: "photo"
+      - in: "(киберпанк | синтвейв | ретровейв | стимпанк)"
+        out: "digital_art"
+      - in: "(аниме | гибли | миядзаки | тоторо | евангелион | акира)"
+        out: "anime"
+
+intents:
+  CuratedVibeRewrite:
+    data:
+      - sentences:
+          - "{vibe_rewrite}"

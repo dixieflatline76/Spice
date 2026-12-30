@@ -1,0 +1,207 @@
+language: "es"
+
+expansion_rules:
+  on_target: "[en | para | sobre | a] [la | el | mi | mis | las | los] {display}"
+  wp_noun: "(fondo | fondos | fondo de pantalla | fondos de pantalla | papel tapiz | imagen | imágenes | foto | fotos | pintura | cuadro | cuadros | obra | pantalla)"
+  this_obj: "(esto | este | esta | actual)"
+  frame_noun: "(marco | marco de museo | marco virtual | marco de galería | paspartú)"
+  fav_noun: "(favoritos | marcadores | guardados | colección)"
+  prefs_noun: "(preferencias | ajustes | configuración | configuracion | opciones)"
+  source_noun: "(fuente | origen | enlace | link | página | pagina | web | sitio original)"
+  screen_plural: "(pantallas | monitores)"
+
+lists:
+  anchor:
+    values:
+      - in: "(auto | automático | automatico | inteligente | predeterminado | restablecer | reiniciar)"
+        out: "auto"
+      - in: "(centro | centrado | medio)"
+        out: "center"
+      - in: "(arriba | superior | parte superior | más arriba)"
+        out: "top"
+      - in: "(abajo | inferior | parte inferior | más abajo)"
+        out: "bottom"
+      - in: "(izquierda | lado izquierdo)"
+        out: "left"
+      - in: "(derecha | lado derecho)"
+        out: "right"
+      - in: "(arriba a la izquierda | superior izquierda)"
+        out: "top_left"
+      - in: "(arriba a la derecha | superior derecha)"
+        out: "top_right"
+      - in: "(abajo a la izquierda | inferior izquierda)"
+        out: "bottom_left"
+      - in: "(abajo a la derecha | inferior derecha)"
+        out: "bottom_right"
+
+  help_topic:
+    values:
+      - in: "(atajos | atajos de teclado | teclas | barra rápida | barra rapida | teclado)"
+        out: "shortcuts"
+      - in: "(museos | museo | fuentes | proveedores | catálogos | catalogos | galerías)"
+        out: "sources"
+      - in: "(marco | marcos | marco de museo | recorte | recortar | encuadre)"
+        out: "framing"
+      - in: "(concentración | concentracion | modo concentración | modo enfoque | modo reunión | reunion)"
+        out: "focus"
+      - in: "(rotación | rotacion | exclusiones | filtros | sin | guardar | colecciones)"
+        out: "search"
+      - in: "(sin conexión | offline | privacidad | privado | local | nube | ia)"
+        out: "privacy"
+
+intents:
+  NextWallpaper:
+    data:
+      - sentences:
+          - "(siguiente | saltar | salta | pasa | otro | otra) [<wp_noun>] [<on_target>]"
+          - "(cambia | cambiar | pasa a otro) [el | mi] [<wp_noun>] [<on_target>]"
+          - "(sorpréndeme | sorprendeme | dame otro | muestra otro) [<on_target>]"
+          - "<on_target> (siguiente | saltar | otro)"
+
+  PreviousWallpaper:
+    data:
+      - sentences:
+          - "(anterior | atrás | atras | previo | volver) [<wp_noun>] [<on_target>]"
+          - "(vuelve | regresa) al [fondo] anterior [<on_target>]"
+          - "deshacer [<on_target>]"
+          - "<on_target> (anterior | atrás | volver)"
+
+  ShuffleWallpapers:
+    data:
+      - sentences:
+          - "(mezclar | mezcla | barajar | aleatorio) [mis | los] [<wp_noun> | rotación | lista] [<on_target>]"
+
+  PauseRotation:
+    data:
+      - sentences:
+          - "(pausa | pausar | detén | deten | detener | congela | congelar | parar) [la] [rotación | rotacion | reproducción | <wp_noun>] [<on_target>]"
+          - "(deja | mantén | manten) <this_obj> [<wp_noun>] [<on_target>]"
+          - "<on_target> (pausa | pausar | detener)"
+
+  ResumeRotation:
+    data:
+      - sentences:
+          - "(reanudar | reanuda | continuar | continúa | continua | iniciar | inicia | activar) [la] [rotación | rotacion | reproducción | <wp_noun>] [<on_target>]"
+          - "<on_target> (reanudar | continuar | iniciar)"
+
+  EnterFocusMode:
+    data:
+      - sentences:
+          - "[activar | activa | entrar en | iniciar] [el] modo [de] (concentración | concentracion | enfoque | reunión | reunion | presentación | zen)"
+          - "estoy en [una] (reunión | reunion | llamada | videollamada | presentación | presentacion)"
+          - "oculta [todos] [mis | los] (<wp_noun> | <screen_plural>)"
+
+  ExitFocusMode:
+    data:
+      - sentences:
+          - "(salir [de | del] | desactivar | desactiva | terminar) [el] modo [de] (concentración | concentracion | enfoque | reunión | reunion | presentación | zen)"
+          - "[la | mi] (reunión | reunion | llamada | presentación | presentacion) (terminó | termino | ha terminado | acabó | acabo)"
+          - "restaura [mis | los] <wp_noun>"
+
+  FavoriteAdd:
+    data:
+      - sentences:
+          - "(añade | anade | agrega | guarda | marca) [<this_obj>] [<wp_noun>] (a | en) [mis] <fav_noun> [<on_target>]"
+          - "(favorito | guardar en favoritos | me encanta [este fondo | esto] | me gusta mucho) [<on_target>]"
+
+  FavoriteRemove:
+    data:
+      - sentences:
+          - "(quita | elimina | saca | borra) [<this_obj>] [<wp_noun>] de [mis] <fav_noun> [<on_target>]"
+          - "quitar de favoritos [<on_target>]"
+
+  BlockWallpaper:
+    data:
+      - sentences:
+          - "(bloquea | bloquear | elimina | eliminar | borra | borrar | descarta) [<this_obj>] [<wp_noun>] [<on_target>]"
+          - "(no me gusta [esto | este fondo] | odio este fondo | nunca más muestres esto) [<on_target>]"
+
+  FrameOn:
+    data:
+      - sentences:
+          - "(activa | activar | pon | poner | añade | muestra) [un | el] <frame_noun> [<on_target>]"
+          - "enmarca (<this_obj> [<wp_noun>] | la imagen) [<on_target>]"
+
+  FrameOff:
+    data:
+      - sentences:
+          - "(quita | quitar | desactiva | desactivar | elimina | oculta) [el] <frame_noun> [<on_target>]"
+          - "(sin marco | quitar marco) [<on_target>]"
+
+  CropAnchor:
+    data:
+      - sentences:
+          - "(recorta | recortar | alinea | alinear | mueve | desplaza) [la imagen | el recorte | <wp_noun>] [hacia | a | al] {anchor} [<on_target>]"
+          - "mover [recorte] [hacia] {anchor} [<on_target>]"
+      - sentences:
+          - "(se corta la cabeza | la cabeza está cortada | la cabeza esta cortada | las cabezas están cortadas) [<on_target>]"
+        slots:
+          anchor: "top"
+      - sentences:
+          - "(centra | centrar) (<this_obj> [<wp_noun>] | la imagen | el recorte) [<on_target>]"
+        slots:
+          anchor: "center"
+      - sentences:
+          - "(restablecer | reiniciar) [el] recorte [<on_target>]"
+        slots:
+          anchor: "auto"
+
+  OpenPreferences:
+    data:
+      - sentences:
+          - "[abre | abrir | muestra | mostrar] [las | mis] <prefs_noun>"
+          - "(configurar | gestionar) (spice | proveedores | museos | carpetas | intervalo)"
+
+  OpenWallpaperSource:
+    data:
+      - sentences:
+          - "(abre | abrir | ver | visita) [la] <source_noun> [<on_target>]"
+          - "abrir en el navegador [<on_target>]"
+
+  HelpCapabilities:
+    data:
+      - sentences:
+          - "(qué | que) puedes hacer"
+          - "(ayuda | comandos | ejemplos | guía | guia | instrucciones)"
+          - "(cómo | como) funciona (esto | chilli | ask chilli)"
+          - "(quién | quien) eres"
+          - "(hola | buenos días | buenas tardes | buenas noches) [chilli]"
+      - sentences:
+          - "(ayuda | información | explica) (sobre | con | de) {help_topic}"
+          - "(qué | que | cuáles) {help_topic} (hay | tienes | soportas)"
+          - "(cómo | como) funcionan [los | las] {help_topic}"
+      - sentences:
+          - "(funcionas | eres | trabajas) (sin conexión | offline | local | en privado)"
+        slots:
+          help_topic: "privacy"
+
+  InspectWallpaper:
+    data:
+      - sentences:
+          - "(quién | quien) (pintó | pinto | creó | creo | fotografió | hizo) (<this_obj> | este [<wp_noun>]) [<on_target>]"
+          - "de (quién | quien) es (<this_obj> | este [<wp_noun>]) [<on_target>]"
+          - "(cómo | como) se llama (<this_obj> | este [<wp_noun>]) [<on_target>]"
+          - "(qué | que) (hay | se muestra | estoy viendo) [<on_target>]"
+          - "(información | info | detalles | créditos) [del fondo] [<on_target>]"
+
+  RotationStatus:
+    data:
+      - sentences:
+          - "[cuál es el | ver | mostrar] estado [actual | de spice | de la rotación]"
+          - "está [en] pausa [la rotación] [<on_target>]"
+          - "cada cuánto cambia [el fondo | la rotación]"
+
+  AnaphoraArtist:
+    data:
+      - sentences:
+          - "[muestra | muéstrame | pon] (más | mas | otras) [obras | pinturas | cuadros | <wp_noun>] de este (artista | pintor | fotógrafo | autor) [<on_target>]"
+
+  AnaphoraSimilar:
+    data:
+      - sentences:
+          - "[muestra | muéstrame | pon] (más como esto | mas como esto | algo parecido | algo similar | similares) [<on_target>]"
+
+  AnaphoraSource:
+    data:
+      - sentences:
+          - "[muestra | muéstrame | pon] (más | mas | otras) [obras | <wp_noun>] de (este museo | esta fuente | esta colección | esta galería) [<on_target>]"

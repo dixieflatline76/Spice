@@ -69,6 +69,10 @@ func TestStage2ActionMapping(t *testing.T) {
 	assert.Equal(t, ActionCommitClose, actClose)
 	assert.True(t, exitClose)
 
+	actChilli, exitChilli := Stage2ActionForKey(KeyAskChilli)
+	assert.Equal(t, ActionAskChilli, actChilli)
+	assert.True(t, exitChilli)
+
 	// Remaining repeatable Stage 2 actions + default unknown key
 	for k, want := range map[PhysicalKey]ActionID{
 		KeyNext:    ActionNext,

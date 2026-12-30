@@ -13,7 +13,7 @@ import (
 	"github.com/dixieflatline76/Spice/v3/util/log"
 )
 
-//go:embed images/* icons/* text/* models/*
+//go:embed images/* icons/* text/* models/facefinder
 var assets embed.FS
 
 // Manager manages the loading of UI assets.

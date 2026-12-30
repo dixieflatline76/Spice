@@ -63,7 +63,7 @@ static void ensureHUDPanelOnMain(int logicalW, int logicalH) {
     gPanel.hidesOnDeactivate = NO;
     gPanel.opaque = NO;
     gPanel.backgroundColor = NSColor.clearColor;
-    gPanel.hasShadow = YES;
+    gPanel.hasShadow = NO;
     gPanel.delegate = gHUDDelegate;
 
     gImageView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, logicalW, logicalH)];
@@ -104,6 +104,7 @@ void spice_hud_show(double cocoaX, double cocoaY, int logicalW, int logicalH, co
         dispatch_async(dispatch_get_main_queue(), ^{
             @autoreleasepool {
                 ensureHUDPanelOnMain(logicalW, logicalH);
+                [gImageView setFrame:NSMakeRect(0, 0, logicalW, logicalH)];
                 gImageView.image = imageFromPremulRGBA(copyData, pixW, pixH, logicalW, logicalH);
                 [gPanel setFrame:NSMakeRect(cocoaX, cocoaY, logicalW, logicalH) display:YES];
                 // NEVER call activateIgnoringOtherApps: or makeKeyAndOrderFront: (preserves Accessory / zero Dock icon).
@@ -125,6 +126,7 @@ void spice_hud_update(double cocoaX, double cocoaY, int logicalW, int logicalH, 
                 if (gPanel == nil || !gPanel.isVisible) {
                     return;
                 }
+                [gImageView setFrame:NSMakeRect(0, 0, logicalW, logicalH)];
                 gImageView.image = imageFromPremulRGBA(copyData, pixW, pixH, logicalW, logicalH);
                 [gPanel setFrame:NSMakeRect(cocoaX, cocoaY, logicalW, logicalH) display:YES];
             }

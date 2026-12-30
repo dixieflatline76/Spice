@@ -1,0 +1,176 @@
+language: "ja"
+settings:
+  ignore_whitespace: true
+skip_words:
+  - "ください"
+  - "お願いします"
+  - "ちょっと"
+
+expansion_rules:
+  on_target: "{display}[に | で | の | を]"
+  wp_noun: "(壁紙 | 背景 | 画像 | 写真 | 絵 | 絵画 | 作品)"
+
+lists:
+  anchor:
+    values:
+      - in: "(自動 | オート | リセット | スマート)"
+        out: "auto"
+      - in: "(中央 | 真ん中 | センター)"
+        out: "center"
+      - in: "(上 | 上部)"
+        out: "top"
+      - in: "(下 | 下部)"
+        out: "bottom"
+      - in: "(左 | 左側)"
+        out: "left"
+      - in: "(右 | 右側)"
+        out: "right"
+      - in: "(左上)"
+        out: "top_left"
+      - in: "(右上)"
+        out: "top_right"
+      - in: "(左下)"
+        out: "bottom_left"
+      - in: "(右下)"
+        out: "bottom_right"
+
+  help_topic:
+    values:
+      - in: "(ショートカット | キーボードショートカット | ホットキー | クイックバー)"
+        out: "shortcuts"
+      - in: "(美術館 | ソース | カタログ | プロバイダー | ギャラリー)"
+        out: "sources"
+      - in: "(額縁 | 美術館フレーム | フレーム | 切り抜き | トリミング)"
+        out: "framing"
+      - in: "(フォーカスモード | 集中モード | 会議モード)"
+        out: "focus"
+      - in: "(ローテーション | 除外 | フィルター | 保存)"
+        out: "search"
+      - in: "(オフライン | プライバシー | ローカル | クラウド | AI)"
+        out: "privacy"
+
+intents:
+  NextWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>](次[へ | の<wp_noun>] | スキップ | <wp_noun>を変えて | 別の<wp_noun> | おまかせ)"
+
+  PreviousWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>](前[へ | の<wp_noun>] | 戻る | 戻して | 元に戻す)"
+
+  ShuffleWallpapers:
+    data:
+      - sentences:
+          - "[<on_target>](シャッフル | ランダムに混ぜて)"
+
+  PauseRotation:
+    data:
+      - sentences:
+          - "[<on_target>](一時停止 | ポーズ | ローテーションを止めて | 停止[して])"
+
+  ResumeRotation:
+    data:
+      - sentences:
+          - "[<on_target>](再開[して] | ローテーションを再開 | 再生[して])"
+
+  EnterFocusMode:
+    data:
+      - sentences:
+          - "(フォーカスモード | 集中モード)[をオン | にして | を開始 | に入る]"
+          - "(会議中 | ミーティング中 | プレゼン中)[です]"
+
+  ExitFocusMode:
+    data:
+      - sentences:
+          - "(フォーカスモード | 集中モード)を(終了 | オフ | 解除)"
+          - "(会議 | ミーティング | プレゼン)が(終わった | 終わりました | 終了した)"
+
+  FavoriteAdd:
+    data:
+      - sentences:
+          - "[<on_target>](お気に入り[に追加 | に登録 | に入れる] | この<wp_noun>が好き)"
+
+  FavoriteRemove:
+    data:
+      - sentences:
+          - "[<on_target>]お気に入りから(削除 | 外して | 解除)"
+
+  BlockWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>]([この<wp_noun>を](ブロック | 削除してブロック | 二度と表示しないで | 非表示))"
+
+  FrameOn:
+    data:
+      - sentences:
+          - "[<on_target>]((額縁 | 美術館フレーム | フレーム)[をオン | をつけて | を表示])"
+
+  FrameOff:
+    data:
+      - sentences:
+          - "[<on_target>]((額縁 | 美術館フレーム | フレーム)を(オフ | 外して | 消して) | フレームなし | 額縁なし)"
+
+  CropAnchor:
+    data:
+      - sentences:
+          - "[<on_target>]{anchor}に(切り抜き | トリミング | パン | 寄せて | 揃えて)"
+      - sentences:
+          - "[<on_target>](頭が切れている | 頭が切れてる | 顔が切れている)"
+        slots:
+          anchor: "top"
+      - sentences:
+          - "[<on_target>](中央に揃えて | センタリング)"
+        slots:
+          anchor: "center"
+      - sentences:
+          - "[<on_target>](切り抜きをリセット | 自動切り抜き)"
+        slots:
+          anchor: "auto"
+
+  OpenPreferences:
+    data:
+      - sentences:
+          - "(設定 | 環境設定)[を開いて | を表示 | 画面]"
+
+  OpenWallpaperSource:
+    data:
+      - sentences:
+          - "[<on_target>]((ソース | 元ページ | 美術館ページ)を開いて | ブラウザで開いて)"
+
+  HelpCapabilities:
+    data:
+      - sentences:
+          - "(何ができる[の] | 何ができますか | ヘルプ | 使い方 | コマンド一覧 | こんにちは)"
+      - sentences:
+          - "{help_topic}(について[教えて] | の使い方 | のヘルプ | 一覧)"
+      - sentences:
+          - "(オフラインで動く[の] | オフラインですか | ローカルで動きますか)"
+        slots:
+          help_topic: "privacy"
+
+  InspectWallpaper:
+    data:
+      - sentences:
+          - "[<on_target>](これを描いたのは誰[ですか] | 誰が描いた[の | 絵] | 作者は誰[ですか] | この(絵 | <wp_noun>)は何[ですか] | <wp_noun>の情報 | 何が表示されている)"
+
+  RotationStatus:
+    data:
+      - sentences:
+          - "(ステータス | 現在の状態 | ローテーションの状態)[を表示 | を教えて]"
+
+  AnaphoraArtist:
+    data:
+      - sentences:
+          - "[<on_target>]この(画家 | アーティスト | 作者 | 写真家)の(他の作品 | 別の作品 | 他の絵 | 作品をもっと)[を表示 | を見せて]"
+
+  AnaphoraSimilar:
+    data:
+      - sentences:
+          - "[<on_target>](これに似た(作品 | <wp_noun>) | 似たような<wp_noun>)[を表示 | を見せて]"
+
+  AnaphoraSource:
+    data:
+      - sentences:
+          - "[<on_target>]この(美術館 | ソース | コレクション)の(他の作品 | 別の<wp_noun>)[を表示 | を見せて]"

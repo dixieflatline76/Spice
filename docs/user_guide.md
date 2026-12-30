@@ -42,6 +42,7 @@ When one display is connected, the tray menu shows actions directly:
 | **Tune Image** | Open the Tune Image popup to manually toggle the Virtual Museum Frame or fine-tune crop anchors *(only visible when Smart Fit is active)* |
 | **Delete And Block** | Delete the image from cache and prevent it from ever appearing again |
 | *(separator)* | |
+| **Ask Chilli...** | *(Full Edition)* Summon the borderless floating Ask Chilli Spotlight bar in any of Spice's 11 languages (with automatic English catalog query mapping and bilingual English fallback) to find wallpapers (*"Monet water lilies on my ultrawide"*, *"more by this artist"*, *"cyberpunk without people"*, *"ディスプレイ1にモネの睡蓮を表示"*), inspect active artwork (*"who painted this?"*, *"what can you do?"*), or control screens (*"pause vertical monitor"*; press **`Tab`** to cycle target display, **`Shift+Enter`** to save to recurring rotation, or click outside / **`Esc`** to dismiss) |
 | **Enter Focus Mode** | *(Full Edition)* Instantly swap every connected display (including hot-plugged projectors) to a calm, distraction-free neutral slate backdrop and collapse wallpaper controls; click **Exit Focus Mode** to restore your wallpapers |
 | *(separator)* | |
 | **Preferences** | Open the settings window |
@@ -74,7 +75,7 @@ Summon the floating Quick Bar near the bottom-center of whichever monitor your m
 
 Once open:
 * **Move to another monitor:** Move your cursor to a different display and trigger the shortcut again to relocate the Quick Bar onto that display (only one Quick Bar is ever open at a time).
-* **Close immediately:** Press **`Space`**, **`Enter`**, or **`Esc`**, re-trigger on the same display, click anywhere outside the bar, switch apps (`Alt+Tab`/`⌘Tab`), or let the bottom Warm Amber countdown bar finish (default `3.5s`, configurable `2.0s`–`5.0s`).
+* **Close immediately:** Press **`Enter`** or **`Esc`** *(in Spice Lite, **`Space`** also closes the Quick Bar; in Full Edition, **`Space`** opens **Ask Chilli**)*, re-trigger on the same display, click anywhere outside the bar, switch apps (`Alt+Tab`/`⌘Tab`), or let the bottom Warm Amber countdown bar finish (default `3.5s`, configurable `2.0s`–`5.0s`).
 
 ### Reading the 4 Zones of the Quick Bar (Left to Right)
 
@@ -86,7 +87,8 @@ Once open:
    * **`←` / `→`** *(or left-hand **`V` / `B`**)* — Previous / Next wallpaper on **`ALL`** or `#N`. As you flip through wallpapers while the Quick Bar stays open, the Heart, Frame, and Crop Grid badges automatically sync to the newly displayed image.
    * **`↑` / `↓`** — Favorite / Delete & Block on the targeted display (`#N` only; dimmed on **`ALL`**).
 4. **Status Badges & Core Action Chips (Right):**
-   * **Top row:** Live vector indicators for **Virtual Frame** (Warm Amber), **Favorite** (Chili Red heart), and **Pause** (Warm Amber), followed by the **`ALL` / `#N`** target chip. *(On `ALL` with mixed pause states, the Pause icon stays unlit until all displays are paused — pressing **`P`** once pauses all displays, and pressing **`P`** again resumes them.)*
+   * **Top row:** Live vector indicators for **Virtual Frame** (Warm Amber), **Favorite** (Chili Red heart), and **Pause** (Warm Amber), followed by the **`[🌶 Space]`** *(Ask Chilli, Full Edition)* bridge pill and the **`ALL` / `#N`** target chip. *(On `ALL` with mixed pause states, the Pause icon stays unlit until all displays are paused — pressing **`P`** once pauses all displays, and pressing **`P`** again resumes them.)*
+   * **Progressive Zone Helper Labels:** By default (**Auto** style), the Quick Bar shows subtle zone headers (*SCREENS*, *CROP*, *CYCLE / RATE*, *MODES*) and an `ALL`-mode hint (*"Press Tab or 1–2 for crop & frame"*) while you learn the keys, then automatically graduates to compact glass after 15 completed actions.
    * **Bottom row:** **`TAB`** (cycle target), **`F`** (toggle Virtual Museum Frame, `#N` only), **`P`** (pause/resume rotation), **`R`** (reshuffle upcoming wallpaper order without replacing the image currently on screen), **`I`** (open image source webpage, `#N` only), and **`H`** (toggle Focus Mode — lights up **Warm Amber** while Focus Mode is active and dims wallpaper controls until you press **`H`** again to exit).
 
 ### Quick Bar Key Reference
@@ -105,7 +107,8 @@ Once the Quick Bar is open, tap plain single keys:
 | **`↑` / `↓`** | `#N` only | Favorite or unfavorite / Delete & Block current wallpaper |
 | **`F`** or **`M`** | `#N` only | Toggle Virtual Museum Frame |
 | **`I`** | `#N` only | Open Info Page for targeted display *(closes bar)* |
-| **`Space` / `Enter` / `Esc`** *(or re-trigger)* | Any | Close Quick Bar immediately *(all actions apply live as you press them)* |
+| **`Space`** | `ALL` or `#N` | *(Full Edition)* Open **Ask Chilli** pre-targeted to the active Quick Bar selection *(in Spice Lite, closes Quick Bar)* |
+| **`Enter` / `Esc`** *(or re-trigger)* | Any | Close Quick Bar immediately *(all actions apply live as you press them)* |
 
 > **Processing Lockout:** While Spice re-renders a Virtual Museum Frame toggle (**`F`**/**`M`**) or Crop Anchor adjustment on a high-resolution image (including when triggered from the **Tune Image** popup), the Quick Bar stays pinned in a dimmed **"Processing, please wait..."** state with a full Warm Amber bar and ignores extra inputs until rendering completes.
 
@@ -114,6 +117,7 @@ Open **Preferences → App → Shortcuts** to:
 - Enable or disable the floating **Quick bar shortcut**.
 - Choose an alternate **Quick bar trigger** preset (`Tap Left Ctrl + Left Alt`, `Ctrl + Alt + \`, or `Ctrl + Alt + Space` on Windows; `Option + Tab`, `⌃⌥Space`, or `⌃⌘\` on macOS — useful inside VMs or if you run a third-party `Option+Tab` window switcher).
 - Adjust the **Quick bar auto-close delay** (`2.0s`–`5.0s` in `0.5s` increments, default `3.5s`).
+- Choose a **Quick bar style** (**Auto (Hide labels after 15 uses)** *(default)*, **Compact**, or **Always show labels**).
 - View the built-in **Quick Bar Key Reference** table directly inside Preferences (works offline without opening a browser).
 
 ---
@@ -139,6 +143,7 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 | **Enable quick bar shortcut** | Shortcuts | Enable or disable the floating quick bar shortcut on the monitor under your pointer for all-display actions, per-display targeting, and the 9-way crop grid. |
 | **Quick bar trigger** | Shortcuts | Choose how to summon the floating quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
 | **Quick bar auto-close delay (sec)** | Shortcuts | Slider (`2.0s`–`5.0s` in `0.5s` steps, default `3.5s`) controlling how long the floating quick bar stays open when idle. |
+| **Quick bar style** | Shortcuts | Choose **Auto (Hide labels after 15 uses)** *(default — shows zone helper headers during onboarding, then graduates to compact glass)*, **Compact**, or **Always show labels**. |
 | **MCP server access** *(Full Edition)* | AI & MCP | Choose whether the built-in MCP server is **Disabled** *(default)*, reachable on **This Machine Only (127.0.0.1)**, or reachable across your **Local Network (0.0.0.0)** for home servers running OpenWebUI, AnythingLLM, or `llama.cpp`. |
 | **MCP port** *(Full Edition)* | AI & MCP | Dedicated TCP port for the MCP server (`1024–65535`, default **`49453`**; port `49452` is reserved for Spice's local browser extension bridge). Shown when MCP access is enabled, along with one-click **Copy Local URL** / **Copy Network URL** buttons. |
 

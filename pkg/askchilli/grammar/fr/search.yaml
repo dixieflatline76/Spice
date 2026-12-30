@@ -1,0 +1,37 @@
+language: "fr"
+
+expansion_rules:
+  on_target_req: "(sur | pour | dans) [le | la | l' | mon | mes | les] {display}"
+  on_target_opt: "[sur | pour | dans] [le | la | l' | mon | mes | les] {display}"
+  from_source: "(de | du | de la | de l' | depuis [le | la] | via) {provider}"
+  show_verb: "(montre | montre-moi | montre moi | affiche | mets | mets-moi | cherche | recherche | trouve | charge)"
+  add_verb: "(ajoute | ajouter | enregistre | sauvegarde | abonne-toi à | abonne moi à)"
+
+lists:
+  query:
+    wildcard: true
+
+intents:
+  AddWallpaperQuery:
+    data:
+      - sentences:
+          - "<add_verb> {query} <from_source> <on_target_req>"
+          - "<add_verb> {query} <on_target_req> <from_source>"
+          - "<add_verb> {query} <from_source>"
+          - "<add_verb> {query} <on_target_req>"
+          - "<add_verb> {query}"
+
+  ShowWallpaper:
+    data:
+      - sentences:
+          - "<show_verb> {query} <from_source> <on_target_req>"
+          - "<show_verb> {query} <on_target_req> <from_source>"
+          - "<show_verb> {query} <from_source>"
+          - "<show_verb> {query} <on_target_req>"
+          - "<on_target_opt> <show_verb> {query} <from_source>"
+          - "<on_target_opt> <show_verb> {query}"
+          - "<show_verb> {query}"
+          - "{query} <from_source> <on_target_req>"
+          - "{query} <on_target_req> <from_source>"
+          - "{query} <from_source>"
+          - "{query} <on_target_req>"

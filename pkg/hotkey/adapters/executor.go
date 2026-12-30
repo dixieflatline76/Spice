@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"context"
+	"image"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/hotkey/native"
 	"github.com/dixieflatline76/Spice/v3/pkg/provider"
@@ -13,6 +14,10 @@ type WallpaperEngine interface {
 	SnapshotHUDMonitors() []wallpaper.HUDMonitorSnapshot
 	IsFocusModeActive() bool
 	IsFocusModeAllowed() bool
+	IsAskChilliAllowed() bool
+	ShouldShowQuickBarLabels() bool
+	RecordQuickBarAction()
+	QuickBarLabels() (zones [4]string, allHint string, spaceLabel string)
 	IsFrameToggleShortcutAllowed() bool
 	IsTuningBusy() bool
 	ProcessingStatusText() string
@@ -31,6 +36,7 @@ type WallpaperEngine interface {
 	SyncMonitors(force bool)
 	ToggleFocusMode() error
 	TriggerOpenSettings()
+	TriggerAskChilli(defaultMonitorID int, spawnBounds image.Rectangle)
 }
 
 // ThemeReader is an optional capability implemented by outer-ring UI managers to report Dark/Light theme
@@ -93,6 +99,30 @@ func (e *WallpaperExecutor) IsFocusModeActive() bool {
 
 func (e *WallpaperExecutor) IsFocusModeAllowed() bool {
 	return e.engine != nil && e.engine.IsFocusModeAllowed()
+}
+
+func (e *WallpaperExecutor) IsAskChilliAllowed() bool {
+	return e.engine != nil && e.engine.IsAskChilliAllowed()
+}
+
+func (e *WallpaperExecutor) ShouldShowQuickBarLabels() bool {
+	if e.engine == nil {
+		return true
+	}
+	return e.engine.ShouldShowQuickBarLabels()
+}
+
+func (e *WallpaperExecutor) RecordQuickBarAction() {
+	if e.engine != nil {
+		e.engine.RecordQuickBarAction()
+	}
+}
+
+func (e *WallpaperExecutor) QuickBarLabels() ([4]string, string, string) {
+	if e.engine != nil {
+		return e.engine.QuickBarLabels()
+	}
+	return [4]string{"SCREENS", "CROP", "CYCLE / RATE", "MODES"}, "Press Tab or 1–2 for crop & frame", "Space"
 }
 
 func (e *WallpaperExecutor) IsFrameToggleAllowed() bool {
@@ -201,5 +231,11 @@ func (e *WallpaperExecutor) ToggleFocusMode() {
 func (e *WallpaperExecutor) OpenSettings() {
 	if e.engine != nil {
 		e.engine.TriggerOpenSettings()
+	}
+}
+
+func (e *WallpaperExecutor) TriggerAskChilli(monitorID int, spawnBounds image.Rectangle) {
+	if e.engine != nil {
+		e.engine.TriggerAskChilli(monitorID, spawnBounds)
 	}
 }

@@ -182,6 +182,7 @@ func (m *mockGatePluginManager) RebuildTrayMenu()                 {}
 func (m *mockGatePluginManager) RebuildTrayMenuImmediate()        {}
 func (m *mockGatePluginManager) ShowTuneImagePopup(int, string, image.Rectangle, provider.TuningOptions, provider.TuningOptions, [9]string, [9]provider.CropAnchor, bool, func(provider.TuningOptions, func()), func()) {
 }
+func (m *mockGatePluginManager) ShowAskChilliPopup(ui.AskChilliPopupSpec) {}
 
 // ---------------------------------------------------------------------------
 // TDD tests: Rules R1a–R9

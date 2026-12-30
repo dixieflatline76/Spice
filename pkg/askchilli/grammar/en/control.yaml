@@ -1,0 +1,279 @@
+language: "en"
+
+expansion_rules:
+  on_target: "[on | onto | for | to | of | in | across] [the | my] {display}"
+  wp_noun: "(wallpaper | wallpapers | background | backgrounds | backdrop | backdrops | image | images | picture | pictures | pic | pics | photo | photos | artwork | artworks | painting | paintings | desktop)"
+  this_obj: "(this | it | this one | that | that one | current)"
+  frame_noun: "[virtual | museum | gallery | archival | mat | picture] (frame | framing | mat | matting | border)"
+  fav_noun: "(favorites | favourites | favs | bookmarks | starred | liked | collection)"
+  prefs_noun: "(preferences | settings | options | configuration | config | setup)"
+  source_noun: "(source | link | url | page | webpage | website | museum page | original | credits)"
+  screen_plural: "(screens | displays | monitors | desktops)"
+
+lists:
+  anchor:
+    values:
+      - in: "(auto | automatic | smart | face | default | reset)"
+        out: "auto"
+      - in: "(center | centre | middle | middle center | dead center)"
+        out: "center"
+      - in: "(top | up | upper | top center | higher | high)"
+        out: "top"
+      - in: "(bottom | down | lower | bottom center | low)"
+        out: "bottom"
+      - in: "(left | left side | middle left)"
+        out: "left"
+      - in: "(right | right side | middle right)"
+        out: "right"
+      - in: "(top left | upper left | topleft | north west | northwest)"
+        out: "top_left"
+      - in: "(top right | upper right | topright | north east | northeast)"
+        out: "top_right"
+      - in: "(bottom left | lower left | bottomleft | south west | southwest)"
+        out: "bottom_left"
+      - in: "(bottom right | lower right | bottomright | south east | southeast)"
+        out: "bottom_right"
+
+  help_topic:
+    values:
+      - in: "([keyboard] (shortcut | shortcuts | hotkey | hotkeys | keybind | keybinds | keys) | keyboard | quick bar | quickbar | hud)"
+        out: "shortcuts"
+      - in: "(museum | museums | provider | providers | source | sources | catalog | catalogs | gallery | galleries | where wallpapers come from)"
+        out: "sources"
+      - in: "([museum | virtual | gallery] (frame | frames | framing | mat | matting) | crop | cropping | smart fit | aspect ratio | upscaling)"
+        out: "framing"
+      - in: "(focus | focus mode | zen mode | meeting mode | presentation mode | blank screen | hide wallpapers)"
+        out: "focus"
+      - in: "(rotation | saving | shift enter | exclusions | exclude | negative | filtering | without | add query | collections)"
+        out: "search"
+      - in: "(offline | privacy | private | local | cloud | telemetry | data | ai | model | onnx | how you work)"
+        out: "privacy"
+
+intents:
+  NextWallpaper:
+    data:
+      - sentences:
+          - "(next | skip | pass | advance) [<this_obj> | one | <wp_noun>] [<on_target>]"
+          - "skip to [the] next [<wp_noun> | one] [<on_target>]"
+          - "(give [me | us] | show [me | us] | pick [me] | pull up) (another [one | <wp_noun>] | a different [one | <wp_noun>] | something (else | different | new | random)) [<on_target>]"
+          - "(change | switch | swap | cycle | refresh | rotate) ([my | the | <this_obj>] <wp_noun> | <this_obj>) [<on_target>]"
+          - "(new | fresh | another | different) <wp_noun> [<on_target>]"
+          - "surprise [me | us] [<on_target>]"
+          - "(hit me | roll the dice | spin the wheel | dealers choice | try again | move on | nah next | next one) [<on_target>]"
+          - "(im | i am) (bored | tired) [of (<this_obj> | [this] <wp_noun>)] [<on_target>]"
+          - "[show [me] | give [me] | pick] [a] random [<wp_noun> | one] [<on_target>]"
+          - "<on_target> (next | skip | refresh | cycle | surprise me) [<this_obj> | one | <wp_noun>]"
+
+  PreviousWallpaper:
+    data:
+      - sentences:
+          - "(prev | previous | back | prior) [one | <wp_noun>] [<on_target>]"
+          - "go [back] [one | to [the] (prev | previous | last | prior) [<wp_noun> | one]] [<on_target>]"
+          - "(bring | put | get) back [the] (previous | last | prior) [<wp_noun> | one] [<on_target>]"
+          - "[the] (one | <wp_noun>) before [this | that] [<on_target>]"
+          - "(undo | revert) [that | last] [<wp_noun>] [change] [<on_target>]"
+          - "wait go back [<on_target>]"
+          - "<on_target> (prev | previous | back | undo) [one | <wp_noun>]"
+
+  ShuffleWallpapers:
+    data:
+      - sentences:
+          - "(shuffle | reshuffle | randomize | mix up | scramble) [my | the] [<wp_noun> | deck | queue | playlist | rotation | order] [<on_target>]"
+          - "(shuffle | reshuffle | randomize | mix up) [<on_target>]"
+          - "<on_target> (shuffle | reshuffle | randomize)"
+
+  PauseRotation:
+    data:
+      - sentences:
+          - "(pause | freeze | hold | stop | halt | suspend) [<this_obj> | rotation | play | playback | cycling | timer | <wp_noun>] [<on_target>]"
+          - "stop (changing | rotating | switching | cycling | updating) [my | the] [<wp_noun> | <screen_plural>] [<on_target>]"
+          - "(dont | do not) (change | rotate | switch) ([my | the | <this_obj>] <wp_noun> | <this_obj>) [<on_target>]"
+          - "(keep | leave | hold | lock | pin) (<this_obj> [<wp_noun>] | [this | current] <wp_noun>) [up | here | on screen] [<on_target>]"
+          - "stay on (<this_obj> | [this] <wp_noun>) [<on_target>]"
+          - "turn [off | down] rotation [<on_target>]"
+          - "<on_target> (pause | freeze | hold | stop | lock) [<this_obj> | rotation | play | <wp_noun>]"
+
+  ResumeRotation:
+    data:
+      - sentences:
+          - "(resume | unpause | unfreeze | unlock | unpin | play | continue | start | restart) [my | the] [rotation | play | playback | cycling | timer | <wp_noun>] [again] [<on_target>]"
+          - "(resume | unpause | unfreeze | unlock | play | continue) [<this_obj>] [<on_target>]"
+          - "(start | keep | continue) (changing | rotating | switching | cycling) [my | the] [<wp_noun> | <screen_plural>] [again] [<on_target>]"
+          - "(keep going | carry on | back to rotation) [<on_target>]"
+          - "turn [back] on rotation [<on_target>]"
+          - "turn rotation [back] on [<on_target>]"
+          - "<on_target> (resume | unpause | unfreeze | unlock | play | continue | start) [rotation | play | <wp_noun>]"
+
+  EnterFocusMode:
+    data:
+      - sentences:
+          - "[enter | enable | start | activate | turn on | switch to | go into] (focus | zen | boss | meeting | presentation | screen share | screenshare | distraction free | quiet) mode"
+          - "(focus | zen | boss | meeting | presentation) mode on"
+          - "(hide | blank | clear | black out | mute) [all] [my | the] (<wp_noun> | <screen_plural> | desktop)"
+          - "(im | i am) (in | starting | joining | going into) a (meeting | call | presentation | demo | interview)"
+          - "clean [up] [my] desktop [for a meeting | for screen share]"
+
+  ExitFocusMode:
+    data:
+      - sentences:
+          - "(exit | leave | disable | stop | end | turn off | quit) (focus | zen | boss | meeting | presentation | screen share | screenshare | distraction free | quiet) mode"
+          - "(focus | zen | boss | meeting | presentation) mode off"
+          - "(restore | bring back | unhide | unblank) [all] [my | the] (<wp_noun> | desktop | <screen_plural>)"
+          - "[my] (meeting | call | presentation | demo) (is over | ended | finished)"
+          - "(done | finished) with [my | the] (meeting | call | presentation)"
+
+  FavoriteAdd:
+    data:
+      - sentences:
+          - "(favorite | favourite | star | heart | bookmark) [<this_obj>] [<wp_noun>] [<on_target>]"
+          - "[i] [really] (love | like | adore | dig) (<this_obj> [<wp_noun>] | [this | the] <wp_noun>) [<on_target>]"
+          - "(this | that) [one | <wp_noun>] is (great | awesome | gorgeous | beautiful | amazing | stunning | lovely | sick | fire | incredible | perfect) [<on_target>]"
+          - "([thats | this is] a keeper | keeper | thumbs up) [<on_target>]"
+          - "(add | save | pin | put) [<this_obj>] [<wp_noun>] (to | in | into) [my] <fav_noun> [<on_target>]"
+          - "(save | bookmark | star | heart) <this_obj> [<wp_noun>] [<on_target>]"
+
+  FavoriteRemove:
+    data:
+      - sentences:
+          - "(unfavorite | unfavourite | unstar | unheart | unbookmark) [<this_obj>] [<wp_noun>] [<on_target>]"
+          - "(remove | delete | drop | take | unpin) [<this_obj>] [<wp_noun>] (from | out of) [my] <fav_noun> [<on_target>]"
+          - "remove (favorite | favourite | star | bookmark) [<on_target>]"
+          - "not a (favorite | favourite) [anymore] [<on_target>]"
+
+  BlockWallpaper:
+    data:
+      - sentences:
+          - "(block | ban | banish | blacklist | hide | delete | remove | trash | ditch | scrap | kill) [<this_obj>] [<wp_noun>] [<on_target>]"
+          - "(get rid of | throw away | toss) (<this_obj> [<wp_noun>] | [this | the] <wp_noun>) [<on_target>]"
+          - "[i] (hate | dislike | despise) (<this_obj> [<wp_noun>] | [this | the] <wp_noun>) [<on_target>]"
+          - "[i] (dont | do not) (like | want | care for) (<this_obj> [<wp_noun>] | [this | the] <wp_noun>) [<on_target>]"
+          - "(this | that) [one | <wp_noun>] is (ugly | awful | terrible | bad | blurry | pixelated | hideous | gross | boring) [<on_target>]"
+          - "(ew | yuck | gross | nope | thumbs down | never again) [<on_target>]"
+          - "(never | dont | do not) show [me] (<this_obj> | [this] <wp_noun>) [ever] [again] [<on_target>]"
+          - "delete and block [<on_target>]"
+
+  FrameOn:
+    data:
+      - sentences:
+          - "(enable | turn on | show | add | apply | put [on]) [a | the] <frame_noun> [[on | around | to] [<this_obj>] [<wp_noun>]] [<on_target>]"
+          - "(frame | mat) (<this_obj> [<wp_noun>] | [this | the] <wp_noun>) [<on_target>]"
+          - "put (<this_obj> | [this] <wp_noun>) in a [museum | gallery] frame [<on_target>]"
+          - "(frame | mat) [the | my] {display}"
+          - "[the] <frame_noun> on [<on_target>]"
+
+  FrameOff:
+    data:
+      - sentences:
+          - "(disable | turn off | hide | remove | take off | clear | strip) [a | the] <frame_noun> [[from | off | on] [<this_obj>] [<wp_noun>]] [<on_target>]"
+          - "(unframe | unmat) (<this_obj> [<wp_noun>] | [this | the] <wp_noun>) [<on_target>]"
+          - "(unframe | unmat) [the | my] {display}"
+          - "[the] <frame_noun> off [<on_target>]"
+          - "(no frame | without [a] frame | full bleed | edge to edge | fill [the] screen) [<on_target>]"
+
+  CropAnchor:
+    data:
+      - sentences:
+          - "(crop | anchor | align | position | focus) [crop | image | <wp_noun>] [to | at | on] [the] {anchor} [<on_target>]"
+          - "{anchor} (crop | anchor | alignment) [<on_target>]"
+          - "(pan | shift | nudge | move | slide) [crop | image | <wp_noun>] [to [the]] {anchor} [<on_target>]"
+          - "show [more of] [the] {anchor} [of [the] (<wp_noun> | <this_obj>)] [<on_target>]"
+          - "<on_target> (crop | anchor | align | pan | shift) [to [the]] {anchor}"
+      - sentences:
+          - "[the] (head | heads | face | faces | top) (is | are | got) (cut off | cropped [out | off] | clipped) [<on_target>]"
+        slots:
+          anchor: "top"
+      - sentences:
+          - "(center | centre | recenter | recentre) (<this_obj> [<wp_noun>] | [the | my] [crop | <wp_noun>]) [<on_target>]"
+        slots:
+          anchor: "center"
+      - sentences:
+          - "(reset | auto | automatic | smart | face | fix) [the] (crop | cropping | alignment) [<on_target>]"
+        slots:
+          anchor: "auto"
+
+  OpenPreferences:
+    data:
+      - sentences:
+          - "[open | show | launch | go to | edit | configure] [my | the | app | spice | wallpaper] <prefs_noun>"
+          - "(configure | set up | setup | manage) (spice | providers | museums | api keys | collections | folders | frequency | interval | rotation)"
+          - "change [wallpaper | rotation] (frequency | interval | timer | schedule | speed)"
+
+  OpenWallpaperSource:
+    data:
+      - sentences:
+          - "(open | view | show | launch | visit | browse [to] | go to) [<this_obj> | the] [<wp_noun>] <source_noun> [<on_target>]"
+          - "open [<this_obj>] [<wp_noun>] in [my | the] browser [<on_target>]"
+          - "view [on] [the] web [<on_target>]"
+          - "where can i (download | find | see | buy) (<this_obj> | [this] <wp_noun>) [<on_target>]"
+
+  HelpCapabilities:
+    data:
+      - sentences:
+          - "what [else] can (you | i | chilli) (do | ask | say | type | control) [for me | here]"
+          - "what do you (do | support | understand | know)"
+          - "(help [me] | commands | examples | capabilities | tips | instructions | guide | cheat sheet | cheatsheet | manual)"
+          - "how (do i | to | can i) (use | talk to | ask) (this | you | chilli | ask chilli)"
+          - "how does (this | chilli | ask chilli | it) work"
+          - "(who | what) are you"
+          - "(hi | hello | hey | yo | sup | howdy | good morning | good afternoon | good evening) [chilli | there]"
+      - sentences:
+          - "(help | tell me | explain | info) (with | about | on) {help_topic}"
+          - "how (do | does | can i | to) [use | work | configure | set up | enable | fix] [the | my] {help_topic} [work]"
+          - "(what | which) (is | are) [the | my | supported | available] {help_topic}"
+          - "(what | which) {help_topic} (do you | does spice | do i | are) (have | support | supported | offer | include | available)"
+          - "(are you | do you work | is this | is chilli) {help_topic}"
+          - "{help_topic} (help | guide | info | tips)"
+      - sentences:
+          - "(are you | do you work | is this) (offline | local | private)"
+          - "do you (use | send data to | need) (the cloud | internet | openai | chatgpt)"
+        slots:
+          help_topic: "privacy"
+
+  InspectWallpaper:
+    data:
+      - sentences:
+          - "who (painted | made | created | shot | photographed | took | drew | designed | sculpted | illustrated) [<this_obj> | the] [<wp_noun>] [<on_target>]"
+          - "who is [the] (artist | painter | photographer | creator | author | maker) [[of | for | on] [<this_obj>] [<wp_noun>]] [<on_target>]"
+          - "when was (<this_obj> | [this | the] <wp_noun>) (painted | made | created | taken | shot) [<on_target>]"
+          - "how old is (<this_obj> | [this | the] <wp_noun>) [<on_target>]"
+          - "(what | which) [<wp_noun> | artist | painter | photographer | museum | gallery | source | collection | year | era | period | style] (is (<this_obj> | showing | playing | active) | did <this_obj> come from | is <this_obj> from | painted <this_obj> | made <this_obj>) [<on_target>]"
+          - "(what is | whats) (on | showing [on] | playing [on] | active [on] | up [on]) [[the | my] {display} | [my | both | all] <screen_plural>]"
+          - "what [<wp_noun>] (are | is) [currently] (showing | playing | active | up | on [my] (screen | <screen_plural>)) [<on_target>]"
+          - "(what is | whats) [<this_obj>] <wp_noun> [called | titled | named] [<on_target>]"
+          - "(what is | whats) <this_obj> (called | titled | named) [<on_target>]"
+          - "(what is | whats) [the] (title | name | artist | painter | year | date | museum | source | info | metadata | credits | resolution | dimensions | size) [[of | for] [<this_obj>] [<wp_noun>]] [<on_target>]"
+          - "what am i (looking at | seeing | viewing) [<on_target>]"
+          - "where (is [<this_obj>] [<wp_noun>] from | did [<this_obj>] [<wp_noun>] come from) [<on_target>]"
+          - "(tell me about | identify | inspect | describe | explain) (<this_obj> [<wp_noun>] | [this | the | my] <wp_noun>) [<on_target>]"
+          - "[show [me]] [<wp_noun>] (info | details | metadata | credits | attribution) [<on_target>]"
+
+  RotationStatus:
+    data:
+      - sentences:
+          - "[what is | whats | show [me] | check] [my | the] [rotation | wallpaper | spice | current] status"
+          - "is [my | the | wallpaper] rotation (paused | running | active | working | on | off) [<on_target>]"
+          - "(are | is) [any | my | the | both | all] (<screen_plural> | screen | display | monitor) (paused | active | rotating | playing)"
+          - "how often (do | does) [my | the] [<wp_noun> | rotation | spice] (change | rotate | switch | update | cycle)"
+          - "what is [my | the] [rotation | change] (interval | frequency | schedule | timer)"
+          - "(what | which) (collections | queries | sources | providers | catalogs | museums) (are (active | enabled | ready | configured) | do i have)"
+          - "(list | show [me]) [my | active | enabled | ready] (collections | queries | sources | providers | catalogs)"
+          - "how many (collections | queries | monitors | displays | screens | sources) (are active | do i have)"
+
+  AnaphoraArtist:
+    data:
+      - sentences:
+          - "[show [me] | give [me] | find [me]] [more | other | another | some | different] [<wp_noun> | works] (by | from) (this | the | that | same | current) (artist | painter | creator | author | photographer | master) [<on_target>]"
+          - "[show [me] | give [me] | find [me]] (more | other | another | something) [<wp_noun> | works] by (him | her | them) [<on_target>]"
+          - "(this | same) (artist | painter | photographer) [<on_target>]"
+
+  AnaphoraSimilar:
+    data:
+      - sentences:
+          - "[show [me] | give [me] | find [me]] (more | something | anything | another [one] | <wp_noun>) (like (this | that) [one] | similar [to (this | that) [one]]) [<on_target>]"
+          - "(like (this | that) [one] | similar [to (this | that) [one]]) [<on_target>]"
+
+  AnaphoraSource:
+    data:
+      - sentences:
+          - "[show [me] | give [me] | find [me]] (more | other | another | some | something | anything) [<wp_noun> | works] from ((this | the | that | same | current) (museum | gallery | collection | source | catalog | provider) | here) [<on_target>]"
+          - "from ((this | the | that | same | current) (museum | gallery | collection | source | catalog | provider) | here) [<on_target>]"

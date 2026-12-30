@@ -94,6 +94,7 @@ func TestConfig_ActivityGatePrefKeysUnique(t *testing.T) {
 		StaggerMonitorChangesPrefKey,
 		ShortcutsDisabledPrefKey,
 		TargetedShortcutsDisabledPrefKey,
+		QuickBarUseCountPrefKey,
 		LogLevelPrefKey,
 		MaxConcurrentProcessorsPrefKey,
 		PauseWhenBusyPrefKey,

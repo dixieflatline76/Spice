@@ -136,6 +136,12 @@ func GetLanguage() string {
 	return currentLanguage
 }
 
+// EffectiveLanguage returns the active resolved application language code
+// (e.g. "en", "de", "ja", "zh", "zh-Hant"), resolving "System Default" against the OS locale.
+func EffectiveLanguage() string {
+	return getEffectiveLanguage()
+}
+
 // T returns the localized version of the given English string.
 func T(english string) string {
 	code := getEffectiveLanguage()

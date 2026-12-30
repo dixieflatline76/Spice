@@ -59,7 +59,7 @@ func TestMapDarwinKeyCode(t *testing.T) {
 		{125, false, keymap.KeyBlock},
 		{48, false, keymap.KeyTab},
 		{48, true, keymap.KeyShiftTab},
-		{49, false, keymap.KeyCommitClose},
+		{49, false, keymap.KeyAskChilli},
 		{36, false, keymap.KeyCommitClose},
 		{53, false, keymap.KeyCommitClose},
 		{29, false, keymap.KeyDigit0},

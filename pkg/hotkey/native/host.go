@@ -46,6 +46,11 @@ type HUDViewModel struct {
 	Paused                   bool
 	Favorited                bool
 	FocusModeActive          bool // True while Focus Mode hides desktop wallpapers (highlights H chip & dims wallpaper controls)
+	AskChilliAllowed         bool // True in Full Edition (renders [🌶 Space] Ask Chilli badge on the Quick Bar)
+	ShowZoneLabels           bool // True in progressive onboarding / labeled mode (renders zone headers & ALL hint)
+	ZoneHeaders              [4]string
+	AllDisplaysHint          string
+	SpaceLabel               string
 	PerImageControlsDisabled bool // True on 2+ displays when TargetID == -1 (All Displays)
 	OutOfRangeBump           bool
 	Processing               bool    // True while a blocking frame/crop reprocess is running
@@ -80,6 +85,10 @@ type WallpaperPort interface {
 	IsDarkTheme() bool
 	IsFocusModeActive() bool
 	IsFocusModeAllowed() bool
+	IsAskChilliAllowed() bool
+	ShouldShowQuickBarLabels() bool
+	RecordQuickBarAction()
+	QuickBarLabels() (zones [4]string, allHint string, spaceLabel string)
 	IsFrameToggleAllowed() bool
 	IsTuningBusy() bool
 	ProcessingStatusText() string
@@ -98,6 +107,7 @@ type WallpaperPort interface {
 	SyncMonitors()
 	ToggleFocusMode()
 	OpenSettings()
+	TriggerAskChilli(monitorID int, spawnBounds image.Rectangle)
 }
 
 // Timer represents a cancellable one-shot timer.

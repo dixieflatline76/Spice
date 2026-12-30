@@ -1,0 +1,130 @@
+language: "zh"
+settings:
+  ignore_whitespace: true
+skip_words:
+  - "请"
+  - "帮我"
+  - "麻烦"
+
+lists:
+  vibe_rewrite:
+    values:
+      - in: "(莫奈睡莲 | 莫奈的睡莲 | 睡莲)"
+        out: "Claude Monet Water Lilies"
+        metadata: { style: "classic_art" }
+      - in: "(莫奈 | 克劳德·莫奈)"
+        out: "Claude Monet"
+        metadata: { style: "classic_art" }
+      - in: "(梵高星空 | 星月夜 | 梵高的星月夜)"
+        out: "Van Gogh Starry Night"
+        metadata: { style: "classic_art" }
+      - in: "(梵高 | 文森特·梵高 | 向日葵)"
+        out: "Vincent van Gogh"
+        metadata: { style: "classic_art" }
+      - in: "(浮世绘 | 日本木版画)"
+        out: "ukiyo-e woodblock print"
+        metadata: { style: "classic_art" }
+      - in: "(葛饰北斋 | 北斋 | 神奈川冲浪里 | 富岳三十六景)"
+        out: "Katsushika Hokusai Great Wave"
+        metadata: { style: "classic_art" }
+      - in: "(歌川广重 | 川濑巴水)"
+        out: "Utagawa Hiroshige woodblock print"
+        metadata: { style: "classic_art" }
+      - in: "(维米尔 | 戴珍珠耳环的少女)"
+        out: "Vermeer Girl with a Pearl Earring"
+        metadata: { style: "classic_art" }
+      - in: "(伦勃朗 | 夜巡)"
+        out: "Rembrandt Night Watch"
+        metadata: { style: "classic_art" }
+      - in: "(克林姆特 | 吻)"
+        out: "Gustav Klimt The Kiss"
+        metadata: { style: "classic_art" }
+      - in: "(蒙克 | 呐喊)"
+        out: "Edvard Munch The Scream"
+        metadata: { style: "classic_art" }
+      - in: "(达芬奇 | 蒙娜丽莎 | 波提切利 | 维纳斯的诞生)"
+        out: "Italian Renaissance masterpiece painting"
+        metadata: { style: "classic_art" }
+      - in: "(山水画 | 水墨画 | 中国山水画 | 国画山水)"
+        out: "Chinese landscape ink painting"
+        metadata: { style: "classic_art" }
+      - in: "(印象派 | 印象派油画)"
+        out: "impressionist painting"
+        metadata: { style: "classic_art" }
+      - in: "(文艺复兴 | 意大利文艺复兴)"
+        out: "Italian Renaissance painting"
+        metadata: { style: "classic_art" }
+      - in: "(巴洛克 | 浪漫主义 | 新艺术运动 | 古典油画 | 油画 | 水彩画 | 静物画)"
+        out: "classical oil painting"
+        metadata: { style: "classic_art" }
+      - in: "(令人放松的[风景 | 壁纸] | 放松风景 | 治愈系[风景 | 壁纸] | 宁静的风景)"
+        out: "serene misty mountain lake"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(温馨秋日木屋 | 温暖治愈 | 雨天咖啡馆)"
+        out: "cozy warm autumn cabin"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(暗调氛围 | 阴郁森林)"
+        out: "moody foggy pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(适合写代码 | 编程壁纸 | 暗黑极简 | 纯黑OLED | 极简抽象)"
+        out: "dark minimalist abstract"
+        metadata: { style: "digital_art", exclude: "people" }
+      - in: "(迷雾森林 | 雾中松林 | 森林薄雾)"
+        out: "misty pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(秋日森林 | 红叶 | 金秋)"
+        out: "autumn forest foliage"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(樱花 | 京都樱花 | 夜樱)"
+        out: "cherry blossoms kyoto"
+        metadata: { style: "photo" }
+      - in: "(富士山 | 雪顶富士山)"
+        out: "Mount Fuji landscape"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(极光 | 北极光)"
+        out: "aurora borealis night sky"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(银河 | 星空 | 深空星云 | 宇宙星系)"
+        out: "milky way deep space nebula"
+        metadata: { style: "photo" }
+      - in: "(雪山 | 阿尔卑斯山 | 多洛米蒂)"
+        out: "snowy alpine mountain peaks"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(大海 | 海岸线 | 海上日落 | 瀑布 | 冰岛 | 挪威峡湾)"
+        out: "ocean coastline sunset waves"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(沙漠 | 撒哈拉沙漠 | 沙丘)"
+        out: "sahara desert sand dunes"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(东京夜景 | 霓虹夜景)"
+        out: "tokyo night neon rain"
+        metadata: { style: "photo" }
+      - in: "(赛博朋克 | 赛博朋克2077 | 科幻未来城市)"
+        out: "cyberpunk"
+        metadata: { style: "digital_art" }
+      - in: "(蒸汽波 | 像素风 | 蒸汽朋克)"
+        out: "synthwave retrowave neon"
+        metadata: { style: "digital_art" }
+      - in: "(吉卜力 | 宫崎骏 | 龙猫 | 千与千寻 | 幽灵公主 | 哈尔的移动城堡 | 天空之城)"
+        out: "Studio Ghibli"
+        metadata: { style: "anime" }
+      - in: "(新海诚 | 你的名字 | 铃芽之旅 | 动漫风景)"
+        out: "cozy night window anime scenery"
+        metadata: { style: "anime" }
+
+  known_subject:
+    values:
+      - in: "(莫奈 | 梵高 | 伦勃朗 | 维米尔 | 葛饰北斋 | 浮世绘 | 山水画 | 水墨画 | 印象派)"
+        out: "classic_art"
+      - in: "(富士山 | 多洛米蒂 | 巴塔哥尼亚 | 冰岛 | 极光 | 撒哈拉)"
+        out: "photo"
+      - in: "(赛博朋克 | 蒸汽波 | 像素风 | 艾尔登法环 | 塞尔达)"
+        out: "digital_art"
+      - in: "(吉卜力 | 宫崎骏 | 新海诚 | 龙猫 | 千与千寻 | 芙莉莲)"
+        out: "anime"
+
+intents:
+  CuratedVibeRewrite:
+    data:
+      - sentences:
+          - "{vibe_rewrite}"
