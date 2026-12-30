@@ -1,0 +1,41 @@
+language: "en"
+
+expansion_rules:
+  on_target_req: "(on | onto | for | to | in | across) [the | my] {display}"
+  on_target_opt: "[on | onto | for | to | in | across] [the | my] {display}"
+  from_source: "(from | on | in | via) [the] {provider}"
+  show_verb: "(show [me | us] | give [me | us] | get [me | us] | hook [me] up with | hit [me] with | surprise [me | us] with | search [for] | look (up | for) | put [up | on] | throw (up | on) | pull up | bring up | set | display | find [me] | load | fetch | try | browse | explore | lets see | how about | what about | [im] in the mood for | [im] feeling [like] | vibe with | change [my | the] [wallpaper | background] to | switch [my | the] [wallpaper | background] to)"
+  add_verb: "(add | save | subscribe [to] | rotate | keep (showing | rotating) | follow | include)"
+
+lists:
+  query:
+    wildcard: true
+
+intents:
+  AddWallpaperQuery:
+    data:
+      - sentences:
+          - "<add_verb> {query} <from_source> <on_target_req>"
+          - "<add_verb> {query} <on_target_req> <from_source>"
+          - "<add_verb> {query} <from_source>"
+          - "<add_verb> {query} <on_target_req>"
+          - "<on_target_opt> <add_verb> {query} <from_source>"
+          - "<on_target_opt> <add_verb> {query}"
+          - "<add_verb> {query}"
+
+  ShowWallpaper:
+    data:
+      - sentences:
+          - "<show_verb> {query} <from_source> <on_target_req>"
+          - "<show_verb> {query} <on_target_req> <from_source>"
+          - "<show_verb> {query} <from_source>"
+          - "<show_verb> {query} <on_target_req>"
+          - "<on_target_opt> <show_verb> {query} <from_source>"
+          - "<on_target_opt> <show_verb> {query}"
+          - "<on_target_opt> {query} <from_source>"
+          - "<on_target_opt> {query}"
+          - "<show_verb> {query}"
+          - "{query} <from_source> <on_target_req>"
+          - "{query} <on_target_req> <from_source>"
+          - "{query} <from_source>"
+          - "{query} <on_target_req>"

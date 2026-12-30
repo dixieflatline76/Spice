@@ -22,6 +22,7 @@ func TestEditionPolicy_FullIdentity(t *testing.T) {
 	assert.True(t, pol.IsFrameToggleShortcutAllowed())
 	assert.True(t, pol.IsFocusModeAllowed())
 	assert.True(t, pol.IsMCPAllowed())
+	assert.True(t, pol.IsAskChilliAllowed())
 
 	for _, prov := range []string{
 		"Wikimedia", "Favorites", LocalFolderProviderID, "Wallhaven",
@@ -66,6 +67,7 @@ func TestEditionPolicy_LiteProviderAndQueryRules(t *testing.T) {
 	assert.True(t, pol.IsFrameToggleShortcutAllowed())
 	assert.False(t, pol.IsFocusModeAllowed())
 	assert.False(t, pol.IsMCPAllowed())
+	assert.False(t, pol.IsAskChilliAllowed())
 
 	assert.False(t, pol.IsProviderAllowed("GooglePhotos"))
 	assert.False(t, pol.IsProviderAllowed("Pexels"))

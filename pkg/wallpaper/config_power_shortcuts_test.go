@@ -145,6 +145,75 @@ func TestConfig_PowerHUDTimeoutSeconds_ClampingSnappingAndReload(t *testing.T) {
 	assert.Equal(t, 2.5, wp.GetPowerHUDTimeoutSeconds())
 }
 
+func TestConfig_QuickBarStyleAndGraduation(t *testing.T) {
+	var nilCfg *Config
+	assert.Equal(t, QuickBarStyleAuto, nilCfg.GetQuickBarStyleMode())
+	assert.Equal(t, 0, nilCfg.GetQuickBarUseCount())
+	assert.True(t, nilCfg.ShouldShowQuickBarLabels())
+	nilCfg.SetQuickBarStyleMode(QuickBarStyleCompact)
+	nilCfg.RecordQuickBarAction()
+
+	var nilWP *Plugin
+	assert.Equal(t, QuickBarStyleAuto, nilWP.GetQuickBarStyleMode())
+	assert.True(t, nilWP.ShouldShowQuickBarLabels())
+	nilWP.SetQuickBarStyleMode(QuickBarStyleCompact)
+	nilWP.RecordQuickBarAction()
+
+	assert.Len(t, GetQuickBarStyleOptions(), 3)
+	assert.Equal(t, QuickBarStyleAuto.String(), QuickBarStyleMode(99).String())
+
+	prefs := NewMockPreferences()
+	cfg := newConfig(prefs, DefaultEditionPolicy())
+	assert.Equal(t, QuickBarStyleAuto, cfg.GetQuickBarStyleMode())
+	assert.True(t, cfg.ShouldShowQuickBarLabels())
+
+	// Out-of-range style clamps to Auto
+	cfg.SetQuickBarStyleMode(QuickBarStyleMode(-5))
+	assert.Equal(t, QuickBarStyleAuto, cfg.GetQuickBarStyleMode())
+	cfg.SetQuickBarStyleMode(QuickBarStyleMode(42))
+	assert.Equal(t, QuickBarStyleAuto, cfg.GetQuickBarStyleMode())
+
+	// Auto mode graduates cleanly on the 15th completed Quick Bar action
+	for i := 0; i < QuickBarGraduationUses-1; i++ {
+		cfg.RecordQuickBarAction()
+		assert.True(t, cfg.ShouldShowQuickBarLabels(), "use %d should still show labels", i+1)
+	}
+	cfg.RecordQuickBarAction() // 15th action
+	assert.Equal(t, QuickBarGraduationUses, cfg.GetQuickBarUseCount())
+	assert.False(t, cfg.ShouldShowQuickBarLabels(), "15th use must graduate Auto mode to compact")
+	cfg.RecordQuickBarAction() // 16th action skips extra SetInt
+	assert.Equal(t, QuickBarGraduationUses+1, cfg.GetQuickBarUseCount())
+
+	// Explicit Labeled mode overrides graduation; Compact mode hides labels immediately
+	cfg.SetQuickBarStyleMode(QuickBarStyleLabeled)
+	assert.True(t, cfg.ShouldShowQuickBarLabels())
+	reloaded := newConfig(prefs, DefaultEditionPolicy())
+	assert.Equal(t, QuickBarStyleLabeled, reloaded.GetQuickBarStyleMode())
+	assert.Equal(t, QuickBarGraduationUses, reloaded.GetQuickBarUseCount())
+	assert.True(t, reloaded.ShouldShowQuickBarLabels())
+
+	reloaded.SetQuickBarStyleMode(QuickBarStyleCompact)
+	assert.False(t, reloaded.ShouldShowQuickBarLabels())
+
+	wp := &Plugin{cfg: reloaded}
+	assert.Equal(t, QuickBarStyleCompact, wp.GetQuickBarStyleMode())
+	wp.SetQuickBarStyleMode(QuickBarStyleLabeled)
+	assert.True(t, wp.ShouldShowQuickBarLabels())
+	wp.RecordQuickBarAction()
+	zones, hint, spc := wp.QuickBarLabels()
+	assert.NotEmpty(t, zones[0])
+	assert.NotEmpty(t, hint)
+	assert.NotEmpty(t, spc)
+
+	// Negative use counts clamp safely to 0 both on load and live atomic state
+	negPrefs := NewMockPreferences()
+	negPrefs.SetInt(QuickBarUseCountPrefKey, -5)
+	negCfg := newConfig(negPrefs, DefaultEditionPolicy())
+	assert.Equal(t, 0, negCfg.GetQuickBarUseCount())
+	negCfg.quickBarUses.Store(-3)
+	assert.Equal(t, 0, negCfg.GetQuickBarUseCount())
+}
+
 func TestPlugin_GetMonitorCountAndOnMonitorCountChanged(t *testing.T) {
 	var nilWP *Plugin
 	assert.Equal(t, 0, nilWP.GetMonitorCount())

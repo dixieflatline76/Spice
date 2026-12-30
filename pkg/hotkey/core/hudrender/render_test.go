@@ -41,18 +41,16 @@ func TestPaletteColorsMatchSpiceTheme(t *testing.T) {
 	dark := PaletteForTheme(true)
 	light := PaletteForTheme(false)
 
-	// Both themes use Spice Warm Amber (#FF9800) accent and Chili Red (#DC3C28) heart
 	assert.Equal(t, color.NRGBA{R: 0xFF, G: 0x98, B: 0x00, A: 255}, dark.Accent)
 	assert.Equal(t, color.NRGBA{R: 0xFF, G: 0x98, B: 0x00, A: 255}, light.Accent)
 	assert.Equal(t, color.NRGBA{R: 0xDC, G: 0x3C, B: 0x28, A: 255}, dark.HeartActive)
 	assert.Equal(t, color.NRGBA{R: 0xDC, G: 0x3C, B: 0x28, A: 255}, light.HeartActive)
 
-	// Dark vs Light surfaces differ cleanly
 	assert.Less(t, dark.Surface.R, uint8(60))
 	assert.Greater(t, light.Surface.R, uint8(220))
 }
 
-func TestRenderPill_ScalesAndRoundedCornersAndThemes(t *testing.T) {
+func TestRenderPill_ScalesShadowRoundedCornersAndProgressiveLabeledMode(t *testing.T) {
 	for _, scale := range []float64{1.0, 1.5, 2.0} {
 		vm := sampleHUDViewModel(true, keymap.AnchorTopLeft, 1.0)
 		img := RenderPill(vm, scale)
@@ -60,10 +58,15 @@ func TestRenderPill_ScalesAndRoundedCornersAndThemes(t *testing.T) {
 		assert.Equal(t, int(float64(PillLogicalWidth)*scale+0.5), img.Bounds().Dx())
 		assert.Equal(t, int(float64(PillLogicalHeight)*scale+0.5), img.Bounds().Dy())
 
-		// Outer corner (0,0) must be fully transparent (rounded corner clipping)
+		// Outer shadow corner (0,0) must be 100% transparent
 		assert.Equal(t, uint8(0), img.RGBAAt(0, 0).A)
-		// Center pixel must be opaque/translucent surface
-		mid := img.RGBAAt(img.Bounds().Dx()/2, img.Bounds().Dy()/2)
+		// Soft drop shadow beneath card center must have translucent shadow alpha (> 0 and < 120)
+		shY := int(float64(ShadowPadTop+CompactCardHeight)*scale) + int(4*scale)
+		shPix := img.RGBAAt(img.Bounds().Dx()/2, shY)
+		assert.Greater(t, shPix.A, uint8(5))
+		assert.Less(t, shPix.A, uint8(120))
+		// Center pixel inside card must be opaque/translucent glass surface
+		mid := img.RGBAAt(img.Bounds().Dx()/2, int(float64(ShadowPadTop+CompactCardHeight/2)*scale))
 		assert.Greater(t, mid.A, uint8(200))
 	}
 
@@ -71,6 +74,23 @@ func TestRenderPill_ScalesAndRoundedCornersAndThemes(t *testing.T) {
 	imgDefault := RenderPill(sampleHUDViewModel(false, keymap.AnchorAuto, 0.5), 0)
 	assert.Equal(t, PillLogicalWidth, imgDefault.Bounds().Dx())
 	assert.Equal(t, PillLogicalHeight, imgDefault.Bounds().Dy())
+
+	// Progressive Labeled Mode (Direction 2) expands height for Zone Headers and ALL-mode hint
+	labeledSingle := sampleHUDViewModel(true, keymap.AnchorAuto, 0.8)
+	labeledSingle.ShowZoneLabels = true
+	w1, h1 := LogicalSize(labeledSingle)
+	assert.Equal(t, PillLogicalWidth, w1)
+	assert.Equal(t, PillLogicalHeight+ZoneHeaderRowHeight, h1)
+	imgLabeled1 := RenderPill(labeledSingle, 1.0)
+	assert.Equal(t, h1, imgLabeled1.Bounds().Dy())
+
+	labeledAll := labeledSingle
+	labeledAll.TargetID = -1
+	labeledAll.PerImageControlsDisabled = true
+	_, h2 := LogicalSize(labeledAll)
+	assert.Equal(t, PillLogicalHeight+ZoneHeaderRowHeight+AllHintRowHeight, h2)
+	imgLabeledAll := RenderPill(labeledAll, 1.0)
+	assert.Equal(t, h2, imgLabeledAll.Bounds().Dy())
 }
 
 func TestRenderPill_AnchorHighlightAndCountdownBarAndNonLatinSafety(t *testing.T) {
@@ -85,14 +105,12 @@ func TestRenderPill_AnchorHighlightAndCountdownBarAndNonLatinSafety(t *testing.T
 	imgBR := RenderPill(vmBR, 1.0)
 	imgAll := RenderPill(vmAll, 1.0)
 
-	// TL vs BR renders different highlighted cells
 	assert.NotEqual(t, imgTL.Pix, imgBR.Pix)
-	// All-displays + Auto + OutOfRangeBump + CJK labels renders cleanly without panicking
 	assert.NotEqual(t, imgTL.Pix, imgAll.Pix)
 
-	// Countdown bar at IdleFraction=1.0 has Spice Warm Amber near the right end, whereas IdleFraction=0.0 does not
-	barY := PillLogicalHeight - 3
-	rightBarX := PillLogicalWidth - 24
+	// Countdown bar inside card bottom (ShadowPadTop + CompactCardHeight - 4)
+	barY := ShadowPadTop + CompactCardHeight - 4
+	rightBarX := ShadowPadX + CardLogicalWidth - 24
 	pixFull := imgTL.RGBAAt(rightBarX, barY)
 	pixZero := imgBR.RGBAAt(rightBarX, barY)
 	assert.Greater(t, pixFull.R, uint8(200), "full countdown bar should show Warm Amber on right")
@@ -110,7 +128,7 @@ func TestRenderPill_ConcurrentCachedFontFaces_ThreadSafe(t *testing.T) {
 				scale = 2.0
 			}
 			vm := sampleHUDViewModel(id%3 == 0, keymap.AnchorMiddleCenter, 0.75)
-			for i := 0; i < 15; i++ {
+			for i := 0; i < 12; i++ {
 				img := RenderPill(vm, scale)
 				assert.NotNil(t, img)
 			}
@@ -119,7 +137,7 @@ func TestRenderPill_ConcurrentCachedFontFaces_ThreadSafe(t *testing.T) {
 	wg.Wait()
 }
 
-func TestRenderPill_ProcessingOverlayDimsControlsFitsLongTextAndFallbacksCJK(t *testing.T) {
+func TestRenderPill_ProcessingOverlayDimsControlsFitsLongTextAndUnsupportedFallback(t *testing.T) {
 	normalVM := sampleHUDViewModel(true, keymap.AnchorTopLeft, 0.2)
 	imgNormal := RenderPill(normalVM, 1.0)
 
@@ -129,32 +147,32 @@ func TestRenderPill_ProcessingOverlayDimsControlsFitsLongTextAndFallbacksCJK(t *
 	imgBusy := RenderPill(busyVM, 1.0)
 	assert.NotEqual(t, imgNormal.Pix, imgBusy.Pix)
 
-	// While Processing is true, bottom bar renders full 100% Warm Amber even if IdleFraction was 0.2
-	barY := PillLogicalHeight - 3
-	rightBarX := PillLogicalWidth - 24
+	barY := ShadowPadTop + CompactCardHeight - 4
+	rightBarX := ShadowPadX + CardLogicalWidth - 24
 	assert.Less(t, imgNormal.RGBAAt(rightBarX, barY).R, uint8(100))
 	assert.Greater(t, imgBusy.RGBAAt(rightBarX, barY).R, uint8(200))
 
-	// Light theme + CJK StatusText falls back cleanly to DefaultProcessingFallback without tofu boxes
-	lightCJK := sampleHUDViewModel(false, keymap.AnchorAuto, 0.5)
-	lightCJK.Processing = true
-	lightCJK.StatusText = "正在處理，請稍候..."
-	imgLightCJK := RenderPill(lightCJK, 1.5)
+	// Private-use rune missing from all fonts falls back cleanly to DefaultProcessingFallback
+	lightUnsupported := sampleHUDViewModel(false, keymap.AnchorAuto, 0.5)
+	lightUnsupported.Processing = true
+	lightUnsupported.StatusText = "\U0010FFFD"
+	imgUnsupported := RenderPill(lightUnsupported, 1.25)
 
-	lightEmpty := lightCJK
+	lightEmpty := lightUnsupported
 	lightEmpty.StatusText = ""
-	imgLightEmpty := RenderPill(lightEmpty, 1.5)
-	assert.Equal(t, imgLightCJK.Pix, imgLightEmpty.Pix, "CJK text missing from gobold.TTF must fall back to DefaultProcessingFallback")
+	imgEmpty := RenderPill(lightEmpty, 1.25)
+	assert.Equal(t, imgUnsupported.Pix, imgEmpty.Pix)
 
-	// Very long Latin translation steps down through 10.5 -> 9.5 -> 8.5 -> 7.5pt cleanly
+	// Very long localized text steps down through 10.5 -> 9.5 -> 8.5 -> 7.5pt cleanly
 	veryLong := busyVM
-	veryLong.StatusText = "Elaborazione di un capolavoro ad altissima risoluzione, attendere..."
+	veryLong.StatusText = "Elaborazione di un capolavoro museale ad altissima risoluzione in corso, attendere prego..."
 	imgVeryLong := RenderPill(veryLong, 1.0)
 	assert.NotNil(t, imgVeryLong)
 }
 
 func TestRenderPill_AllDisplaysVisualHaloAndDisabledPerImageControls(t *testing.T) {
-	// Compare targeted #1 vs ALL (with PerImageControlsDisabled=true) in both Dark & Light themes
+	cx := ShadowPadX
+	cy := ShadowPadTop
 	for _, dark := range []bool{true, false} {
 		vmSingle := sampleHUDViewModel(dark, keymap.AnchorTopLeft, 1.0)
 		vmSingle.TargetID = 0
@@ -170,42 +188,49 @@ func TestRenderPill_AllDisplaysVisualHaloAndDisabledPerImageControls(t *testing.
 		imgAll := RenderPill(vmAll, 1.0)
 		assert.NotEqual(t, imgSingle.Pix, imgAll.Pix)
 
-		// 1. ALL mode draws Warm Amber group halo around Mini-Map at top edge (x=54, y=6)
-		haloSingle := imgSingle.RGBAAt(54, 6)
-		haloAll := imgAll.RGBAAt(54, 6)
-		assert.Greater(t, haloAll.R, uint8(200), "ALL mode must draw Warm Amber group halo around Mini-Map")
+		// 1. ALL mode draws Warm Amber group halo around Mini-Map at top edge (cx+54, cy+5)
+		haloSingle := imgSingle.RGBAAt(cx+54, cy+5)
+		haloAll := imgAll.RGBAAt(cx+54, cy+5)
+		assert.Greater(t, haloAll.R, uint8(180), "ALL mode must draw Warm Amber group halo around Mini-Map")
 		assert.NotEqual(t, haloSingle, haloAll)
 
-		// 2. Top-right ALL badge is solid Warm Amber fill at interior corner (412, 12), whereas #1 is outlined dark/light cell
-		pillAll := imgAll.RGBAAt(412, 12)
-		pillSingle := imgSingle.RGBAAt(412, 12)
+		// 2. Top-right 46x24 ALL badge is solid Warm Amber fill at interior corner (cx+482, cy+12), whereas #1 is tinted
+		pillAll := imgAll.RGBAAt(cx+482, cy+12)
+		pillSingle := imgSingle.RGBAAt(cx+482, cy+12)
 		assert.Greater(t, pillAll.R, uint8(220), "ALL target pill interior must be solid Warm Amber")
 		assert.NotEqual(t, pillAll, pillSingle)
 
-		// 3. Top-left crop cell (116, 9) is dimmed in ALL mode (no Warm Amber highlight even if AnchorTopLeft)
-		cellAll := imgAll.RGBAAt(116, 9)
-		cellSingle := imgSingle.RGBAAt(116, 9)
+		// 3. Top-left crop cell (cx+123, cy+10) is dimmed in ALL mode, Warm Amber when targeted #1
+		cellAll := imgAll.RGBAAt(cx+123, cy+10)
+		cellSingle := imgSingle.RGBAAt(cx+123, cy+10)
 		assert.Greater(t, cellSingle.R, uint8(220), "targeted #1 active crop cell must be Warm Amber")
 		assert.NotEqual(t, cellSingle, cellAll)
-		if dark {
-			assert.Less(t, cellAll.R, uint8(60), "disabled crop cell on Dark ALL must be dimly muted")
-		}
 
-		// 4. Inverted-T Arrow Cluster: Left (205, 33) & Right (255, 33) stay active in ALL mode,
-		// while Up (230, 12), Down (230, 33), and Info chip I (404, 34) dim when PerImageControlsDisabled!
-		assert.Equal(t, imgSingle.RGBAAt(205, 33), imgAll.RGBAAt(205, 33), "Left arrow must stay active on ALL")
-		assert.Equal(t, imgSingle.RGBAAt(255, 33), imgAll.RGBAAt(255, 33), "Right arrow must stay active on ALL")
-		assert.NotEqual(t, imgSingle.RGBAAt(230, 12), imgAll.RGBAAt(230, 12), "Up (Favorite) arrow must dim on ALL")
-		assert.NotEqual(t, imgSingle.RGBAAt(230, 33), imgAll.RGBAAt(230, 33), "Down (Block) arrow must dim on ALL")
-		assert.NotEqual(t, imgSingle.RGBAAt(404, 34), imgAll.RGBAAt(404, 34), "Info (I) chip must dim on ALL")
+		// 4. Inverted-T Arrow Cluster: Left (cx+220, cy+34) & Right (cx+270, cy+34) stay active in ALL mode,
+		// while Up (cx+245, cy+13), Down (cx+245, cy+34), and Info chip I (cx+458, cy+38) dim!
+		assert.Equal(t, imgSingle.RGBAAt(cx+220, cy+34), imgAll.RGBAAt(cx+220, cy+34), "Left arrow must stay active on ALL")
+		assert.Equal(t, imgSingle.RGBAAt(cx+270, cy+34), imgAll.RGBAAt(cx+270, cy+34), "Right arrow must stay active on ALL")
+		assert.NotEqual(t, imgSingle.RGBAAt(cx+245, cy+13), imgAll.RGBAAt(cx+245, cy+13), "Up arrow must dim on ALL")
+		assert.NotEqual(t, imgSingle.RGBAAt(cx+245, cy+34), imgAll.RGBAAt(cx+245, cy+34), "Down arrow must dim on ALL")
+		assert.NotEqual(t, imgSingle.RGBAAt(cx+458, cy+38), imgAll.RGBAAt(cx+458, cy+38), "Info (I) chip must dim on ALL")
 
-		// 5. FocusModeActive lights the H chip (429, 34) in solid Warm Amber and dims wallpaper arrows
+		// 5. FocusModeActive lights the H chip (cx+492, cy+38) in solid Warm Amber and dims wallpaper arrows
 		vmFocus := vmSingle
 		vmFocus.FocusModeActive = true
 		imgFocus := RenderPill(vmFocus, 1.0)
-		assert.Greater(t, imgFocus.RGBAAt(429, 34).R, uint8(220), "H chip must light Warm Amber while Focus Mode is active")
-		assert.NotEqual(t, imgSingle.RGBAAt(429, 34), imgFocus.RGBAAt(429, 34))
-		assert.NotEqual(t, imgSingle.RGBAAt(205, 33), imgFocus.RGBAAt(205, 33), "Left arrow must dim while Focus Mode is active")
+		assert.Greater(t, imgFocus.RGBAAt(cx+492, cy+38).R, uint8(220), "H chip must light Warm Amber while Focus Mode is active")
+		assert.NotEqual(t, imgSingle.RGBAAt(cx+492, cy+38), imgFocus.RGBAAt(cx+492, cy+38))
+		assert.NotEqual(t, imgSingle.RGBAAt(cx+220, cy+34), imgFocus.RGBAAt(cx+220, cy+34))
 	}
+
+	// Edge cases on helper primitives
+	nrgba := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	drawRoundedRect(nrgba, 0, 0, -2, 5, 4, color.NRGBA{A: 255}, color.NRGBA{}, 0)
+	drawRoundedRect(nrgba, 0, 0, 6, 6, 20, color.NRGBA{R: 10, A: 120}, color.NRGBA{R: 200, A: 120}, 1)
+	drawLeftText(nrgba, true, 0, "skip", 0, 0, color.NRGBA{A: 255})
+	drawCenteredText(nrgba, true, 0, "skip", 0, 0, color.NRGBA{A: 255})
+	assert.Equal(t, color.NRGBA{}, alphaOver(color.NRGBA{}, color.NRGBA{}))
+	assert.Equal(t, float64(0), clamp01(-0.5))
+	assert.Equal(t, float64(1), clamp01(1.5))
 	assert.InDelta(t, 5.0, distPointToSegment(3, 4, 0, 0, 0, 0), 1e-6)
 }

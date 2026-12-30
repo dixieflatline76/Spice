@@ -125,6 +125,12 @@ func (s *stubActiveSource) GetPowerHUDTimeoutSeconds() float64 {
 func (s *stubActiveSource) SnapshotHUDMonitors() []wallpaper.HUDMonitorSnapshot { return nil }
 func (s *stubActiveSource) IsFocusModeActive() bool                             { return false }
 func (s *stubActiveSource) IsFocusModeAllowed() bool                            { return true }
+func (s *stubActiveSource) IsAskChilliAllowed() bool                            { return true }
+func (s *stubActiveSource) ShouldShowQuickBarLabels() bool                      { return true }
+func (s *stubActiveSource) RecordQuickBarAction()                               {}
+func (s *stubActiveSource) QuickBarLabels() ([4]string, string, string) {
+	return [4]string{"SCREENS", "CROP", "CYCLE / RATE", "MODES"}, "Hint", "Space"
+}
 func (s *stubActiveSource) IsFrameToggleShortcutAllowed() bool                  { return true }
 func (s *stubActiveSource) IsTuningBusy() bool                                  { return false }
 func (s *stubActiveSource) ProcessingStatusText() string                        { return "" }
@@ -141,10 +147,11 @@ func (s *stubActiveSource) SetCropAnchor(int, provider.CropAnchor)              
 func (s *stubActiveSource) SetCropAnchorAndWait(context.Context, int, provider.CropAnchor) bool {
 	return true
 }
-func (s *stubActiveSource) EvictTuningCaches()     {}
-func (s *stubActiveSource) SyncMonitors(bool)      {}
-func (s *stubActiveSource) ToggleFocusMode() error { return nil }
-func (s *stubActiveSource) TriggerOpenSettings()   {}
+func (s *stubActiveSource) EvictTuningCaches()                    {}
+func (s *stubActiveSource) SyncMonitors(bool)                     {}
+func (s *stubActiveSource) ToggleFocusMode() error                { return nil }
+func (s *stubActiveSource) TriggerOpenSettings()                  {}
+func (s *stubActiveSource) TriggerAskChilli(int, image.Rectangle) {}
 
 type countingFakeHost struct {
 	*fakehost.FakeHost

@@ -66,6 +66,11 @@ func (p EditionPolicy) IsMCPAllowed() bool {
 	return !p.Lite
 }
 
+// IsAskChilliAllowed reports whether Ask Chilli (natural-language wallpaper search & control) is available.
+func (p EditionPolicy) IsAskChilliAllowed() bool {
+	return !p.Lite
+}
+
 // IsProviderAllowed reports whether providerID can fetch images or accept new queries.
 func (p EditionPolicy) IsProviderAllowed(providerID string) bool {
 	if !p.Lite {

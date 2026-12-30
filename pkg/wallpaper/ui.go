@@ -1,6 +1,7 @@
 package wallpaper
 
 import (
+	"image"
 	"sort"
 	"strings"
 	"unicode"
@@ -425,6 +426,7 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 	perScreen := wp.hasPerScreenTray()
 	rootID, submenuMonitors := PlanTrayMonitors(monitors, perScreen, int(wp.activeTrayMonitorID.Load()))
 	allDisplaysLabel := i18n.T("All Displays")
+	askChilliLabel := i18n.T("Ask Chilli...")
 	enterFocusLabel := i18n.T("Enter Focus Mode")
 
 	if root, ok := byID[rootID]; ok {
@@ -441,6 +443,9 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 				IconName:   "display.png",
 				IsDisabled: true,
 			})
+		}
+		if wp.IsAskChilliAllowed() {
+			rootExtraSiblings = append(rootExtraSiblings, askChilliLabel)
 		}
 		if wp.IsFocusModeAllowed() {
 			rootExtraSiblings = append(rootExtraSiblings, enterFocusLabel)
@@ -514,17 +519,32 @@ func (wp *Plugin) CreateTrayMenu() *schema.MenuSchema {
 		})
 	}
 
-	if wp.IsFocusModeAllowed() {
+	if wp.IsAskChilliAllowed() || wp.IsFocusModeAllowed() {
 		if len(items) > 0 {
 			items = append(items, schema.MenuItemSchema{IsSeparator: true})
 		}
-		items = append(items, schema.MenuItemSchema{
-			Label:    enterFocusLabel,
-			IconName: "focus.png",
-			Action: func() {
-				_ = wp.SetFocusMode(true)
-			},
-		})
+		if wp.IsAskChilliAllowed() {
+			var spawnBounds image.Rectangle
+			if rootSnap, ok := byID[rootID]; ok {
+				spawnBounds = rootSnap.mon.Bounds
+			}
+			items = append(items, schema.MenuItemSchema{
+				Label:    askChilliLabel,
+				IconName: "chilli.png",
+				Action: func() {
+					wp.TriggerAskChilli(-1, spawnBounds)
+				},
+			})
+		}
+		if wp.IsFocusModeAllowed() {
+			items = append(items, schema.MenuItemSchema{
+				Label:    enterFocusLabel,
+				IconName: "focus.png",
+				Action: func() {
+					_ = wp.SetFocusMode(true)
+				},
+			})
+		}
 	}
 
 	utilLog.Debugf("Finished Generating Tray Menu Schema for %d monitors.", len(snaps))

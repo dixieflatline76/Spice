@@ -29,6 +29,7 @@ const (
 	StaggerMonitorChangesPrefKey     = pluginPrefix + "stagger_changes_key"             // StaggerMonitorChangesPrefKey is used to set and retrieve the boolean flag for staggering wallpaper changes
 	ShortcutsDisabledPrefKey         = pluginPrefix + "shortcuts_disabled_key"          // ShortcutsDisabledPrefKey is used to set and retrieve the boolean flag for disabling hotkeys
 	TargetedShortcutsDisabledPrefKey = pluginPrefix + "targeted_shortcuts_disabled_key" // TargetedShortcutsDisabledPrefKey is used to set and retrieve the boolean flag for disabling targeted hotkeys
+	QuickBarUseCountPrefKey          = pluginPrefix + "quick_bar_use_count_key"         // Scalar int count of completed Quick Bar actions for auto-hiding helper labels
 	LogLevelPrefKey                  = pluginPrefix + "log_level_key"
 	MaxConcurrentProcessorsPrefKey   = pluginPrefix + "max_concurrent_processors_key"
 

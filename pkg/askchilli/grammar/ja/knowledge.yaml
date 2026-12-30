@@ -1,0 +1,136 @@
+language: "ja"
+settings:
+  ignore_whitespace: true
+skip_words:
+  - "ください"
+  - "お願いします"
+  - "ちょっと"
+
+lists:
+  vibe_rewrite:
+    values:
+      - in: "(モネの睡蓮 | クロード・モネの睡蓮 | 睡蓮)"
+        out: "Claude Monet Water Lilies"
+        metadata: { style: "classic_art" }
+      - in: "(モネ | クロード・モネ)"
+        out: "Claude Monet"
+        metadata: { style: "classic_art" }
+      - in: "(ゴッホの星月夜 | 星月夜)"
+        out: "Van Gogh Starry Night"
+        metadata: { style: "classic_art" }
+      - in: "(ゴッホ | フィンセント・ファン・ゴッホ | ひまわり)"
+        out: "Vincent van Gogh"
+        metadata: { style: "classic_art" }
+      - in: "(浮世絵 | 木版画)"
+        out: "ukiyo-e woodblock print"
+        metadata: { style: "classic_art" }
+      - in: "(北斎 | 葛飾北斎 | 神奈川沖浪裏 | 富嶽三十六景)"
+        out: "Katsushika Hokusai Great Wave"
+        metadata: { style: "classic_art" }
+      - in: "(広重 | 歌川広重 | 東海道五十三次)"
+        out: "Utagawa Hiroshige"
+        metadata: { style: "classic_art" }
+      - in: "(川瀬巴水 | 巴水 | 吉田博 | 新版画)"
+        out: "Kawase Hasui woodblock print"
+        metadata: { style: "classic_art" }
+      - in: "(フェルメール | 真珠の耳飾りの少女)"
+        out: "Vermeer Girl with a Pearl Earring"
+        metadata: { style: "classic_art" }
+      - in: "(レンブラント | 夜警)"
+        out: "Rembrandt Night Watch"
+        metadata: { style: "classic_art" }
+      - in: "(クリムト | 接吻)"
+        out: "Gustav Klimt The Kiss"
+        metadata: { style: "classic_art" }
+      - in: "(ムンク | ムンクの叫び)"
+        out: "Edvard Munch The Scream"
+        metadata: { style: "classic_art" }
+      - in: "(ボッティチェリ | ヴィーナスの誕生 | モナリザ | ダ・ヴィンチ)"
+        out: "Italian Renaissance masterpiece painting"
+        metadata: { style: "classic_art" }
+      - in: "(ルノワール | ドガ | セザンヌ | マネ | ピサロ)"
+        out: "French impressionist painting"
+        metadata: { style: "classic_art" }
+      - in: "(印象派 | 印象派の絵画)"
+        out: "impressionist painting"
+        metadata: { style: "classic_art" }
+      - in: "(ルネサンス | イタリア・ルネサンス)"
+        out: "Italian Renaissance painting"
+        metadata: { style: "classic_art" }
+      - in: "(バロック | ロマン主義 | アール・ヌーヴォー | 油絵 | 西洋絵画 | 水彩画 | 静物画)"
+        out: "classical oil painting"
+        metadata: { style: "classic_art" }
+      - in: "(山水画 | 水墨画 | 日本画)"
+        out: "Chinese landscape ink painting"
+        metadata: { style: "classic_art" }
+      - in: "(癒やされる[壁紙 | 風景] | 癒やし | 落ち着く[壁紙 | 風景] | リラックス[できる壁紙 | できる風景] | 静かな風景)"
+        out: "serene misty mountain lake"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(居心地のいい[風景 | 部屋] | 秋の山小屋 | 雨のカフェ)"
+        out: "cozy warm autumn cabin"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(ダークで落ち着いた | 幻想的な森 | ムーディーな風景)"
+        out: "moody foggy pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(プログラミング用 | 作業用 | ダークミニマル | OLED黒 | ミニマル抽象)"
+        out: "dark minimalist abstract"
+        metadata: { style: "digital_art", exclude: "people" }
+      - in: "(霧の森 | 霧の松林 | 深い森)"
+        out: "misty pine forest"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(紅葉 | 秋の森 | 嵐山 | 京都の秋)"
+        out: "autumn forest kyoto foliage"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(桜 | 夜桜 | 満開の桜 | 春の京都)"
+        out: "cherry blossoms kyoto"
+        metadata: { style: "photo" }
+      - in: "(富士山 | 雪の富士山)"
+        out: "Mount Fuji landscape"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(オーロラ | 北欧の夜空)"
+        out: "aurora borealis night sky"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(天の川 | 星空 | 宇宙 | 深宇宙 | 星雲 | 銀河)"
+        out: "milky way deep space nebula"
+        metadata: { style: "photo" }
+      - in: "(雪山 | アルプス | ドロミテ | 山脈)"
+        out: "snowy alpine mountain peaks"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(海 | 海岸 | 夕焼けの海 | 波 | 滝 | アイスランド | フィヨルド)"
+        out: "ocean coastline sunset waves"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(砂漠 | サハラ砂漠 | 砂丘)"
+        out: "sahara desert sand dunes"
+        metadata: { style: "photo", exclude: "people" }
+      - in: "(夜の東京 | 東京の夜景 | 渋谷の夜 | ネオン街)"
+        out: "tokyo night neon rain"
+        metadata: { style: "photo" }
+      - in: "(サイバーパンク | サイバーパンク2077 | 近未来都市 | SF)"
+        out: "cyberpunk"
+        metadata: { style: "digital_art" }
+      - in: "(シンセウェーブ | レトロウェーブ | ピクセルアート | スチームパンク)"
+        out: "synthwave retrowave neon"
+        metadata: { style: "digital_art" }
+      - in: "(ジブリ | スタジオジブリ | 宮崎駿 | となりのトトロ | トトロ | 千と千尋の神隠し | もののけ姫 | ハウルの動く城 | ラピュタ)"
+        out: "Studio Ghibli"
+        metadata: { style: "anime" }
+      - in: "(新海誠 | 君の名は | すずめの戸締まり | アニメ風景 | ローファイ)"
+        out: "cozy night window anime scenery"
+        metadata: { style: "anime" }
+
+  known_subject:
+    values:
+      - in: "(葛飾北斎 | 歌川広重 | 川瀬巴水 | 浮世絵 | 印象派 | 山水画 | 水墨画 | クロード・モネ | フェルメール | レンブラント)"
+        out: "classic_art"
+      - in: "(富士山 | 屋久島 | 嵐山 | ドロミテ | パタゴニア | アイスランド | オーロラ)"
+        out: "photo"
+      - in: "(サイバーパンク | シンセウェーブ | ピクセルアート | スチームパンク | エルデンリング | ゼルダ)"
+        out: "digital_art"
+      - in: "(スタジオジブリ | ジブリ | 宮崎駿 | 新海誠 | エヴァンゲリオン | 葬送のフリーレン)"
+        out: "anime"
+
+intents:
+  CuratedVibeRewrite:
+    data:
+      - sentences:
+          - "{vibe_rewrite}"

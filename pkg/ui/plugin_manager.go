@@ -29,6 +29,9 @@ type PluginManager interface {
 	// The outer ring (UI layer) owns window lifecycle and OpenGL error recovery.
 	// onSelect receives the chosen tuning options and a done callback to invoke after processing.
 	ShowTuneImagePopup(monitorID int, displayLabel string, monitorBounds image.Rectangle, currentOpts provider.TuningOptions, effectiveOpts provider.TuningOptions, labels [9]string, values [9]provider.CropAnchor, lockFrame bool, onSelect func(opts provider.TuningOptions, onDone func()), onClose func())
+
+	// ShowAskChilliPopup displays the borderless Ask Chilli Spotlight bar.
+	ShowAskChilliPopup(spec AskChilliPopupSpec)
 }
 
 // App is the interface that must be implemented by all applications.

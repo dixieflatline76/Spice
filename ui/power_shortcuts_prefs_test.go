@@ -97,10 +97,12 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 		wp.SetQuickBarShortcutEnabled(true)
 		wp.SetStage2TriggerPreset("")
 		wp.SetPowerHUDTimeoutSeconds(wallpaper.DefaultPowerHUDTimeoutSeconds)
+		wp.SetQuickBarStyleMode(wallpaper.QuickBarStyleAuto)
 	})
 
 	wp.SetQuickBarShortcutEnabled(true)
 	wp.SetPowerHUDTimeoutSeconds(wallpaper.DefaultPowerHUDTimeoutSeconds)
+	wp.SetQuickBarStyleMode(wallpaper.QuickBarStyleAuto)
 
 	sm := sa.rebuildPreferencesContent("App", false)
 	require.NotNil(t, sm)
@@ -117,6 +119,8 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 	require.True(t, ok)
 	slider, ok := sm.allWidgets["powerHUDTimeout"].(*widget.Slider)
 	require.True(t, ok)
+	styleSelect, ok := sm.allWidgets["quickBarStyle"].(*widget.Select)
+	require.True(t, ok)
 	assert.NotNil(t, sm.allWidgets["shortcutsLink"], "offline shortcut reference section must include View all shortcuts link")
 
 	assert.Equal(t, 2.0, slider.Min)
@@ -124,17 +128,20 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 	assert.Equal(t, 0.5, slider.Step)
 	assert.Equal(t, 3.5, slider.Value)
 	assert.False(t, slider.Disabled())
+	assert.False(t, styleSelect.Disabled())
 	assert.True(t, sm.applyButton.Disabled())
 
-	// EnabledIf dependencies: disabling enableQuickBar disables trigger dropdown & timeout slider
+	// EnabledIf dependencies: disabling enableQuickBar disables trigger dropdown, timeout slider, and style dropdown
 	enableQuickBar.SetChecked(false)
 	assert.True(t, slider.Disabled())
 	assert.True(t, triggerSelect.Disabled())
+	assert.True(t, styleSelect.Disabled())
 
 	// Re-enabling enableQuickBar restores baseline (Apply disabled again)
 	enableQuickBar.SetChecked(true)
 	assert.False(t, slider.Disabled())
 	assert.False(t, triggerSelect.Disabled())
+	assert.False(t, styleSelect.Disabled())
 	assert.True(t, sm.applyButton.Disabled())
 
 	// Dragging timeout slider stages changes without early Config mutation
@@ -164,6 +171,8 @@ func TestAppPreferences_RealShortcutControlsAndTimeoutSlider(t *testing.T) {
 	assert.False(t, appCfg.GetUpdateCheckEnabled())
 	sm.applyFuncs["stage2TriggerPreset"](-1) // out-of-bounds guard
 	sm.applyFuncs["stage2TriggerPreset"](0)
+	sm.applyFuncs["quickBarStyle"](int(wallpaper.QuickBarStyleCompact))
+	assert.Equal(t, wallpaper.QuickBarStyleCompact, wp.GetQuickBarStyleMode())
 	sm.applyFuncs["enableQuickBar"](false)
 	assert.False(t, wp.IsQuickBarShortcutEnabled())
 	assert.True(t, wp.GetShortcutsDisabled())

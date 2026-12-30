@@ -1,0 +1,40 @@
+language: "zh"
+settings:
+  ignore_whitespace: true
+skip_words:
+  - "请"
+  - "帮我"
+  - "麻烦"
+
+expansion_rules:
+  on_target_req: "在{display}[上]"
+  from_source: "(从 | 来自){provider}[的]"
+  wp_tail: "[的壁纸 | 壁纸]"
+  show_verb: "(显示 | 展示 | 换上 | 换成 | 设为 | 搜索 | 查找)"
+  add_verb: "(添加 | 加入 | 保存 | 订阅)"
+
+lists:
+  query:
+    wildcard: true
+
+intents:
+  AddWallpaperQuery:
+    data:
+      - sentences:
+          - "[<on_target_req>]把{query}<wp_tail>(加到 | 加入 | 添加到)轮播"
+          - "[<on_target_req>]把{query}<wp_tail>[加 | 加入 | 添加]"
+          - "[<on_target_req>]<add_verb><from_source>{query}<wp_tail>[到轮播]"
+          - "[<on_target_req>]<add_verb>{query}<wp_tail>[到轮播]"
+
+  ShowWallpaper:
+    data:
+      - sentences:
+          - "<on_target_req><from_source><show_verb>{query}<wp_tail>"
+          - "<on_target_req><show_verb><from_source>{query}<wp_tail>"
+          - "<on_target_req><show_verb>{query}<wp_tail>"
+          - "<from_source><show_verb>{query}<wp_tail>"
+          - "<show_verb><from_source>{query}<wp_tail>"
+          - "<show_verb>{query}<wp_tail><on_target_req>"
+          - "<show_verb>{query}<wp_tail>"
+          - "<on_target_req>{query}<wp_tail>"
+          - "<from_source>{query}<wp_tail>"

@@ -143,6 +143,9 @@ func (c *Controller) executeOpenSessionBlockingTuningLocked(target int, isFrame 
 	c.vm.Processing = false
 	c.vm.StatusText = ""
 	if applied {
+		if wp != nil {
+			wp.RecordQuickBarAction()
+		}
 		if isFrame {
 			c.applyOptimisticActionLocked(keymap.ActionFrame, target)
 		} else {
@@ -230,6 +233,9 @@ func (c *Controller) OnStage2Trigger() {
 	cursor, hasCursor, rawLabels := host.CursorAndGridLabels()
 	darkTheme := wp.IsDarkTheme()
 	focusActive := wp.IsFocusModeActive()
+	askChilliAllowed := wp.IsAskChilliAllowed()
+	showLabels := wp.ShouldShowQuickBarLabels()
+	zoneHeaders, allHint, spaceLbl := wp.QuickBarLabels()
 	externalBusy := wp.IsTuningBusy()
 	statusTxt := ""
 	if externalBusy {
@@ -257,19 +263,24 @@ func (c *Controller) OnStage2Trigger() {
 	c.openedAt = now
 	c.deadline = now.Add(c.idleTimeout)
 	c.vm = native.HUDViewModel{
-		Visible:         true,
-		DarkTheme:       darkTheme,
-		FocusModeActive: focusActive,
-		SpawnMonitorID:  spawnID,
-		SpawnBounds:     spawnBounds,
-		TargetID:        defaultTargetForMonitors(snaps),
-		Monitors:        append([]native.MonitorSnapshot(nil), snaps...),
-		MiniMapRects:    buildMiniMapRects(snaps),
-		GridLabels:      keymap.SanitizeGridLabels(rawLabels),
-		Processing:      externalBusy,
-		StatusText:      statusTxt,
-		IdleFraction:    1.0,
-		IdleRemaining:   c.idleTimeout,
+		Visible:          true,
+		DarkTheme:        darkTheme,
+		FocusModeActive:  focusActive,
+		AskChilliAllowed: askChilliAllowed,
+		ShowZoneLabels:   showLabels,
+		ZoneHeaders:      zoneHeaders,
+		AllDisplaysHint:  allHint,
+		SpaceLabel:       spaceLbl,
+		SpawnMonitorID:   spawnID,
+		SpawnBounds:      spawnBounds,
+		TargetID:         defaultTargetForMonitors(snaps),
+		Monitors:         append([]native.MonitorSnapshot(nil), snaps...),
+		MiniMapRects:     buildMiniMapRects(snaps),
+		GridLabels:       keymap.SanitizeGridLabels(rawLabels),
+		Processing:       externalBusy,
+		StatusText:       statusTxt,
+		IdleFraction:     1.0,
+		IdleRemaining:    c.idleTimeout,
 	}
 	c.syncViewModelForTargetLocked()
 	vmCopy := c.snapshotVMLocked()
@@ -453,6 +464,18 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		return
 	}
 
+	if action == keymap.ActionAskChilli {
+		spawnBounds := c.vm.SpawnBounds
+		wp := c.wp
+		c.closeLocked()
+		c.mu.Unlock()
+		if wp != nil && wp.IsAskChilliAllowed() {
+			wp.RecordQuickBarAction()
+			wp.TriggerAskChilli(target, spawnBounds)
+		}
+		return
+	}
+
 	// Per-wallpaper actions are silently disabled (no red flash, no close) on ALL (2+ displays)
 	if c.isAllDisplaysMultiLocked() {
 		switch action {
@@ -463,8 +486,12 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 	}
 
 	if exits {
+		wp := c.wp
 		c.closeLocked()
 		c.mu.Unlock()
+		if wp != nil {
+			wp.RecordQuickBarAction()
+		}
 		c.dispatchAction(action, target)
 		return
 	}
@@ -502,6 +529,7 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 		c.mu.Unlock()
 
 		if wp != nil {
+			wp.RecordQuickBarAction()
 			wp.SyncMonitors()
 			freshSnaps := wp.SnapshotHUDMonitors()
 			focusActive := wp.IsFocusModeActive()
@@ -532,10 +560,14 @@ func (c *Controller) OnStage2Key(key keymap.PhysicalKey) {
 
 	// Repeatable in-pill action: unlock immediately, dispatch wallpaper transition FIRST
 	// with zero GDI/HUD wait, and refresh the optimistic HUD pill outside c.mu.
+	wp := c.wp
 	c.applyOptimisticActionLocked(action, target)
 	vmCopy := c.resetTimerLocked()
 	c.mu.Unlock()
 
+	if wp != nil {
+		wp.RecordQuickBarAction()
+	}
 	c.dispatchAction(action, target)
 	if c.host != nil {
 		_ = c.host.UpdateHUD(vmCopy)

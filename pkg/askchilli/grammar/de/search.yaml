@@ -1,0 +1,39 @@
+language: "de"
+
+expansion_rules:
+  on_target_req: "(auf | für | an | in) [dem | den | der | meinem | meinen | meiner | allen | beiden] {display}"
+  on_target_opt: "[auf | für | an | in] [dem | den | der | meinem | meinen | meiner | allen | beiden] {display}"
+  from_source: "(von | vom | aus [dem | der] | über) {provider}"
+  show_verb: "(zeig [mir | uns] | zeige [mir | uns] | gib [mir] | such [nach] | suche [nach] | finde [mir] | lade | setze | stelle | leg [mir] | mach [mir])"
+  add_verb: "(füge | füg | speichere | abonniere | nimm)"
+  add_tail: "[hinzu | zur rotation hinzu | in die rotation]"
+
+lists:
+  query:
+    wildcard: true
+
+intents:
+  AddWallpaperQuery:
+    data:
+      - sentences:
+          - "<add_verb> {query} <from_source> <on_target_req> <add_tail>"
+          - "<add_verb> {query} <on_target_req> <from_source> <add_tail>"
+          - "<add_verb> {query} <from_source> <add_tail>"
+          - "<add_verb> {query} <on_target_req> <add_tail>"
+          - "<add_verb> {query} hinzu"
+          - "abonniere {query} [<on_target_req>]"
+
+  ShowWallpaper:
+    data:
+      - sentences:
+          - "<show_verb> {query} <from_source> <on_target_req>"
+          - "<show_verb> {query} <on_target_req> <from_source>"
+          - "<show_verb> {query} <from_source>"
+          - "<show_verb> {query} <on_target_req>"
+          - "<on_target_opt> <show_verb> {query} <from_source>"
+          - "<on_target_opt> <show_verb> {query}"
+          - "<show_verb> {query}"
+          - "{query} <from_source> <on_target_req>"
+          - "{query} <on_target_req> <from_source>"
+          - "{query} <from_source>"
+          - "{query} <on_target_req>"
