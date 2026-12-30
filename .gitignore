@@ -24,7 +24,8 @@ logs/
 *.log
 
 # Sensitive configuration (optional - handle with care!)
-config.json 
+config.json
+!asset/models/askchilli/config.json
 .DS_Store
 .spice_secrets
 
