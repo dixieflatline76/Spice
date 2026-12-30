@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"testing"
 	"unsafe"
 
 	"github.com/dixieflatline76/Spice/v3/pkg/sysinfo"
@@ -32,8 +33,9 @@ type macOSOS struct {
 
 // HasPerScreenTray is cached for the process lifetime: toggling
 // "Displays have separate Spaces" only takes effect after logout.
+// Returns false under `go test` so headless tests never block on dispatch_sync(main_queue).
 func (m *macOSOS) HasPerScreenTray() bool {
-	if os.Getenv("MOCK_MACOS_OUTPUT") != "" {
+	if testing.Testing() || os.Getenv("MOCK_MACOS_OUTPUT") != "" {
 		return false
 	}
 	m.perScreenOnce.Do(func() {

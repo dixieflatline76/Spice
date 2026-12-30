@@ -25,6 +25,24 @@
     }
 }
 
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    @autoreleasepool {
+        if (event.type == NSEventTypeKeyDown) {
+            NSEventModifierFlags flags = event.modifierFlags;
+            BOOL cmd  = (flags & NSEventModifierFlagCommand) != 0;
+            BOOL ctrl = (flags & NSEventModifierFlagControl) != 0;
+            if (cmd && !ctrl) {
+                uint16_t kc = (uint16_t)event.keyCode;
+                if (kc == 0 || kc == 7 || kc == 8 || kc == 9 || kc == 51 || kc == 123 || kc == 124) {
+                    [self keyDown:event];
+                    return YES;
+                }
+            }
+        }
+        return [super performKeyEquivalent:event];
+    }
+}
+
 - (void)cancelOperation:(id)sender {
     (void)sender;
     spiceChilliDarwinOnKeyDown(53, (char *)"", 0, 0, 0, 0);
@@ -102,11 +120,16 @@ static void ensureChilliPanelOnMain(int logicalW, int logicalH) {
     gChilliPanel.opaque = NO;
     gChilliPanel.backgroundColor = NSColor.clearColor;
     gChilliPanel.hasShadow = NO;
-    gChilliPanel.acceptsMouseMovedEvents = YES;
     gChilliPanel.delegate = gChilliDelegate;
 
     gChilliImageView = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, logicalW, logicalH)];
     gChilliImageView.imageScaling = NSImageScaleAxesIndependently;
+    NSTrackingArea *trackingArea = [[NSTrackingArea alloc]
+        initWithRect:NSZeroRect
+             options:(NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect)
+               owner:gChilliPanel
+            userInfo:nil];
+    [gChilliImageView addTrackingArea:trackingArea];
     gChilliPanel.contentView = gChilliImageView;
 
     [[[NSWorkspace sharedWorkspace] notificationCenter]

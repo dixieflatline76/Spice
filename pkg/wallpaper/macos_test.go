@@ -73,3 +73,8 @@ func TestParseSystemProfiler_MultiGPU(t *testing.T) {
 	assert.Equal(t, 1, monitors[1].ID)
 	assert.Equal(t, "External Display", monitors[1].Name)
 }
+
+func TestMacOSOS_HasPerScreenTray_HeadlessTestSafe(t *testing.T) {
+	m := &macOSOS{}
+	assert.False(t, m.HasPerScreenTray(), "HasPerScreenTray must not block on dispatch_sync(main_queue) under go test")
+}
