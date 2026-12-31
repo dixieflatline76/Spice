@@ -23,7 +23,7 @@ Spice is a premium wallpaper manager that automatically cycles high-quality wall
 > **How Spice Is Distributed Starting in `v3.0` (`v2.8.1` Was the Last Free Full GitHub Download)**
 > Keeping Spice fast, signed, notarized, and reliable across Windows and macOS takes ongoing development time and annual developer/certificate costs. Starting with **`v3.0.0`**, **Spice Full Edition** is a **one-time purchase (no subscriptions)** on the official app stores:
 > * **Windows:** Standalone `.exe` / WinGet downloads ended at `v2.8.1`. Get **Spice Full Edition** on the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) *(your existing `v2.8.1` settings and Favorites carry over automatically — just uninstall your old standalone copy afterward so both don't launch at login)*.
-> * **macOS:** Direct `.dmg` downloads on GitHub Releases and `brew install --cask spice` now install **Spice Lite** (`Spice Lite.app`) — free forever with core sources and Virtual Framing, while preserving your saved settings intact. For all 6 museum collections simultaneously, **Ask Chilli** (11-language offline Spotlight), Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, and Local & LAN MCP automation, get **Spice Full Edition** on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12).
+> * **macOS:** Direct `.dmg` downloads on GitHub Releases and `brew install --cask spice` now install **Spice Lite** (`Spice Lite.app`) — free forever with core sources and Virtual Framing, while preserving your saved settings intact. For all 6 museum collections simultaneously, **Ask Chilli** (11-language on-device command bar), Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, and Local & LAN MCP automation, get **Spice Full Edition** on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12).
 > * **Staying on `v2.8.1`?** `v2.8.1` remains available in [past GitHub releases](https://github.com/dixieflatline76/Spice/releases/tag/v2.8.1) — simply uncheck **Enable New Version Check** in `App` Preferences to turn off update reminders.
 
 <p align="center">
@@ -63,13 +63,13 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
 *   **📐 Orientation Intelligence:** Spice understands the difference between landscape and portrait monitors. It picks images that match your screen's orientation before applying **SmartCrop**, so your vertical monitors get true portrait compositions.
 *   **🖼️ Virtual Museum Frame (5 Gallery Styles):** Display the entire uncropped artwork on a lit gallery wall using five tailored frame styles (Dark Sculpted Cabinet Wood, Gilded Museum Frame with Woven Linen Trim, Walnut & Gold Shadow-Box, Modern Floating Frame, and Archival Paper Mat / Woven Silk Mount) with 3-mode **Balanced / Aggressive / Disabled** framing.
 *   **🎯 Tune Image:** Open the Tune Image popup to hint which region to keep when cropping using a 9-direction anchor grid, or manually override Virtual Framing, frame size, paper matting, and wall color per image.
-*   **🌶️ Ask Chilli (Native Offline Spotlight Overlay, 11 Languages):** Click **Ask Chilli...** in the tray menu—or press **`Space`** (`[🌶 Space]`) inside the Quick Bar—to summon a borderless floating glass bar powered by an embedded offline Hassil FST + semantic model across all 11 languages (`en`, `de`, `es`, `fr`, `it`, `pt`, `ja`, `ru`, `uk`, `zh`, `zh-Hant`, with automatic Concept-to-English catalog mapping and bilingual English fallback). Find wallpapers (*"Monet water lilies on my ultrawide"*, *"cyberpunk without people"*, *"ディスプレイ1にモネの睡蓮を表示"*), ask about what's on screen (*"who painted this?"*, *"what can you do?"*), or control displays (*"pause right monitor"*; **`Tab`** switches target display, **`Shift+Enter`** saves to rotation, click outside or **`Esc`** to dismiss) (*Full Edition*).
+*   **🌶️ Ask Chilli (On-Device Command Bar, 11 Languages):** Click **Ask Chilli...** in the tray menu—or press **`Space`** (`[🌶 Space]`) inside the Quick Bar—to summon a borderless floating glass bar powered by an embedded on-device Hassil FST + semantic model across all 11 languages (`en`, `de`, `es`, `fr`, `it`, `pt`, `ja`, `ru`, `uk`, `zh`, `zh-Hant`, with automatic Concept-to-English catalog mapping and bilingual English fallback) with zero cloud AI calls. Find wallpapers (*"Monet water lilies on my ultrawide"*, *"cyberpunk without people"*, *"ディスプレイ1にモネの睡蓮を表示"*), ask about what's on screen (*"who painted this?"*, *"what can you do?"*), or control displays (*"pause right monitor"*; **`Tab`** switches target display, **`Shift+Enter`** saves to rotation, click outside or **`Esc`** to dismiss) (*Full Edition*).
 *   **🔌 Opt-In MCP Server (Local & LAN):** Dedicated stateless Streamable-HTTP Model Context Protocol endpoint (default port `49453`, disabled by default; configurable in **Preferences → App → AI & MCP** for This Machine `127.0.0.1` or Local Network `0.0.0.0`) so AI clients (OpenWebUI, AnythingLLM, `llama.cpp`, Claude Desktop, Cursor, Antigravity, LM Studio) can inspect displays, preview wallpapers visually with vision-capable models, control rotation, show one-off wallpapers or open-access museum artworks instantly without cluttering saved collections (`show_wallpaper_now`), and curate recurring topics—including multi-museum `(AI Added)` Local Folders and negative exclusions—in plain language without naming providers (e.g., *"Put a Renoir painting on Display 1 right now"*, *"Add Renoir paintings to my rotation"*, or *"I want to see only waterfalls, no people"*) (*Full Edition*).
 *   **🍃 Organic Staggering:** Handled via decentralized monitor Actor loops to prevent sudden CPU spikes across all displays.
 
 ### 🎮 Control & Experience
 *   **⌨️ Floating Quick Bar Shortcuts:** Control all displays or individual monitors instantly from anywhere without cluttering global OS hotkeys.
-*   **🌐 Multilingual Support:** Fully localized in 11 languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, and Chinese Traditional) across both the desktop UI and Ask Chilli offline natural-language understanding.
+*   **🌐 Multilingual Support:** Fully localized in 11 languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, and Chinese Traditional) across both the desktop UI and Ask Chilli on-device natural-language understanding.
 
 #### Floating Quick Bar & 9-Way Crop Grid
 Summon a non-activating floating quick bar at the bottom-center of the monitor under your cursor (**`Option + Tab` (`⌥⇥`)** on macOS · **Tap `Left Ctrl + Left Alt`** on Windows) without stealing window focus. On `2+` displays, it opens on **`ALL`** (with per-wallpaper controls dimmed until you press **`Tab`** or **`1`–`9`**); on `1` display, it opens directly on **`#1`**:
@@ -101,14 +101,14 @@ Summon a non-activating floating quick bar at the bottom-center of the monitor u
 ## 📦 Installation
 
 ### For macOS
-* **Spice Full Edition (Recommended):** Install the official signed & sandboxed build (`Spice.app`) from the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) — one-time purchase (no subscriptions) with automatic updates, all 6 simultaneous museum collections, **Ask Chilli** (11-language offline Spotlight), Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, bundled Safari Web Extension, and Local & LAN MCP support.
+* **Spice Full Edition (Recommended):** Install the official signed & sandboxed build (`Spice.app`) from the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) — one-time purchase (no subscriptions) with automatic updates, all 6 simultaneous museum collections, **Ask Chilli** (11-language on-device command bar), Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, bundled Safari Web Extension, and Local & LAN MCP support.
 * **Spice Lite (Free):** Download `Spice-Lite-<version>-macos-arm64.dmg` (`Spice Lite.app`) from [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) or install via Homebrew:
   ```bash
   brew install --cask spice
   ```
 
 ### For Windows
-* **Spice Full Edition:** Install the official signed build directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) — one-time purchase (no subscriptions) with automatic updates, Ask Chilli offline Spotlight, Local & LAN MCP support, and pre-configured cloud OAuth credentials. *(Standalone Windows `.exe` and WinGet releases ended at `v2.8.1`.)*
+* **Spice Full Edition:** Install the official signed build directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) — one-time purchase (no subscriptions) with automatic updates, Ask Chilli on-device command bar, Local & LAN MCP support, and pre-configured cloud OAuth credentials. *(Standalone Windows `.exe` and WinGet releases ended at `v2.8.1`.)*
 
 ### Edition Comparison (Full Edition vs. Spice Lite)
 
@@ -121,7 +121,7 @@ Summon a non-activating floating quick bar at the bottom-center of the monitor u
 | **Wikimedia Commons & Local Favorites** | Included (Unlimited) | Included (Unlimited) |
 | **Smart Fit 2.0 & Virtual Museum Framing (5 Styles)** | Included | Included |
 | **Floating Quick Bar & 9-Way Crop Grid** | Included (`Space` launches **Ask Chilli**) | Included (`Space` closes Quick Bar) |
-| **Ask Chilli (11-Language Offline Spotlight)** | Included (100% offline, 0 MB idle RAM) | — |
+| **Ask Chilli (11-Language Command Bar)** | Included (Zero cloud AI, 0 MB idle RAM) | — |
 | **Pexels & Google Photos** | Included | — |
 | **Per-Display Source Pinning & Focus Mode** | Included | — |
 | **Local & LAN MCP Server (11 AI Tools)** | Included (Opt-in, port `49453`) | — |

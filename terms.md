@@ -17,7 +17,7 @@ Spice acts as a client-side desktop manager that retrieves wallpapers at your di
 - **Google Photos Integration:** When authorizing Google Photos via the Google Photos Picker API, you agree to comply with the applicable Google Terms of Service. Spice's handling of Google API data is detailed in our [Privacy Policy](https://spicebox.dev/privacy.html).
 
 ## 4. On-Device AI and Opt-In MCP Network Access
-- **Ask Chilli Spotlight:** Runs locally on your device for desktop wallpaper search, artwork attribution lookup, and display control.
+- **Ask Chilli Command Bar:** Parses natural-language requests locally on your device for desktop wallpaper search, artwork attribution lookup, and display control, with zero cloud AI calls.
 - **Opt-In MCP Server:** The Model Context Protocol server is disabled by default. If you choose to enable Local (`127.0.0.1`) or Local Network (`0.0.0.0`) MCP access in Preferences, you are solely responsible for operating it only on trusted machines and private networks.
 
 ## 5. Disclaimer of Warranties and Limitation of Liability

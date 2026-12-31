@@ -2,7 +2,7 @@
 
 We are dedicated to making Spice the best wallpaper manager for macOS and Windows.
 
-Before opening a ticket, check the [**User Guide**](https://spicebox.dev/user_guide.html) — it covers setup, Ask Chilli Spotlight, the Floating Quick Bar, Virtual Museum Framing, all 12 wallpaper sources, browser extensions, and MCP configuration.
+Before opening a ticket, check the [**User Guide**](https://spicebox.dev/user_guide.html) — it covers setup, the Ask Chilli Command Bar, the Floating Quick Bar, Virtual Museum Framing, all 12 wallpaper sources, browser extensions, and MCP configuration.
 
 ## How to Get Help
 

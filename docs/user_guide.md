@@ -7,7 +7,7 @@
 ## Table of Contents
 1. [The System Tray](#the-system-tray)
 2. [Keyboard Shortcuts](#keyboard-shortcuts)
-3. [Ask Chilli Spotlight (Full Edition)](#ask-chilli-spotlight-full-edition)
+3. [Ask Chilli Command Bar (Full Edition)](#ask-chilli-command-bar-full-edition)
 4. [Spice Full Edition vs. Spice Lite](#spice-full-edition-vs-spice-lite)
 5. [Preferences: App Tab](#preferences-app-tab)
 6. [Preferences: Wallpaper Tab](#preferences-wallpaper-tab)
@@ -47,7 +47,7 @@ When one display is connected, the tray menu shows actions directly:
 | **Tune Image** | Open the Tune Image popup to manually toggle the Virtual Museum Frame or fine-tune crop anchors *(visible when Smart Fit is active)* |
 | **Delete And Block** | Delete the image from cache and add it to the permanent blocklist so it never appears again |
 | *(separator)* | |
-| **Ask Chilli...** | *(Full Edition)* Summon the borderless floating Ask Chilli Spotlight bar in any of Spice's 11 languages to find wallpapers, inspect active artwork, or control screens |
+| **Ask Chilli...** | *(Full Edition)* Summon the borderless floating Ask Chilli command bar in any of Spice's 11 languages to find wallpapers, inspect active artwork, or control screens |
 | **Enter Focus Mode** | *(Full Edition)* Instantly swap every connected display (including hot-plugged projectors) to a calm, distraction-free neutral slate backdrop and collapse wallpaper controls to **Focus Mode Active** and **Exit Focus Mode** |
 | *(separator)* | |
 | **Preferences** | Open the settings window |
@@ -128,9 +128,9 @@ Open **Preferences → App → Shortcuts** to:
 
 ---
 
-## Ask Chilli Spotlight (Full Edition)
+## Ask Chilli Command Bar (Full Edition)
 
-**Ask Chilli** is Spice's built-in, borderless Spotlight command bar for searching wallpapers, asking curatorial questions about what is currently on screen, and controlling displays in natural language — running **100% offline on your device** with zero cloud LLM calls and zero API setup.
+**Ask Chilli** is Spice's built-in, borderless natural-language command bar for searching wallpapers, asking curatorial questions about what is currently on screen, and controlling displays — parsing your intent **directly on your device** with zero cloud LLM calls and zero AI account setup.
 
 ### Summoning & Keyboard Flow
 
@@ -155,10 +155,10 @@ As you type, Chilli evaluates your intent in milliseconds and shows live preview
 | **Artwork Q&A & Status** | *"who painted this?"*, *"tell me about the image on display 2"*, *"what active sources do I have?"*, *"what can you do?"* *(unfolds an interactive glass Answer Drawer below the bar)* |
 | **Playback, Framing & Crop** | *"next wallpaper"*, *"pause vertical monitor"*, *"frame display 1"*, *"remove frame"*, *"crop top"*, *"favorite this"*, *"block this wallpaper"*, *"enter focus mode"* |
 
-### 11-Language Offline Engine & Privacy
+### 11-Language On-Device Engine & Privacy
 
 * **Full 11-Language Parity + Bilingual English Fallback:** Ask Chilli understands all **11** Spice languages (`English`, `Deutsch`, `Español`, `Français`, `Italiano`, `日本語`, `Português`, `Русский`, `Українська`, `简体中文`, `繁體中文`), automatically maps localized art/subject concepts to English catalog search terms where upstream museum APIs expect English, and accepts English prompts even when your UI is set to another language.
-* **Zero Cloud Data & `0 MB` Idle RAM:** Stage 1 uses a compiled Hassil finite-state transducer (`< 5 ms`, `0 MB` extra memory) for instant keystroke preview. Stage 2 uses an embedded `~18 MB` INT8 `bge-micro-v2` 3-layer semantic bi-encoder loaded lazily in pure Go only when an ambiguous phrase needs disambiguation. Your prompts never leave your machine. *(Spice Lite omits the embedded model to keep the free download lightweight; pressing **`Space`** in Lite closes the Quick Bar.)*
+* **Zero Cloud AI & `0 MB` Idle RAM:** Stage 1 uses a compiled Hassil finite-state transducer (`< 5 ms`, `0 MB` extra memory) for instant keystroke preview. Stage 2 uses an embedded `~18 MB` INT8 `bge-micro-v2` 3-layer semantic bi-encoder loaded lazily in pure Go only when an ambiguous phrase needs disambiguation. Nothing you type is ever sent to a cloud AI service (network requests occur only when your command fetches matching wallpapers from one of Spice's supported catalogs). *(Spice Lite omits the embedded model to keep the free download lightweight; pressing **`Space`** in Lite closes the Quick Bar.)*
 
 ---
 
@@ -175,7 +175,7 @@ As you type, Chilli evaluates your intent in milliseconds and shows live preview
 | **Smart Fit 2.0, Tune Image & Virtual Museum Framing (5 Styles)** | Included | Included |
 | **Activity Gate, Battery Saver & Balanced Source Mix** | Included | Included |
 | **Floating Quick Bar & 9-Way Crop Grid** | Included (`Space` opens **Ask Chilli**) | Included (`Space` closes Quick Bar) |
-| **Ask Chilli (11-Language Offline Spotlight)** | Included | — |
+| **Ask Chilli (11-Language Command Bar)** | Included | — |
 | **Pexels & Google Photos** | Included | — |
 | **Per-Display Source Pinning** | Included | — |
 | **Focus Mode** | Included | — |

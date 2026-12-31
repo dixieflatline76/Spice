@@ -18,8 +18,8 @@ Spice is a **100% client-side application**. We do not operate a central backend
 - **Opt-In MCP Server (Full Edition):** Disabled by default. When explicitly enabled by you in **Preferences → App → AI & MCP**, it listens locally on `127.0.0.1:49453` (or on your private LAN / Tailscale interface if you explicitly select Local Network mode) so your own AI clients can control Spice directly with zero cloud relay or telemetry.
 - **No Remote Storage:** Because we operate no central server, we have no technical means to collect, view, or store your personal configurations, prompts, or selected images remotely.
 
-### 3. On-Device AI — Ask Chilli Spotlight (100% Offline)
-In **Spice Full Edition**, the built-in **Ask Chilli** natural-language command bar runs **100% offline on your device**:
+### 3. On-Device AI — Ask Chilli Command Bar (Zero Cloud AI)
+In **Spice Full Edition**, the built-in **Ask Chilli** natural-language command bar parses your requests **directly on your device with zero cloud AI calls**:
 - **Local Execution Only:** Every prompt you type into Ask Chilli is parsed locally in memory using a compiled finite-state grammar and an embedded on-device semantic model (`bge-micro-v2` ONNX).
 - **Zero Cloud LLM Calls:** Ask Chilli never sends your text prompts, display names, or desktop metadata to OpenAI, Google, Anthropic, or any external AI server.
 - **Search Queries Only When Requested:** Network requests occur only when your command asks Spice to fetch matching wallpapers from one of Spice's supported wallpaper or open-access museum catalogs (see Section 6).
