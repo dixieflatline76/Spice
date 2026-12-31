@@ -1,99 +1,66 @@
 # Creating New Plugins for Spice
 
-Spice is designed to be extensible through a modular Plugin architecture. This guide walks you through creating a new plugin from scratch.
+Spice is architected around a pure-Go **Hexagonal Plugin Port** (`pkg/ui/plugin.go`). Plugins declare their system tray menus and Preferences tabs entirely through framework-agnostic schemas (`pkg/ui/schema`), while the outer Fyne adapter (`ui/`) renders widgets, windows, and native dialogs.
 
-## 1. The Plugin Interface
+---
 
-All plugins must implement the `ui.Plugin` interface defined in `pkg/ui/plugin.go`:
+## 1. The `ui.Plugin` Interface (`pkg/ui/plugin.go`)
+
+Every plugin implements `ui.Plugin` with **zero Fyne imports**:
 
 ```go
+package ui
+
+import (
+    "time"
+
+    "github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
+    "github.com/dixieflatline76/Spice/v3/pkg/ui/setting"
+)
+
 type Plugin interface {
-    ID() string                                               // Stable identifier (e.g., "my-plugin")
-    Name() string                                             // Display name (can be localized)
-    Activate()                                                // Called when enabled
-    Deactivate()                                              // Called when disabled or app shuts down
-    CreateTrayMenuItems() []*fyne.MenuItem                    // Injects items into the Tray/Menu Bar
-    CreatePrefsPanel(setting.SettingsManager) *fyne.Container // Injects a tab into Preferences
-    Init(PluginManager)                                       // Dependency Injection boundary
+    ID() string                                                   // Stable, non-localized plugin ID (e.g., "wallpaper")
+    Name() string                                                 // Localized tab/display name, e.g., i18n.T("Wallpaper")
+    Init(PluginManager)                                           // Dependency injection of the host PluginManager port
+    Activate()                                                    // Start background actors/workers (must return quickly)
+    Deactivate()                                                  // Gracefully stop background workers and drain resources
+    CreateTrayMenu() *schema.MenuSchema                           // Declarative system tray / menu bar items
+    CreatePrefsSchema(setting.SettingsManager) *schema.TabsSchema // Declarative Preferences tabs & accordions
 }
 ```
 
-## 2. Schema-Based Settings
+### Optional Plugin Capability Interfaces
 
-Plugins should follow the **Hexagonal Architecture** used throughout Spice. While `CreatePrefsPanel` returns a `*fyne.Container` (for maximum flexibility), the recommended approach is to build your settings using the schema-driven pattern:
+Plugins may also implement narrow optional interfaces in `pkg/ui/plugin.go`:
+- **`ui.PreferencesCloseListener`** (`OnPreferencesClosed()`): Release any live `setting.SettingsManager` reference when the Preferences window closes.
+- **`ui.StoreRatingAdvisor`** (`ClaimStoreRatingPrompt`, `CompleteStoreRatingPrompt`): Coordinate milestone-gated, non-intrusive App Store / Microsoft Store rating prompts.
 
-**Available Schema Types**:
+---
 
-| Schema Type | Use For |
-|:---|:---|
-| `schema.SecretItem` | API Keys, Credentials (Transactional verify/clear pattern) |
-| `schema.TextItem` | Text entries with validation, debounce, and numeric-only input (`IsNumeric: true`) |
-| `schema.BoolItem` | Checkboxes / toggles |
-| `schema.SelectItem` | Dropdowns |
-| `schema.ButtonItem` | Action buttons |
-| `schema.AsyncButtonItem` | Background task buttons with loading state |
-| `schema.ConfirmButtonItem` | Buttons requiring user confirmation |
-| `schema.HyperlinkItem` | Clickable URLs |
-| `schema.LabelItem` | Static text or descriptions |
+## 2. Declarative Schemas & Staged "Apply Changes"
 
-> [!TIP]
-> **Dynamic UI Dependencies**
-> All schema items support `VisibleIf func() bool` and `EnabledIf func() bool` closures. Use these to dynamically hide or disable dependent settings based on the state of other config values (e.g., hiding a "Sub-setting" if the "Master Toggle" is disabled).
+Plugins **never** import `fyne.io/fyne/v2/*` to build settings panels or tray menus. Instead:
 
-1. **Define your settings** as `*schema.PanelSchema` structs (pure Go, no Fyne imports).
-2. **Render them** via `sm.RenderSchema()` inside `CreatePrefsPanel`.
+1. **`CreateTrayMenu()`** returns a `*schema.MenuSchema` containing `schema.MenuItemSchema` entries (labels, icon names or raw `[]byte` icons, separators, nested `SubMenu` trees, and `Action` closures).
+2. **`CreatePrefsSchema(sm)`** returns a `*schema.TabsSchema` composed of sub-tabs (`schema.TabItemSchema`) and panels/accordions (`schema.PanelSchema` / `schema.AccordionSchema`).
 
-**Automatic Config Saves & State Management:**
-Spice's `SettingsManager` eliminates the need for manual "Save" buttons or dirty state tracking. 
-- When a user modifies a schema UI component (e.g. toggles a `BoolItem` or finishes typing in a `TextItem`), the system automatically invokes the item's `ApplyFunc` closure.
-- The `SettingsManager` automatically tracks these changes and fires its `OnSettingsSaved` callback to persist the configuration to disk. Plugins can hook into this via `sm.RegisterOnSettingsSaved()`.
+### Staged Persistence Lifecycle (Registry Pattern)
 
-```go
-func (p *MyPlugin) CreatePrefsPanel(sm setting.SettingsManager) *fyne.Container {
-    panel := &schema.PanelSchema{
-        Sections: []schema.SectionSchema{
-            {
-                Title: i18n.T("My Plugin Settings"),
-                Items: []schema.ItemSchema{
-                    schema.BoolItem{
-                        Name:         "enableGreetings",
-                        Label:        i18n.T("Enable Greetings"),
-                        InitialValue: p.cfg.GetGreetingsEnabled(),
-                        ApplyFunc: func(on bool) {
-                            p.cfg.SetGreetingsEnabled(on)
-                        },
-                    },
-                    schema.SelectItem{
-                        Name:    "greetingStyle",
-                        Label:   i18n.T("Greeting Style"),
-                        Options: setting.StringOptions("Formal", "Casual", "Enthusiastic"),
-                        InitialValue: p.cfg.GetGreetingStyle(),
-                        ApplyFunc: func(idx int) {
-                            p.cfg.SetGreetingStyle(idx)
-                        },
-                    },
-                },
-            },
-        },
-    }
+`ui/settings_manager.go` manages baseline seeding and dirty tracking automatically:
+- When `RenderSchema` renders a `BoolItem`, `TextItem`, `SelectItem`, `SliderItem`, `AppPickerItem`, or `DisplayTargetItem`, it records `InitialValue` as the baseline.
+- User edits stay **staged in UI memory** and light up **"Apply Changes"** whenever any widget differs from baseline (or disable **"Apply Changes"** if the user reverts back to baseline).
+- Clicking **"Apply Changes"** executes queued `ApplyFunc` callbacks, invokes `OnSettingsSaved` (`sm.RegisterOnSettingsSaved(cfg.Save)`), and triggers any registered refresh callback (`sm.RegisterRefreshFunc(...)`) if a modified item had `NeedsRefresh: true`.
 
-    rendered := sm.RenderSchema(*panel)
-    return container.NewVBox(rendered)
-}
-```
+---
 
-> **Key Rule**: Providers and plugins should never import `fyne.io/fyne/v2/widget` directly for settings UI. Use `schema.*` types and let the rendering engine handle widget creation. The only Fyne import needed is `fyne.io/fyne/v2/container` for the return type.
-
-## 3. "Hello World" Example
-
-Below is a complete implementation of a simple "Hello World" plugin:
+## 3. Complete Pure-Go "Hello World" Plugin Example
 
 ```go
 package hello
 
 import (
-    "fyne.io/fyne/v2"
-    "fyne.io/fyne/v2/container"
+    "sync"
+
     "github.com/dixieflatline76/Spice/v3/pkg/i18n"
     "github.com/dixieflatline76/Spice/v3/pkg/ui"
     "github.com/dixieflatline76/Spice/v3/pkg/ui/schema"
@@ -101,8 +68,14 @@ import (
 )
 
 type HelloPlugin struct {
-    manager ui.PluginManager
-    enabled bool
+    mu               sync.RWMutex
+    manager          ui.PluginManager
+    greetingsEnabled bool
+    greetingStyle    int
+}
+
+func New() *HelloPlugin {
+    return &HelloPlugin{greetingsEnabled: true}
 }
 
 func (p *HelloPlugin) ID() string   { return "hello-world" }
@@ -112,35 +85,69 @@ func (p *HelloPlugin) Init(mgr ui.PluginManager) {
     p.manager = mgr
 }
 
-func (p *HelloPlugin) Activate() {
-    p.enabled = true
-    p.manager.NotifyUser("Hello", "Plugin Activated!")
+func (p *HelloPlugin) Activate() {}
+
+func (p *HelloPlugin) Deactivate() {}
+
+func (p *HelloPlugin) isEnabled() bool {
+    p.mu.RLock()
+    defer p.mu.RUnlock()
+    return p.greetingsEnabled
 }
 
-func (p *HelloPlugin) Deactivate() {
-    p.enabled = false
-}
-
-func (p *HelloPlugin) CreateTrayMenuItems() []*fyne.MenuItem {
-    return []*fyne.MenuItem{
-        fyne.NewMenuItem(i18n.T("Say Hello"), func() {
-            p.manager.NotifyUser("Spice", "Hello from the tray!")
-        }),
+func (p *HelloPlugin) CreateTrayMenu() *schema.MenuSchema {
+    if !p.isEnabled() {
+        return &schema.MenuSchema{}
+    }
+    return &schema.MenuSchema{
+        Items: []schema.MenuItemSchema{
+            {
+                Label: i18n.T("Say Hello"),
+                Action: func() {
+                    if p.manager != nil {
+                        p.manager.NotifyUser("Spice", i18n.T("Hello from the tray!"))
+                    }
+                },
+            },
+        },
     }
 }
 
-func (p *HelloPlugin) CreatePrefsPanel(sm setting.SettingsManager) *fyne.Container {
+func (p *HelloPlugin) CreatePrefsSchema(sm setting.SettingsManager) *schema.TabsSchema {
+    p.mu.RLock()
+    enabled := p.greetingsEnabled
+    style := p.greetingStyle
+    p.mu.RUnlock()
+
     panel := &schema.PanelSchema{
         Sections: []schema.SectionSchema{
             {
                 Title: i18n.T("Hello World Settings"),
                 Items: []schema.ItemSchema{
                     schema.BoolItem{
-                        Name:         "enableGreetings",
+                        Name:         "helloEnableGreetings",
                         Label:        i18n.T("Enable Greetings"),
-                        InitialValue: p.enabled,
+                        InitialValue: enabled,
                         ApplyFunc: func(on bool) {
-                            p.enabled = on
+                            p.mu.Lock()
+                            p.greetingsEnabled = on
+                            p.mu.Unlock()
+                            if p.manager != nil {
+                                p.manager.RebuildTrayMenu()
+                            }
+                        },
+                    },
+                    schema.SelectItem{
+                        Name:         "helloGreetingStyle",
+                        Label:        i18n.T("Greeting Style"),
+                        Options:      []string{i18n.T("Formal"), i18n.T("Casual")},
+                        InitialValue: style,
+                        ApplyFunc: func(val interface{}) {
+                            if idx, ok := val.(int); ok {
+                                p.mu.Lock()
+                                p.greetingStyle = idx
+                                p.mu.Unlock()
+                            }
                         },
                     },
                 },
@@ -148,28 +155,24 @@ func (p *HelloPlugin) CreatePrefsPanel(sm setting.SettingsManager) *fyne.Contain
         },
     }
 
-    rendered := sm.RenderSchema(*panel)
-    return container.NewVBox(rendered)
+    return &schema.TabsSchema{
+        Location: schema.TabLocationLeading,
+        Items: []schema.TabItemSchema{
+            {
+                Title:    i18n.T("General"),
+                IconName: "settings",
+                Panel:    panel,
+            },
+        },
+    }
 }
 ```
 
-## 4. Registering Your Plugin
+---
 
-To enable your plugin, register it in the main application entry point:
+## 4. Registering & Best Practices
 
-```go
-func main() {
-    // ... setup code ...
-    myPlugin := &hello.HelloPlugin{}
-    pluginManager.Register(myPlugin)
-    // ... run app ...
-}
-```
-
-## 5. Best Practices
-
-*   **Schema First**: Always use `schema.*` types for settings UI. This ensures consistent styling, automatic dirty detection, and Apply button integration across all plugins.
-*   **Non-Blocking**: Ensure `Activate()` and `Deactivate()` return quickly. Spawn goroutines for background work.
-*   **UI Safety**: All UI updates from background goroutines must be wrapped in `fyne.DoMain` if using raw Fyne calls. The `PluginManager` handles its own thread safety for notifications.
-*   **Internationalization**: All user-facing strings must use `i18n.T()` or `i18n.Tf()`. Run `make gen-i18n` after adding new strings.
-*   **Settings Persistence**: Use `fyne.Preferences` for storage and declare your UI via schema types in `CreatePrefsPanel`.
+- **Registration:** Register the plugin instance with the host `PluginManager` during startup in `cmd/spice/` (`ui.NewApp` / plugin bootstrap).
+- **Zero Fyne in Inner Ring:** Keep all plugin logic 100% pure Go so unit tests run headlessly in milliseconds without an OpenGL/Metal display server. (If you ever extend the outer Fyne adapter in `ui/` itself, marshal background goroutine UI mutations via `fyne.Do(...)` and never hold domain locks across UI calls.)
+- **Non-Blocking Lifecycle:** `Activate()` and `Deactivate()` run on the startup/shutdown path — spawn tracked goroutines for long-running work and wait for clean shutdown in `Deactivate()`.
+- **Localization:** Wrap every label, dropdown option, notification, and tray string in static `i18n.T(...)` / `i18n.Tf(...)` literals, run `make gen-i18n`, update all 11 production language JSONs, and verify `make check-i18n`.

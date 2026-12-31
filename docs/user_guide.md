@@ -1,23 +1,28 @@
 # Spice User Guide
 
-**Spice** is a premium wallpaper manager for Windows and macOS that keeps your desktop fresh, dynamic, and beautiful. It runs in the background as a system tray application — no windows to manage, just great wallpapers.
+**Spice** is a premium wallpaper manager for Windows and macOS that keeps your desktop fresh, dynamic, and beautiful. It runs quietly in the background as a system tray or menu bar application — no windows to manage, just great wallpapers.
 
 ---
 
 ## Table of Contents
 1. [The System Tray](#the-system-tray)
 2. [Keyboard Shortcuts](#keyboard-shortcuts)
-3. [Preferences: App Tab](#preferences-app-tab)
-4. [Preferences: Wallpaper Tab](#preferences-wallpaper-tab)
+3. [Ask Chilli Spotlight (Full Edition)](#ask-chilli-spotlight-full-edition)
+4. [Spice Full Edition vs. Spice Lite](#spice-full-edition-vs-spice-lite)
+5. [Preferences: App Tab](#preferences-app-tab)
+6. [Preferences: Wallpaper Tab](#preferences-wallpaper-tab)
+   - [General Settings](#general-settings)
+   - [Virtual Museum Framing](#virtual-museum-framing)
    - [Activity & Power (Automatic Pausing)](#activity--power-automatic-pausing)
-   - [General](#general-settings)
    - [Tune Image & Virtual Museum Frame](#tune-image--virtual-museum-frame)
-   - [Online Sources (Museums & Community)](#online-sources)
-   - [Local Sources (Personal)](#local-sources)
+   - [Online Sources](#online-sources)
+   - [Local Sources](#local-sources)
      - [Local Favorites](#local-favorites)
-5. [Multi-Display Setup](#multi-display-setup)
-6. [Browser Extensions](#browser-extensions)
-7. [Model Context Protocol (MCP) Server](#model-context-protocol-mcp-server)
+     - [Local Folders](#local-folders)
+7. [Multi-Display Setup](#multi-display-setup)
+   - [Per-Display Source Pinning (Full Edition)](#per-display-source-pinning-full-edition)
+8. [Browser Extensions](#browser-extensions)
+9. [Model Context Protocol (MCP) Server](#model-context-protocol-mcp-server)
 
 ---
 
@@ -33,17 +38,17 @@ When one display is connected, the tray menu shows actions directly:
 | :--- | :--- |
 | **Next Wallpaper** | Immediately advance to the next wallpaper |
 | **Prev Wallpaper** | Go back to the previous wallpaper |
-| **Shuffle** | Reshuffle the wallpaper rotation order on this display |
-| **Pause Play** | Pause automatic rotation (changes to **Resume Play** when paused) |
+| **Pause Play** | Pause automatic rotation (changes to **Resume Play** when paused; hidden when frequency is set to *Never*) |
+| **Shuffle** | Reshuffle the upcoming wallpaper rotation order on this display |
 | *(separator)* | |
-| **Source:** | Shows the image provider (e.g., *Wallhaven*, *Met Museum*) |
-| **By:** | Shows attribution — click to open the original image on the web |
-| **Add to Favorites** | Save the current wallpaper locally *(only visible when Favorites is enabled)* |
-| **Tune Image** | Open the Tune Image popup to manually toggle the Virtual Museum Frame or fine-tune crop anchors *(only visible when Smart Fit is active)* |
-| **Delete And Block** | Delete the image from cache and prevent it from ever appearing again |
+| **Source:** | Shows the active image provider (e.g., *Wallhaven*, *Metropolitan Museum of Art*) — click to open **Preferences → Wallpaper** directly on that provider |
+| **By:** / **In:** | Shows artist or institution attribution (**By:** for museums, community sources, and AI-curated museum artworks) or folder/album location (**In:** for personal Local Folders and Google Photos) — click to open the original source on the web or reveal the local file |
+| **Add to Favorites** | Save a permanent local copy of the current wallpaper (changes to **Remove from Favorites** when already favorited; visible when Favorites is active) |
+| **Tune Image** | Open the Tune Image popup to manually toggle the Virtual Museum Frame or fine-tune crop anchors *(visible when Smart Fit is active)* |
+| **Delete And Block** | Delete the image from cache and add it to the permanent blocklist so it never appears again |
 | *(separator)* | |
-| **Ask Chilli...** | *(Full Edition)* Summon the borderless floating Ask Chilli Spotlight bar in any of Spice's 11 languages (with automatic English catalog query mapping and bilingual English fallback) to find wallpapers (*"Monet water lilies on my ultrawide"*, *"more by this artist"*, *"cyberpunk without people"*, *"ディスプレイ1にモネの睡蓮を表示"*), inspect active artwork (*"who painted this?"*, *"what can you do?"*), or control screens (*"pause vertical monitor"*; press **`Tab`** to cycle target display, **`Shift+Enter`** to save to recurring rotation, or click outside / **`Esc`** to dismiss) |
-| **Enter Focus Mode** | *(Full Edition)* Instantly swap every connected display (including hot-plugged projectors) to a calm, distraction-free neutral slate backdrop and collapse wallpaper controls; click **Exit Focus Mode** to restore your wallpapers |
+| **Ask Chilli...** | *(Full Edition)* Summon the borderless floating Ask Chilli Spotlight bar in any of Spice's 11 languages to find wallpapers, inspect active artwork, or control screens |
+| **Enter Focus Mode** | *(Full Edition)* Instantly swap every connected display (including hot-plugged projectors) to a calm, distraction-free neutral slate backdrop and collapse wallpaper controls to **Focus Mode Active** and **Exit Focus Mode** |
 | *(separator)* | |
 | **Preferences** | Open the settings window |
 | **About Spice** | Version info and credits |
@@ -53,8 +58,9 @@ When one display is connected, the tray menu shows actions directly:
 
 When two or more displays are connected, Spice adapts its tray menu to your operating system and labels every monitor with its hardware/localized name (e.g., **Display 1 (U34G2G1)** or **Display 2 (Studio Display)**):
 
-* **macOS (Separate Spaces enabled — default):** Each display has its own menu bar. Clicking the Spice icon on any display opens a **flat, context-aware menu** scoped directly to that display, headed by its **Display *N* (*Name*)** label—no submenus required.
-* **Windows (and macOS with Separate Spaces disabled):** A single tray icon lives on the primary display. **Display 1 (Primary)** controls appear at the top level of the menu under a **Display 1 (*Name*)** header, while **Display 2, Display 3, …** each get their own **submenu** containing the same full set of controls (*Next*, *Prev*, *Pause Play*, *Shuffle*, *Source*, *Attribution*, *Add to Favorites*, *Tune Image*, and *Delete And Block*).
+* **macOS (Separate Spaces enabled — default):** Each display has its own menu bar. Clicking the Spice icon on any display opens a **flat, context-aware menu** scoped directly to that display, headed by its **Display *N* (*Name*)** label — plus an **All Displays** submenu for synchronized multi-screen playback.
+* **Windows (and macOS with Separate Spaces disabled):** A single tray icon lives on the primary display. **Display 1 (Primary)** controls appear at the top level of the menu under a **Display 1 (*Name*)** header, while **Display 2, Display 3, …** each get their own **submenu** containing the full set of per-display controls (*Next*, *Prev*, *Pause Play*, *Shuffle*, *Source*, *By:/In:*, *Add to Favorites*, *Tune Image*, and *Delete And Block*).
+* **All Displays Submenu (`2+` Displays):** On all multi-monitor setups, an **All Displays** submenu provides global **Next Wallpaper**, **Prev Wallpaper**, **Pause Play** / **Resume Play**, and **Shuffle** commands across every connected screen at once.
 * **Active-Display Window Placement:** Opening **Preferences**, **Tune Image**, or **About Spice** centers the window directly on the display you are actively using (the display under your cursor), rather than always jumping back to the primary monitor.
 
 > **Tip:** When Spice starts with multiple monitors, it staggers wallpaper changes by a random offset so they don't all flash at the same time (configurable in Settings).
@@ -63,7 +69,7 @@ When two or more displays are connected, Spice adapts its tray menu to your oper
 
 ## Keyboard Shortcuts
 
-Spice gives you fast keyboard control through a lightweight **Floating Quick Bar** that pops up on whichever screen your mouse is on—without stealing focus from your active app or conflicting with other apps' shortcuts, and with **zero macOS Accessibility permissions required**.
+Spice gives you fast keyboard control through a lightweight **Floating Quick Bar** that pops up on whichever screen your mouse is on — without stealing focus from your active app or conflicting with other apps' shortcuts, and with **zero macOS Accessibility permissions required**.
 
 > **Upgrading from `v3.0` or earlier?** Starting in `v3.1`, the older direct global shortcuts (`Ctrl+Alt+Arrow`, `⌃⌘Arrow`, etc.) were replaced by the single Floating Quick Bar below so Spice never clashes with other apps or European `AltGr` keys.
 
@@ -122,6 +128,62 @@ Open **Preferences → App → Shortcuts** to:
 
 ---
 
+## Ask Chilli Spotlight (Full Edition)
+
+**Ask Chilli** is Spice's built-in, borderless Spotlight command bar for searching wallpapers, asking curatorial questions about what is currently on screen, and controlling displays in natural language — running **100% offline on your device** with zero cloud LLM calls and zero API setup.
+
+### Summoning & Keyboard Flow
+
+* **From the Quick Bar:** Summon the Quick Bar and press **`Space`** (`[🌶 Space]`). Ask Chilli opens immediately on the same display and inherits your active target (**`ALL`** or **`#1`–`#N`**).
+* **From the System Tray / Menu Bar:** Click **Ask Chilli...** in the Spice menu.
+
+As you type, Chilli evaluates your intent in milliseconds and shows live preview pills (action, parsed query, style/exclusions, and target screen) right below the input field so you know what will happen before pressing **`Enter`**:
+
+| Key Inside Ask Chilli | Behavior |
+| :--- | :--- |
+| **`Tab`** / **`Shift + Tab`** | Cycle the target display chip (**`ALL → #1 → #2 → … → ALL`**) on multi-monitor setups without editing your text |
+| **`Enter`** | **Show Now / Execute** — runs screen controls, opens the Answer Drawer for questions, or fetches and displays a one-shot matching wallpaper without modifying your saved collections |
+| **`Shift + Enter`** | **Add to Rotation** — saves a search topic into your ongoing rotation (or curates an offline **`<Topic> (AI Added)`** museum pack under Local Folders for classic art) |
+| **`Esc`** *(or click outside)* | Dismiss Ask Chilli cleanly |
+
+### What You Can Ask Chilli
+
+| Category | Example Prompts |
+| :--- | :--- |
+| **One-Shot & Saved Searches** | *"Monet water lilies on my ultrawide"*, *"cyberpunk 2077 without people on display 1"*, *"misty pine forest photo"*, *"add Renoir paintings to my rotation"* |
+| **Contextual Follow-Ups** | *"more by this artist"*, *"more like this"*, *"another painting from this museum"* *(uses the active display's on-screen artwork provenance)* |
+| **Artwork Q&A & Status** | *"who painted this?"*, *"tell me about the image on display 2"*, *"what active sources do I have?"*, *"what can you do?"* *(unfolds an interactive glass Answer Drawer below the bar)* |
+| **Playback, Framing & Crop** | *"next wallpaper"*, *"pause vertical monitor"*, *"frame display 1"*, *"remove frame"*, *"crop top"*, *"favorite this"*, *"block this wallpaper"*, *"enter focus mode"* |
+
+### 11-Language Offline Engine & Privacy
+
+* **Full 11-Language Parity + Bilingual English Fallback:** Ask Chilli understands all **11** Spice languages (`English`, `Deutsch`, `Español`, `Français`, `Italiano`, `日本語`, `Português`, `Русский`, `Українська`, `简体中文`, `繁體中文`), automatically maps localized art/subject concepts to English catalog search terms where upstream museum APIs expect English, and accepts English prompts even when your UI is set to another language.
+* **Zero Cloud Data & `0 MB` Idle RAM:** Stage 1 uses a compiled Hassil finite-state transducer (`< 5 ms`, `0 MB` extra memory) for instant keystroke preview. Stage 2 uses an embedded `~18 MB` INT8 `bge-micro-v2` 3-layer semantic bi-encoder loaded lazily in pure Go only when an ambiguous phrase needs disambiguation. Your prompts never leave your machine. *(Spice Lite omits the embedded model to keep the free download lightweight; pressing **`Space`** in Lite closes the Quick Bar.)*
+
+---
+
+## Spice Full Edition vs. Spice Lite
+
+**Spice Full Edition** is a one-time purchase (no subscriptions) on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) and [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF). **Spice Lite** is a free macOS build distributed via [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) and Homebrew (`brew install --cask spice`). Upgrading or switching between editions preserves all of your existing settings and Favorites intact.
+
+| Feature / Source | Spice Full Edition *(Mac App Store & Microsoft Store)* | Spice Lite *(Free macOS DMG / Homebrew)* |
+| :--- | :--- | :--- |
+| **Open-Access Museums (6 Museums, 38 Collections)** | Unlimited active collections simultaneously | Up to **1** active museum collection at a time |
+| **Local Folders** | Unlimited active folders + `(AI Added)` museum packs | Up to **1** active local folder |
+| **Wallhaven** | Unlimited searches + API key & **Favorites Sync** | Up to **1** active public search |
+| **Wikimedia Commons & Local Favorites** | Included (Unlimited) | Included (Unlimited) |
+| **Smart Fit 2.0, Tune Image & Virtual Museum Framing (5 Styles)** | Included | Included |
+| **Activity Gate, Battery Saver & Balanced Source Mix** | Included | Included |
+| **Floating Quick Bar & 9-Way Crop Grid** | Included (`Space` opens **Ask Chilli**) | Included (`Space` closes Quick Bar) |
+| **Ask Chilli (11-Language Offline Spotlight)** | Included | — |
+| **Pexels & Google Photos** | Included | — |
+| **Per-Display Source Pinning** | Included | — |
+| **Focus Mode** | Included | — |
+| **Local & LAN MCP Server (11 AI Tools)** | Included (Opt-in, port `49453`) | — |
+| **Safari Web Extension (macOS)** | Embedded directly inside `Spice.app` | Bundled `Spice Wallpaper Manager Extension.app` in DMG |
+
+---
+
 ## Preferences: App Tab
 
 Open via **Tray → Preferences** or summon the Quick Bar and press **`O`**.
@@ -135,10 +197,10 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 | Setting | Section | Description |
 | :--- | :--- | :--- |
 | **Theme** | General | Choose between *System* (follows OS dark/light mode), *Dark*, or *Light*. Changes apply immediately. |
-| **Language** | General | Select between 12 supported languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, or Chinese Traditional). Choosing **System Default** follows your OS language. |
+| **Language** | General | Select between 11 supported languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, or Chinese Traditional). Choosing **System Default** follows your OS language. |
 | **Start with Windows / Start at Login** | General | Quick button opening your operating system's native startup settings. |
 | **Enable System Notifications** | General | Toggle desktop toast notifications (e.g., "Paused Play", "Next Wallpaper"). Useful to turn off if they become distracting. |
-| **Enable New Version Check** | General | Spice checks for updates once on startup and once per day. A tray indicator appears when a newer version is available. |
+| **Enable New Version Check** | General | *(Standalone / Spice Lite builds only)* Checks GitHub Releases once on startup and once per day, showing a tray indicator when a newer version is available. Omitted on Mac App Store and Microsoft Store builds where store updates are automatic. |
 | **Enable Debug Logging** | General | Write verbose debug entries to the log file for troubleshooting. |
 | **Enable quick bar shortcut** | Shortcuts | Enable or disable the floating quick bar shortcut on the monitor under your pointer for all-display actions, per-display targeting, and the 9-way crop grid. |
 | **Quick bar trigger** | Shortcuts | Choose how to summon the floating quick bar (`Tap Left Ctrl + Left Alt` on Windows, `Option + Tab (⌥⇥)` on macOS, or an alternate chord preset). |
@@ -153,138 +215,147 @@ The **App** tab controls application-wide behaviour, independent of any wallpape
 
 The **Wallpaper** plugin tab appears immediately after the App tab. It contains four sub-sections accessed via a side navigation bar: **General**, **Museums**, **Community**, and **Personal**.
 
-### Activity & Power (Automatic Pausing)
-
-Spice includes an intelligent **Activity Gate** that pauses wallpaper rotation and background downloads to save battery, preserve performance during games, and prevent distractions during presentations:
-
-| Setting | Description | Default |
-| :--- | :--- | :--- |
-| **Pause when busy** | Automatically pauses rotation and downloads when a fullscreen application, borderless fullscreen window, game, video, or presentation is active (and on Windows, when the foreground app drives sustained 3D GPU load). | On |
-| **Battery saver** | Pauses rotation and background processing when running on battery below the chosen threshold. Automatically resumes once connected to AC or charged 10% above the threshold. | On |
-| **Battery threshold** | The charge percentage (10%, 15%, 20%, or 25%) that triggers battery saver mode. | 20% |
-| **Pause for specific apps & games** | Click **Add App or Game...** to pick any `.exe` or `.app` via the native file dialog. Added entries appear in a list with individual **Delete** buttons and immediately pause rotation whenever that app is in the foreground (even in windowed mode), automatically resuming once you switch away or close it. | *(empty)* |
-| **Manual resume grace period (mins)** | Minutes to keep wallpaper rotation active after you manually click **Resume Play** while a fullscreen app or game is active. | 2 |
-
-> **Ownership Guarantee**: If you manually pause a display before or during a game, the Activity Gate will **never** unpause that display when your game ends. It only resumes displays that it paused itself.
-
 ### General Settings
 
-| Setting | Description |
-| :--- | :--- |
-| **Wallpaper Change Frequency** | A flexible freeform minutes input that determines how often Spice automatically rotates. Type `15` for 15 minutes, or `1440` for daily. Set to `0` to disable automatic rotation entirely (you can still change manually via the tray or the Quick Bar). |
-| **Cache Size** | How many images to keep on disk. A larger cache means faster display and fewer network requests at startup. Set to *None* to disable caching (images are fetched fresh each time). |
-| **Source Mix** | Control how screen time and cache slots are shared across your active sources (changes apply instantly without re-downloading):<br>• **Balance by Source** *(default)*: Every active source (each museum, Wallhaven, Local Folders) gets equal screen time, no matter how many topics you add to it.<br>• **Balance by Collection**: Every individual folder, search topic, or museum collection gets equal screen time, no matter how many images are inside.<br>• **Combined Pool**: Shuffles all available wallpapers together as one pile, so larger folders and feeds appear more often. |
-| **Smart Fit Mode** | Controls how Spice fits images to your screen — see below. |
-| **Enable Face Crop** | When Smart Fit is active, the cropper aggressively centers on the largest detected face. **Note**: This setting is automatically disabled if Smart Fit Mode is "Disabled". |
-| **Enable Face Boost** | When Smart Fit is active, the cropper *hints* toward faces but also considers overall composition. **Note**: This setting is automatically disabled if Smart Fit Mode is "Disabled". |
-| **Stagger monitor changes** | Adds a small random delay between wallpaper changes on each display during automatic rotation, preventing a distracting simultaneous flash across all screens. |
-| **Museum Collection OTA** | Over-the-Air updates for museum collections. If enabled, occasionally synchronizes curation files from the cloud to receive new curated collections without updating the app. |
-| **Change wallpaper on start** | When enabled, Spice immediately changes the wallpaper when the app launches. Disable this to show the last-seen wallpaper until the timer fires. |
-| **Refresh wallpapers nightly** | Spice quietly re-fetches images from all active sources once per night, keeping the cache fresh with new content without interrupting your day. |
-| **Display Configuration → Refresh Displays** | Manually tell Spice to re-detect all connected monitors. Use this if you plug in or unplug a display while Spice is running. |
-| **Clear Wallpaper Cache** | Deletes all downloaded images from disk. You will need an internet connection before new wallpapers appear again. Requires confirmation. |
-| **Blocked Images → Reset** | Clears the list of blocked images, allowing previously deleted images to be re-downloaded. Requires confirmation. |
+The **General** sub-tab organizes core rotation, cropping, framing, power, and maintenance options into six expandable accordions (**Wallpaper Cycle & Cache**, **Smart Fit & Face Detection**, **Virtual Museum Framing**, **Toggles**, **Activity & Power**, and **Actions**):
+
+| Setting | Accordion | Description |
+| :--- | :--- | :--- |
+| **Wallpaper Change Frequency (Minutes)** | Wallpaper Cycle & Cache | Freeform minutes input determining how often Spice automatically rotates (`15` = 15 minutes, `1440` = daily, `0` = never), paired with one-click preset buttons (**Never**, **1 Hour**, **3 Hours**, **6 Hours**, **12 Hours**, **Daily**). |
+| **Cache Size** | Wallpaper Cycle & Cache | How many images to keep on disk. A larger cache means faster display and fewer network requests at startup. Set to *None* to disable caching. |
+| **Source Mix** | Wallpaper Cycle & Cache | Control how screen time and cache slots are shared across your active sources (applied instantly without re-downloading):<br>• **Balance by Source** *(default)*: Every active source (each museum, Wallhaven, Local Folders) gets equal screen time, no matter how many topics you add to it.<br>• **Balance by Collection**: Every individual folder, search topic, or museum collection gets equal screen time, no matter how many images are inside.<br>• **Combined Pool**: Shuffles all available wallpapers together as one pile, so larger folders and feeds appear more often. |
+| **Smart Fit Mode** | Smart Fit & Face Detection | Choose **Disabled** (raw image), **Quality** (strict composition & aspect-ratio checks), or **Flexibility** (allows aggressive cropping for variety) — see the matrix below. |
+| **Enable Face Crop** | Smart Fit & Face Detection | When Smart Fit is active, aggressively centers crops on the largest detected face (mutually exclusive with Face Boost; disabled when Smart Fit Mode is *Disabled*). |
+| **Enable Face Boost** | Smart Fit & Face Detection | When Smart Fit is active, hints toward detected faces while balancing overall scene composition (disabled when Smart Fit Mode is *Disabled*). |
+| **Stagger monitor changes** | Toggles | Adds a small random delay between wallpaper changes on each display during automatic rotation, preventing a simultaneous flash across all screens. |
+| **Museum Collection OTA** | Toggles | Over-the-Air updates for museum collections. Occasionally synchronizes curation files from the cloud to receive newly curated collections without updating the app. |
+| **Change wallpaper on start** | Toggles | Immediately advances wallpapers when Spice launches. Disable to keep your last-seen wallpaper until the next scheduled timer tick. |
+| **Refresh wallpapers nightly** | Toggles | Quietly downloads fresh images from active sources once per night (cache cleanup and metadata sync always run regardless of this toggle). |
+| **Display Configuration → Refresh Displays** | Actions | Manually re-detects all connected monitors if you hot-plugged or unplugged a display while Spice was running. |
+| **Clear Wallpaper Cache → Clear Cache** | Actions | Deletes all downloaded source images and fitted derivatives from disk (requires confirmation). |
+| **Blocked Images → Reset** | Actions | Clears the permanent blocklist so previously deleted images can appear again on future refreshes (requires confirmation). |
 
 #### Smart Fit Feature Matrix
 
-The following table breaks down exactly how the engine processes images and controls the Tune Image UI depending on your chosen mode:
+The following table breaks down how the engine processes images and controls the Tune Image UI depending on your chosen mode:
 
 | Feature / Processing Stage | Quality Mode | Flexibility Mode |
 | :--- | :--- | :--- |
 | **Core Philosophy** | **Pristine Fit:** "Protect me from bad crops at all costs. Skip images if they don't fit perfectly." | **Maximum Variety:** "I accept aggressive crops and missing details to see more variety." |
 | **Aspect Ratio Limits** | **Strict:** Rejects images unless they closely match your monitor's physical aspect ratio. | **Dynamic / Loose:** Accepts wide mismatches (e.g. a square image on an ultrawide monitor). |
-| **Orientation Safety** | **Strict:** Will immediately reject portrait images on a landscape monitor (unless rescued by Museum Frame). | **Loose:** Will attempt to crop a portrait image to fit a landscape monitor (resulting in an extreme "slice"). |
-| **Face Detection Crop** | **Conservative:** Will shift the crop slightly to keep a face in view, but refuses to ruin the composition. | **Aggressive:** Will ruthlessly crop out the rest of the image just to center the primary face. |
-| **Entropy / Saliency Crop** | **Minimal:** Uses edge-detection just to avoid cropping out the most interesting 10% of the edges. | **Maximum:** Will scan the entire image for energy (complexity) and heavily crop to focus on the busiest region. |
-| **Auto-Salvage (Framing)** | **High Frequency:** Many images fail the strict check and are automatically wrapped in a Museum Frame to prevent skipping them. | **Low Frequency:** Because limits are loose, images rarely fail, so auto-framing almost never triggers. |
-| **Museum Mode Auto-Frame** | Applies to all museum art regardless of aspect ratio. | Applies to all museum art regardless of aspect ratio. |
-| **Tune Image: Unframe** | **Contextual Lock:** You *cannot* remove the frame from an image if cropping it would violate your strict Quality limit. The checkbox is disabled. | **Always Unlocked:** You can rip the frame off *any* image and let the system aggressively chop it to pieces. |
-| **Tune Image: Frame Styling**| **Unlocked:** You can adjust the frame size, paper matting, and wall color (even if the frame toggle is locked). | **Unlocked:** You can adjust all frame properties. |
-| **Tune Image: Manual Anchor**| Adjusts the crop within safe, minor boundaries. | Allows extreme panning across the heavily cropped image (e.g. pan to the bottom of a portrait). |
-| **Processing Speed** | **Fastest:** Instantly skips incompatible images before doing heavy processing. | **Slower:** Performs heavy math (entropy/face scanning) on almost every image to find a viable crop. |
+| **Orientation Safety** | **Strict:** Immediately rejects portrait images on a landscape monitor (unless rescued by Virtual Museum Framing). | **Loose:** Attempts to crop a portrait image to fit a landscape monitor (resulting in an extreme slice). |
+| **Face Detection Crop** | **Conservative:** Shifts the crop slightly to keep a face in view without ruining composition. | **Aggressive:** Heavily crops the image to center the primary face. |
+| **Entropy / Saliency Crop** | **Minimal:** Uses edge-detection to avoid cutting off the most interesting 10% of edges. | **Maximum:** Scans the full image for visual energy and crops tightly around the busiest region. |
+| **Auto-Salvage (Framing)** | **High Frequency:** Mismatched images fail the strict crop gate and are rescued in a Virtual Museum Frame (per your *Frame Mismatched Images* mode). | **Low Frequency:** Because crop limits are loose, images rarely fail, so auto-framing triggers less often. |
+| **Museum Gallery Mode** | Frames all art from museums where **Display as Framed Gallery** is enabled, regardless of aspect ratio. | Frames all art from museums where **Display as Framed Gallery** is enabled, regardless of aspect ratio. |
+| **Tune Image: Unframe** | **Contextual Lock:** Cannot remove the frame if cropping the raw image would violate strict Quality limits. | **Always Unlocked:** Can remove the frame on any image and let Smart Fit crop aggressively. |
+| **Tune Image: Frame Styling** | **Unlocked:** Can adjust frame size, paper matting, and wall color even when unframing is locked. | **Unlocked:** Can adjust all frame properties. |
+| **Tune Image: Manual Anchor** | Adjusts crop within safe boundaries. | Allows wide panning across heavily cropped images. |
+| **Processing Speed** | **Fastest:** Instantly skips incompatible images before heavy pixel analysis. | **Slower:** Runs entropy/face scanning on almost every image to find a viable crop. |
+
+### Virtual Museum Framing
+
+Located in **Preferences → Wallpaper → General → Virtual Museum Framing**, Spice's framing engine displays uncropped artworks and mismatched photographs on a lit gallery wall instead of discarding or over-cropping them:
+
+| Setting | Description |
+| :--- | :--- |
+| **Frame Mismatched Images** | Controls automatic framing rescue:<br>• **Disabled**: Never auto-frame mismatched aspect ratios (incompatible images are skipped).<br>• **Balanced** *(default)*: Rescues same-orientation aspect-ratio mismatches and square artworks in a gallery frame.<br>• **Aggressive**: Frames *all* aspect-ratio mismatches, including portrait artworks on landscape displays and vice versa. |
+| **Virtual Wall Color** | Choose **Dynamic Algorithmic** (derives a harmonious, softly lit gallery wall palette from the artwork itself) or **Neutral Gallery** (classic museum neutral backdrop). |
+| **Virtual Paper Matting** | Adds an archival beveled white paper mat between the frame molding and the image. |
+| **Frame Size (%)** | Slider (**`50%–100%`**) controlling the height of the framed artwork relative to the screen. |
+
+**5 Automatic Gallery Frame Styles:**
+When framing an artwork or photograph, Spice automatically selects among five period- and medium-aware procedural gallery styles based on curatorial metadata (oil on canvas, Golden Age panel, modern photography, works on paper, or East Asian silk/scroll works):
+1. **Dark Sculpted Cabinet Wood** — Dutch Golden Age & Old Master panels
+2. **Gilded Museum Frame with Woven Linen Trim** — 18th–19th century European & Impressionist canvases
+3. **Walnut & Gold Shadow-Box** — Classic museum Paintings & decorative arts
+4. **Modern Floating Frame** — Contemporary works & fine-art photography
+5. **Archival Paper Mat / Woven Silk Mount** — Prints, drawings, watercolors, and Asian works on paper or silk
+
+### Activity & Power (Automatic Pausing)
+
+Located in **Preferences → Wallpaper → General → Activity & Power**, Spice's **Activity Gate** pauses wallpaper rotation and background downloads to save battery, preserve frame rates during games, and prevent distractions during presentations:
+
+| Setting | Description | Default |
+| :--- | :--- | :--- |
+| **Pause when busy** | Automatically pauses rotation and downloads when a fullscreen application, borderless fullscreen window, game, video, or presentation is active (and on Windows, when the foreground app drives sustained 3D GPU load). | On |
+| **Battery saver** | Pauses rotation and background processing when running on battery below the chosen threshold. Automatically resumes once connected to AC or charged 10% above the threshold. | On |
+| **Battery threshold** | The charge percentage (`10%`, `15%`, `20%`, or `25%`) that triggers battery saver mode. | `20%` |
+| **Pause for specific apps & games** | Click **Add App or Game...** to pick any `.exe` or `.app` via the native file dialog. Added entries appear with individual **Delete** buttons and pause rotation whenever that app is in the foreground (even in windowed mode), resuming once you switch away or close it. *(Staged — click **Apply Changes** to save.)* | *(empty)* |
+| **Manual resume grace period (mins)** | Minutes to keep wallpaper rotation active after you manually click **Resume Play** while a fullscreen app or game is active. | `2` |
+
+> **Ownership Guarantee:** If you manually pause a display before or during a game, the Activity Gate will **never** unpause that display when your game ends. It only resumes displays that it paused itself.
 
 ---
 
 ### Tune Image & Virtual Museum Frame
 
-The **Tune Image** popup provides manual control over how Spice frames and crops your wallpaper. 
+The **Tune Image** popup (**Tray → Tune Image**) provides per-wallpaper manual overrides over how Spice frames and crops the image currently on screen.
 
-By default, Spice uses a combination of face detection and entropy analysis to find the best crop region, and will automatically reject extreme aspect ratios (like portraits on a landscape monitor) unless the image can be salvaged via the Virtual Museum Frame. The Tune Image popup lets you override these automated pipeline decisions.
-
-**Virtual Museum Frame (Auto Salvage vs Manual):**
-- **Auto Salvage**: The pipeline automatically rescues extreme portraits and landscapes by displaying the entire uncropped image on a generated background, preserving the original aspect ratio. (You can enable this automatically for all art from a specific museum in the Museum settings).
-- **Manual Framing**: You can manually toggle the Virtual Museum Frame on *any* image by clicking **Enable Frame** in the Tune popup. You can adjust the **Frame Size** (e.g. 85%), toggle **Paper Matting**, and choose a **Wall Color** (e.g. Algorithmic).
+**Virtual Museum Frame (Auto Salvage vs. Manual Override):**
+- **Auto Salvage:** Rescues mismatched aspect ratios according to your global **Frame Mismatched Images** setting (or frames every image from museums where **Display as Framed Gallery** is checked).
+- **Manual Framing:** Toggle **Enable Frame** on *any* image in the Tune Image popup (or press **`F`** in the Quick Bar). Inside Tune Image, you can override **Frame Size** (**`50%–90%`**), toggle **Paper Matting**, and choose a **Wall Color** (*Dynamic Algorithmic* or *Neutral Gallery*) for that specific wallpaper.
 
 **Manual Crop Anchors:**
-If you prefer cropping instead of framing, the Tune popup provides a 3×3 crop anchor grid to hint which region to keep when cropping.
-- Select a direction: the wallpaper is immediately re-cropped to emphasize that region.
-- Select **Auto** to return to the intelligent default.
+If you prefer cropping instead of framing, Tune Image provides a `3×3` crop anchor grid (matching **`Q W E` / `A S D` / `Z X C`** in the Quick Bar) to hint which region to preserve:
+- Click a direction to immediately re-crop toward that region.
+- Select **Auto** (or **`G`** in the Quick Bar) to return to intelligent face/saliency cropping.
 
-> **Note:** Tune Image features require **Smart Fit Mode** to be set to either *Quality* or *Flexibility*. When Smart Fit is *Disabled*, images are not processed.
+> **Note:** Tune Image requires **Smart Fit Mode** to be set to *Quality* or *Flexibility*. When Smart Fit is *Disabled*, images are passed straight to the OS without cropping or framing.
 
 ---
 
 ### Online Sources
 
-The **Museums**, **Community**, and **Personal** sub-tabs list each cloud and institutional image provider as an expandable accordion card. Click a provider name to expand its settings.
+The **Museums**, **Community**, and **Personal** sub-tabs list each provider as an expandable accordion card showing how many collections are currently active (e.g., `(2 active)`). Click a provider name to expand its settings.
 
 #### Wallhaven
- 
-Wallhaven is a premier destination for high-quality wallpapers. Spice integrates deeply with the Wallhaven API to provide a seamless search and synchronization experience.
 
-**Authentication:**
-Entering your API Key is highly recommended as it enables access to your private favorite collections and higher search quotas.
-- **Verification**: Paste your key and click **Verify & Connect**. Spice performs an immediate live check.
-- **Security**: Once verified, the key is masked (dots) and permanently **locked**.
-- **Change/Remove**: To update the key, you must use the **Clear API Key** button, which performs a [Full Reset](#account-reset).
+*(Unlimited searches & Account Sync in Full Edition; up to 1 active public search in Spice Lite)*
 
-**Favorites Synchronization:**
-This is the "killer feature" for Wallhaven power users. Instead of manually adding individual search URLs, Spice can mirror your entire Wallhaven account.
-- **Setting it up**:
-  1. Enter your **Wallhaven Username**.
-  2. Click **Verify Username**. (Note: An API Key must be verified first).
-  3. Once verified, the **Keep Favorites Synced** checkbox will become available.
-- **The Magic**: When "Keep Favorites Synced" is enabled, Spice will automatically discover all your public favorite collections and add them as **Managed** queries.
-- **Live Sync**: As you add or remove favorite collections on the Wallhaven website, Spice will detect the changes and automatically update its source list to match.
+Wallhaven is a premier destination for high-resolution photography, digital art, and anime wallpapers.
+
+**Authentication *(Full Edition)*:**
+Entering your Wallhaven API Key enables private collections, account synchronization, and higher API quotas:
+- **Verification:** Paste your key and click **Verify & Connect**. Spice performs an immediate live check, masks the key, and locks it in your OS keychain.
+- **Change / Remove:** Click **Clear API Key** to perform an [Account Reset](#account-reset).
+
+**Favorites Synchronization *(Full Edition)*:**
+Mirror your Wallhaven favorite collections automatically without pasting individual URLs:
+1. Verify your API Key first, then enter your **Wallhaven Username** and click **Verify Username**.
+2. Enable **`Keep Favorites (collections) Synced:`** and click **Apply Changes**.
+3. Spice automatically imports and keeps your Wallhaven collections updated as **Managed** queries.
 
 **Adding Manual Queries:**
-If you want to track a specific search that isn't in your favorites:
-1. Go to [wallhaven.cc](https://wallhaven.cc) and search for a topic.
-2. Copy the browser URL (e.g., `https://wallhaven.cc/search?q=nature&categories=110`).
-3. Back in Spice, click **Add Wallhaven URL**, paste the link, and give it a descriptive name.
+1. Search for any topic on [wallhaven.cc](https://wallhaven.cc) and copy the browser URL (e.g., `https://wallhaven.cc/search?q=nature&categories=110`), or use the Spice Browser Extension.
+2. In Spice, click **`Add New Collection`**, paste the URL, and give it a descriptive title.
 
 <a name="account-reset"></a>
 **Account Reset:**
-Clicking **Clear API Key** is a destructive but necessary action if you wish to change accounts. It will:
-1. Clear the stored API Key and Username.
-2. Disable the synchronization engine.
-3. **Remove all Managed collections** from your list to prevent data orphans.
-*Note: Your manually added queries are left untouched.*
+Clicking **Clear API Key** clears your stored API Key and Username, disables collection sync, and removes **Managed** collections so no orphaned account entries remain (your manually added collections are preserved).
 
-#### Pexels
- 
-Pexels is a high-quality stock photography provider known for its vibrant, modern imagery. Spice leverages the Pexels API to bring these professional photos directly to your desktop.
+#### Pexels *(Full Edition)*
 
-**How to Use:**
-- **Verification**: Paste your free API key and click **Verify & Connect**. Like Wallhaven, Spice ensures the key is active before locking it for security.
-- **Adding Queries**: Use the **Add Pexels Search** button to paste a URL from the [Pexels website](https://pexels.com). You can track specific search terms (e.g., "Minimalist Interiors") or follow hand-picked collections from top photographers.
+Pexels provides curated, high-resolution modern photography.
+- **Verification:** Paste your free Pexels API key and click **Verify & Connect** (or use the pre-configured key included in official Mac App Store & Microsoft Store builds where applicable).
+- **Adding Collections:** Click **`Add New Collection`** to paste a search or collection URL from [pexels.com](https://www.pexels.com), or add topics directly via **Ask Chilli**, **MCP**, or the **Browser Extension**.
 
 #### Wikimedia Commons
- 
-Wikimedia Commons is a vast, dynamic repository of freely-licensed media from millions of contributors. Unlike static museum collections, Commons allows you to tap into a live stream of real-world history and discovery.
 
-**The Power of Discovery:**
-- **Search**: Use `search:nature` or paste a MediaSearch URL to fetch images matching specific topics.
-- **Category Power**: Follow deep categories like `category:Deep space` or `category:Impressionist paintings` for a focused rotation.
-- **Specific Files**: Want to stick with a single masterpiece? Enter a direct File URL (e.g., `file:File:Earth_Eastern_Hemisphere.jpg`).
+*(Included in both Full Edition and Spice Lite)*
 
-> **Tip:** Support the community! You can contribute to their mission via the **Donate to Wikimedia** link in the provider settings.
+Wikimedia Commons offers millions of freely licensed photographs, astronomical captures, and historical artworks.
+- **Search:** Enter `search:nature` or paste a Commons MediaSearch URL, then click **`Add New Collection`**.
+- **Categories:** Follow curated categories such as `category:Featured pictures on Wikimedia Commons` or `category:Impressionist paintings`.
+- **Specific Files:** Track an individual file via `file:File:Earth_Eastern_Hemisphere.jpg`.
+
+> **Tip:** You can support the Commons community directly via the **Donate to Wikimedia** link in the provider card.
 
 #### Museum Sources (Online)
- 
-Art has no borders. Spice integrates with the world’s leading cultural institutions to transform your screen into a rotating gallery of historical masterpieces, all provided under Open Access (CC0) licenses.
 
-**Available Museums:**
+*(Unlimited simultaneous collections across all 6 museums in Full Edition; up to 1 active museum collection at a time in Spice Lite)*
+
+Spice integrates directly with six world-renowned Open Access (CC0 / Public Domain) institutions, offering **38 curated collections**:
 - **Metropolitan Museum of Art** (New York City, USA)
 - **Art Institute of Chicago** (Chicago, IL, USA)
 - **Cleveland Museum of Art** (Cleveland, OH, USA)
@@ -292,118 +363,107 @@ Art has no borders. Spice integrates with the world’s leading cultural institu
 - **Statens Museum for Kunst** (Copenhagen, Denmark)
 - **J. Paul Getty Museum** (Los Angeles, CA, USA)
 
-**The "Director's Cut" Collections:**
-Each museum provides curated collections designed to showcase institutional highlights:
-- **Arts of Asia**: From ancient ceramics to modern prints.
-- **The Impressionists**: Iconic works from Monet, Degas, and Renoir.
-- **High Resolution Art**: Masterpieces chosen for their exceptional detail and scale.
+**How to Use:**
+1. Open **Preferences → Wallpaper → Museums** and expand any museum card.
+2. Use the **Map** link to explore the institution's physical location.
+3. *(Optional)* Enable **`Display as Framed Gallery`** to display **all** artwork from that museum inside a Virtual Museum Frame on a lit gallery wall — even when an artwork's aspect ratio already matches your screen.
+4. **Offline Salon Galleries (`Preview`):** Click the **`Preview`** button next to any curated collection to open a locally generated masonry contact sheet of masterpieces in your browser — available completely offline.
+5. Toggle the collections you want (and optionally pin each collection to specific screens in Full Edition), then click **Apply Changes**.
+
+#### Google Photos *(Full Edition)*
+
+Cycle your personal albums and memories through the privacy-preserving **Google Photos Picker API**:
+- **Selective Access:** Instead of granting broad read access to your entire photo library, Google's official browser Picker lets you hand-pick the exact photos or album items Spice may use.
+- **Original Resolution:** Selected photos are fetched locally at high resolution and fitted/framed entirely on your device.
 
 **How to Use:**
-1. Open **Preferences → Wallpaper → Museums**.
-2. Expand a museum card.
-3. Use the **Map** link to "Plan a Visit" and explore the institution's location.
-4. (Optional) Check **"Download & Frame Mismatched Images"** to automatically salvage extreme portraits/landscapes for this specific museum by wrapping them in the Virtual Museum Frame.
-5. Toggle the collections you want and click **Apply**.
-
-#### Google Photos
- 
-Google Photos is for your personal memories. Spice uses the **Google Photos Picker API**, ensuring a high-privacy integration.
-
-**Why it's cool:**
-- **Manual Picker**: Instead of giving Spice access to your entire library, the browser-based Picker flow lets you hand-select exactly which albums or media items are available.
-- **Privacy First**: Spice never sees your credentials; authorization is handled securely through the official Google Auth flow in your default browser.
-- **High Resolution**: Images are downloaded at their original resolution (where supported) to ensure your memories look stunning on high-DPI displays.
-
-**How to Use:**
-1. Open **Preferences → Wallpaper → Personal → Google Photos**. (Note: May require beta allowlisting).
-2. Click **Connect to Google Photos**.
-3. In your browser, select the albums or specific photos you want to use.
-4. Back in Spice, toggle your Google Photos source and click **Apply**.
+1. Open **Preferences → Wallpaper → Personal → Google Photos**.
+2. Click **`Authorize Application`** to complete Google sign-in in your default browser and launch the Google Photos Picker.
+3. Select the photos you want to include, return to Spice, ensure your Google Photos collection is active, and click **Apply Changes**.
 
 ---
 
 ### Local Sources
- 
-Sometimes the best wallpapers are the ones you already own or have carefully curated into your favorites. These can be managed in the **Personal** sub-tab of the Spice Preferences.
+
+Manage offline personal archives and local directories under **Preferences → Wallpaper → Personal**.
 
 #### Local Favorites
-The "Favorites" provider is the heart of Spice's localized content. It acts as a persistent archive of images you've "loved" from other providers.
 
-**The "Killer" Features:**
-- **Persistent Storage**: When you favorite an image (via the Tray Menu or Keyboard Shortcut), Spice downloads a permanent copy to your local storage. Even if the original collection on Wallhaven or Pexels is deleted, your favorite remains.
-- **Auto-Syncing**: Your Favorites source is active by default. As soon as you "heart" an image, it's added to your rotation instantly.
-- **Deep Integration**: Favorited images preserve their original metadata, so you can still use the "Open in Browser" feature to visit the original source.
+*(Included in both Full Edition and Spice Lite)*
 
-**How to Use:**
-- **Adding**: Click the Heart icon in the tray menu or summon the Quick Bar, select your display (automatic on 1-display setups, or press `Tab` / `1`–`9` on multi-display setups), and tap **`↑`**.
-- **Managing**: Go to the **Personal** sub-tab to see your library. You can toggle your favorites on/off or clear your entire collection using the **Clear** button.
-- **Quick-Access**: Click the **"❤️ Personal Favorites"** name in the list to immediately open your local favorites folder in the OS file explorer.
+The **Favorites** provider is a permanent offline archive of wallpapers you have "hearted" from any source:
+- **Permanent Local Archive:** Favoriting an image (via **Tray → Add to Favorites**, Quick Bar **`↑`**, Ask Chilli *"favorite this"*, or MCP `favorite_wallpaper`) saves a lossless/raw copy of the original master file and its curatorial provenance locally. Even if an online post is later deleted, your favorite stays intact.
+- **Active by Default:** Listed under **Personal → Favorites** as **`Personal Collection`**. Uncheck its **Active** box and click **Apply Changes** if you want to keep saving favorites without mixing them into active rotation.
+- **Quick Folder Access & Management:** Click **`Personal Collection`** in the list to open your local Favorites directory directly in File Explorer or Finder. Remove individual wallpapers anytime via **Tray → Remove from Favorites** or Quick Bar **`↑`** while viewing the image.
 
 #### Local Folders
-Want to use your own photography or personal collection?
-1. Open **Preferences → Wallpaper → Personal**.
-2. Click **Add Folder** to select a directory on your computer using the native OS folder dialog.
-3. Spice will search for high-resolution images (`.jpg`, `.png`, `.webp`) and add them to your rotation.
-4. **AI-Curated Museum Packs (`(AI Added)`):** When you ask an MCP AI assistant to add a recurring classic-art or museum artist collection (e.g., *"Add Renoir paintings to my rotation"*), Spice curates compatible high-resolution artworks across open-access museums (Cleveland Museum of Art, SMK Denmark, Art Institute of Chicago) into a local folder with full curatorial metadata and museum framing, appearing right here as **`<Collection Name> (AI Added)`**. Deleting an `(AI Added)` folder removes its managed directory on disk without touching any of your personal folders.
-5. **Tip**: Click any folder name in the list to open that directory directly in your file explorer.
+
+*(Unlimited active folders in Full Edition; up to 1 active folder in Spice Lite)*
+
+1. Open **Preferences → Wallpaper → Personal → Local Folders**.
+2. Click **Add Folder** to pick any directory on your computer containing high-resolution `.jpg`, `.jpeg`, `.png`, or `.webp` images.
+3. **AI-Curated Museum Packs (`(AI Added)`):** *(Full Edition)* When you save a recurring classic-art or museum artist topic through **Ask Chilli** (`Shift+Enter` or *"add Renoir paintings to my rotation"*) or an **MCP** AI assistant (`add_wallpaper_query`), Spice curates compatible high-resolution artworks across open-access museums (Cleveland Museum of Art, SMK Denmark, Art Institute of Chicago) into a local folder complete with curatorial metadata (`By:` attribution and automatic museum framing), appearing right here as **`<Collection Name> (AI Added)`**. Deleting an `(AI Added)` entry cleans up its managed directory on disk without ever touching your personal photo folders.
+4. **Tip:** Click any folder name in the list to open that directory directly in File Explorer or Finder.
 
 ---
 
 ## Multi-Display Setup
 
-Spice fully supports any number of connected monitors. Each display is managed independently.
+Spice manages every connected monitor through its own independent background controller so rotation or 4K framing on one screen never blocks another.
 
 ### Automatic Detection
 
-When Spice starts, it detects all connected displays automatically. If you connect or disconnect a display while Spice is running:
-
-1. Open **Preferences → Wallpaper → General → Refresh Displays**, or
+Spice detects connected displays on launch and tracks hot-plug changes. You can also manually resynchronize displays anytime:
+1. Open **Preferences → Wallpaper → General → Actions → Refresh Displays**, or
 2. Summon the Quick Bar (**Tap `Left Ctrl + Left Alt`** on Windows / **`Option + Tab`** on macOS) and press **`Y`**.
 
 ### Per-Display Control
 
-- **Each display gets its own wallpaper queue.** Spice fetches from your active sources and distributes images across monitors.
-- **Pausing is per-display.** You can pause Display 2 while Display 1 keeps rotating.
-- **Favorites and Delete are per-display.** The action always applies to the wallpaper currently shown on the targeted display.
+- **Independent Queues & Cross-Screen Deduplication:** Each display maintains its own shuffle history while ensuring the exact same wallpaper isn't duplicated across two screens simultaneously when alternatives exist.
+- **Per-Display Pause, Favorite & Block:** Pausing Display 2 leaves Display 1 rotating normally, and Favoriting/Blocking applies solely to the targeted display.
+
+### Per-Display Source Pinning (Full Edition)
+
+Want panoramic landscapes on your ultrawide monitor, dark minimalist art on your laptop screen, and vertical paintings on a portrait display?
+
+- **In Preferences:** Whenever `2+` displays are connected (or a source was previously pinned to an external monitor), every museum collection, community search, and local folder row displays a compact **Displays** target button (defaulting to **All Displays**; hidden automatically on single-display setups when set to **All Displays**). Click it to assign that collection to one or more specific monitors by hardware name — Spice even remembers disconnected external monitors so your desk setup restores automatically when you dock.
+- **Via Ask Chilli or MCP:** Include a display target naturally (*"add cyberpunk wallpapers on display 1"*, or press **`Tab`** in Ask Chilli before hitting **`Shift + Enter`**), or call `manage_wallpaper_query` with `action: "set_displays"`.
 
 ### Tray Menu & Window Placement with Multiple Displays
 
-- **Hardware Display Names:** Spice automatically queries your display's hardware/localized name (e.g., *Display 1 (DELL U2723QE)*, *Display 2 (Built-in Retina Display)*) and displays it in the tray menu header, display submenus, and the **Tune Image** window title and subtitle.
-- **macOS Per-Screen Menu Bar:** When *"Displays have separate Spaces"* is enabled in macOS System Settings, clicking the Spice menu bar icon on any monitor controls **that specific monitor** directly at the top level of the menu.
-- **Windows / Single-Tray Submenus:** On Windows, **Display 1** (always your OS primary display) appears at the top level of the tray menu, and **Display 2, 3, …** each have their own **submenu** with identical controls.
-- **Active-Display Windows:** **Preferences**, **Tune Image**, and **About Spice** open centered on the display under your cursor rather than defaulting to Display 1.
+- **Hardware Display Names:** Spice queries each display's hardware/localized name (e.g., *Display 1 (DELL U2723QE)*, *Display 2 (Built-in Retina Display)*) across the tray menu, **Displays** pinning modal, and **Tune Image** popup.
+- **macOS Per-Screen Menu Bar + `All Displays`:** When *"Displays have separate Spaces"* is enabled in macOS System Settings, clicking the Spice icon on any monitor controls **that monitor** directly at the top level, paired with an **All Displays** submenu for synchronized actions.
+- **Windows Single-Tray Submenus + `All Displays`:** On Windows, **Display 1** (your OS primary display) appears at the top level, **Display 2, 3, …** each appear in their own submenu, and **All Displays** lets you advance, pause/resume, or shuffle every screen together.
+- **Active-Display Windows:** **Preferences**, **Tune Image**, **Ask Chilli**, and **About Spice** open centered on the display under your cursor rather than jumping back to Display 1.
 
 ### Stagger Setting
 
-With the **Stagger monitor changes** option enabled (recommended for 2+ displays), Spice introduces a random delay between each display's automatic rotation. This prevents all screens from flashing at the same moment, creating a more pleasant, natural feel.
+With **Stagger monitor changes** enabled (recommended for `2+` displays), Spice introduces a subtle random offset between each display's scheduled rotation so all screens don't flash at the exact same instant.
 
 ---
 
 ## Browser Extensions
- 
-The Spice Browser Extension is the ultimate companion for discovery. It bridges the gap between your web browser and your desktop, allowing you to sync new collections with zero configuration.
 
-### Why it's cool:
-- **LiveSync Discovery**: The extension is "alive." As you browse supported sites like Wallhaven or Pexels, it silently scans the page for compatible search and collection URLs.
-- **The Pulsing Signal**: When a valid source is found, the Spice icon in your toolbar will **pulse green**. This is your immediate visual signal that a "Masterpiece Collection" has been detected.
-- **One-Click Synchronization**: Clicking the extension opens a small popup where you can instantly add the discovered URL as a new Spice query. No copying, pasting, or manual setup required.
-- **Zero Privacy Sacrifice**: The extension communicates with Spice over a secure local WebSocket (`localhost`). Your browsing habits and selected images are never sent to a cloud server.
+The Spice Browser Extension lets you add high-resolution searches and collections from your browser straight into Spice with one click.
+
+### Key Capabilities
+- **LiveSync Discovery:** As you browse supported sites, the extension detects compatible search, category, and collection URLs and **pulses green** in your browser toolbar.
+- **One-Click Collection Sync:** Click the toolbar icon to send the discovered collection directly into Spice — no manual URL copying required.
+- **Strictly Local Bridge:** Communicates exclusively with your running desktop app over `127.0.0.1:49452`. Your browsing history never leaves your machine.
 
 ### Installation
-Spice is available for all major desktop browsers:
-- **Chrome / Edge / Brave**: Install from the [Chrome Web Store](https://chromewebstore.google.com).
-- **Firefox**: Install from [Firefox AMO](https://addons.mozilla.org).
-- **Safari (macOS)**:
-  - **Mac App Store (Spice Full Edition)**: Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**. *(If you previously installed the standalone `Spice Wallpaper Manager Extension.app` in v3.0, delete it from `/Applications` so Safari does not list duplicate extensions.)*
-  - **GitHub Releases (Spice Lite DMG)**: Included inside `Spice-Lite-<version>-macos-arm64.dmg` as **`Spice Wallpaper Manager Extension.app`**. Drag it into `/Applications`, open it once, and activate it in **Safari → Settings → Extensions**.
+- **Chrome / Edge / Brave:** Install from the [Chrome Web Store](https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb).
+- **Firefox:** Install from [Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/).
+- **Safari (macOS):**
+  - **Mac App Store (Spice Full Edition):** Bundled directly inside **Spice.app** — launch Spice once, then enable **Spice Wallpaper Manager** in **Safari → Settings → Extensions**. *(If you previously installed the standalone `Spice Wallpaper Manager Extension.app` in `v3.0`, delete it from `/Applications` so Safari does not list duplicate extensions.)*
+  - **GitHub Releases (Spice Lite DMG):** Included inside `Spice-Lite-<version>-macos-arm64.dmg` on [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) as **`Spice Wallpaper Manager Extension.app`**. Drag it into `/Applications`, open it once, and enable it in **Safari → Settings → Extensions**.
 
 ### Supported Sites
-The extension is pre-tuned for high-resolution discovery on:
-- **Wallhaven**: Search results, top lists, and personal favorites.
-- **Pexels**: Curated collections and modern photography searches.
-- **Wikimedia Commons**: Specific categories and MediaSearch topics.
+- **Wallhaven:** Search results, tag queries, top lists, and favorite collections.
+- **Pexels:** Curated photography collections and search topics *(Full Edition)*.
+- **Wikimedia Commons:** Categories, MediaSearch queries, and individual file pages.
 
-> **Pro Tip:** Keep Spice running in your system tray! The extension needs the desktop app to be open to receive its synchronization signals.
+> **Pro Tip:** Keep Spice running in your system tray or menu bar so the browser extension can connect to it immediately.
 
 ---
 
@@ -456,4 +516,3 @@ Point any Streamable-HTTP MCP client at your copied URL (`http://127.0.0.1:49453
 | `manage_wallpaper_query` | Enable, disable, pin to specific displays (`set_displays`), or remove a user-added query or `(AI Added)` local collection by `query_id` (built-in museum presets and managed collections are protected from deletion) |
 
 > **Example Prompts:** Try asking your MCP client *"Put a Renoir painting on Display 1 right now"* (one-shot museum lookup via `show_wallpaper_now` — favorite it if you want to keep it!), *"Add Renoir paintings to my rotation"* (curates a multi-museum `Renoir Paintings (AI Added)` Local Folder), *"I want to see only waterfalls, no people"*, *"Describe the painting currently on Display 2"*, or *"Check if the crop on Display 1 is cutting off the subject and adjust the anchor."*
-

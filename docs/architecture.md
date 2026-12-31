@@ -1,12 +1,7 @@
----
-layout: default
-title: Architecture
----
-
 # Spice Architecture Documentation
 
-> **Status**: Current as of v3.x
-> **Scope**: System design, data flow, and component roles
+> **Status**: Current as of `v3.1`
+> **Scope**: System design, data flow, capability interfaces, and component roles
 
 ## 1. Executive Summary
 
@@ -15,9 +10,10 @@ Spice is a cross-platform wallpaper rotation engine built as a modular plugin ap
 Key design principles:
 - **Actor Model**: Each monitor is an independent actor with its own state, shuffle deck, and command loop
 - **Pipeline Serialization**: Image ingestion from workers flows through a single goroutine, eliminating lock contention on the hot path
-- **Hexagonal Architecture**: All engine components (`pkg/wallpaper`, `pkg/api`, `pkg/i18n`, `util`, `pkg/curation`, providers) are 100% pure Go standard library with zero GUI dependencies, communicating via declarative UI schemas
-- **Resolution Buckets**: Images are indexed by resolution, enabling O(1) per-monitor image selection
-- **I18n Localization**: Pure Go OS locale detection (`go-locale`) delivering native UI strings across 12 languages via embedded JSON
+- **Hexagonal & Capability-Interface Architecture**: All inner-ring domain components (`pkg/wallpaper`, `pkg/askchilli`, `pkg/hotkey/core`, `pkg/api`, `pkg/i18n`, `util`, `pkg/curation`, `pkg/wallpaper/providers/*`) are 100% pure Go with zero Fyne imports and zero `switch providerID` branches, communicating via declarative UI schemas (`pkg/ui/schema`) and polymorphic provider capability interfaces (`pkg/provider`)
+- **Edition Policy (`Full` vs. `Lite`)**: Compile-time (`-tags lite`, `-tags msstore`, `-tags appstore`) and declarative `EditionPolicy` boundaries enforce Lite active-query quotas and omit heavy embedded AI weights cleanly without forks
+- **Resolution Buckets & `O(1)` Hot Path**: Images are indexed by `"WxH"` bucket and `idIndex` (`map[string]int`), enabling `O(1)` steady-state `Next`/`Prev` selection
+- **I18n & Multilingual NLU**: Pure Go OS locale detection (`go-locale`) delivering native UI strings and offline **Ask Chilli** natural-language understanding across **11 production languages** (`en`, `de`, `es`, `fr`, `it`, `ja`, `pt`, `ru`, `uk`, `zh`, `zh-Hant`; plus dev-only `pseudo.json`)
 
 ## 2. System Architecture (Plugin System)
 
@@ -125,12 +121,13 @@ Each physical monitor is managed by an autonomous **Actor** with its own gorouti
 
 The thread-safe data repository.
 
-- **Primary Data**: `[]provider.Image` (sequential access) + `idSet` (O(1) existence) + `pathSet` (O(1) MarkSeen by filepath)
+- **Primary Data**: `[]provider.Image` (sequential access) + `idSet` (`O(1)` existence) + `idIndex` (`O(1)` `GetByID` and per-display query filtering) + `pathSet` (`O(1)` `MarkSeen` by filepath)
 - **Resolution Buckets**: `map[string][]string` mapping `"WxH"` → list of compatible image IDs. Enables instant per-monitor image selection
-- **Persistence**: Debounced (2s) JSON writes using snapshot-under-RLock
-- **Writers**: Pipeline (hot path: `Add`, `MarkSeen`) and Plugin (admin: `Remove`, `Wipe`, `Sync`, `RemoveByQueryID`)
-- **FIFO Cache Management (`Sync`)**: The store enforces a global, user-configured cache size limit (e.g., 50 images). The `Sync` method acts as a strict **FIFO (First-In, First-Out)** queue. As the Pipeline downloads new images, they are appended to the `s.images` slice. During the nightly or periodic sync, if `len(s.images) > limit`, the Store slices off the *oldest* excess images from the front of the array and permanently deletes their physical `.jpg` files from disk via an asynchronous background job.
-	- **Architectural Rule**: Because the Store manages its own cache via FIFO truncation, **Providers must never randomly shuffle their returned API arrays.** Providers must return deterministic pages so the Store can predictably ingest the newest API items while deleting the oldest. The `MonitorController` manages all actual wallpaper shuffling for display.
+- **Granular Atomic Mutators**: Hot-path pipeline results land via `Add()`, while runtime state changes use narrow field mutators (`SetFavorited`, `SetTuningOptions`, `SetVirtualFramingFlags`, `SetDerivativePath`, `ClearDerivatives`) so concurrent operations never clobber `DerivativePaths`
+- **Container vs. Origin Provenance**: `provider.Image` tracks both container routing (`Provider`, `ID`, `SourceQueryID`) and upstream origin provenance (`SourceProvider`, `SourceID` → `EffectiveProvider()`, `EffectiveSourceID()`) so artworks saved into `Favorites` or `LocalFolder` `(AI Added)` museum packs retain museum framing, `By:` attribution, and bidirectional `AvoidSet` protection
+- **Persistence**: Debounced (`2s`) atomic JSON writes using deep-cloned snapshots under `RLock` (`saveMu` + `diskSaveMu`)
+- **Source-Balanced Quota Management (`Sync`)**: The store enforces the user-configured cache limit via `Sync`, evicting oldest excess entries fairly across active sources/collections according to `RotationBalanceMode` (while protecting currently displayed ephemeral one-shot wallpapers and tracking lightweight incompatible tombstones to prevent re-download loops).
+	- **Architectural Rule**: Because the Store relies on deterministic ingestion order, **Providers must never randomly shuffle their returned API arrays.** Providers return deterministic pages; `MonitorController` handles display shuffling.
 - **Master Preservation & Format-Preserving Derivatives**: When an image is downloaded, the untouched upstream bytes and original extension (`.jpg`, `.jpeg`, `.png`, `.webp`) are preserved as a "Master" file. When processing layers (`SmartImageProcessor` or `VirtualFramer`) crop or frame the image, the monitor-specific derivative preserves lossless `.png` Masters as lossless `.png` and encodes `.jpg` Masters at quality `95`—never downgrading lossless `.png` derivatives to `.jpg`.
 - **Processing Hash & Cache Invalidation**: The Store tracks a `targetFlags` map (the Processing Hash) consisting of all settings that alter image pixels (e.g., SmartFit, FaceCrop, Framing rules). When `Sync()` is called, if the current flags do not match the flags used when an image was cached, the Store automatically invalidates and deletes the stale derivative file. This forces the Pipeline to dynamically re-generate a fresh derivative from the preserved Master image using the new settings.
 
@@ -148,9 +145,10 @@ The background processing engine.
 Image fetching is triggered by monitors and throttled by the plugin:
 
 1. **MonitorController** detects starvation (bucket < 5 images) or cycle exhaustion (> 80% of shuffle list consumed)
-2. **`RequestFetch()`** (centralized gatekeeper) — anti-loop protection with cooldowns
-3. **`FetchNewImages()`** — iterates active queries, each tracking its own global `page` counter persisted to `query_pages.json`.
-4. **Safe Page Wrapping** — when a provider returns 0 results for page > 1, auto-resets to page 1.
+2. **`RequestFetch()`** (centralized gatekeeper) — debounces concurrent triggers and enforces `1m → 5m → 15m → 60m` progressive starvation backoff when upstream queries yield zero new compatible wallpapers (resetting immediately on config/query edits)
+3. **`ProviderCooldownTracker`** (`provider_cooldown.go`) — centralized engine-level circuit breaker (tunable via `tuning.json`) that cools down individual providers and drains queued dispatcher jobs on `429` or consecutive `401`/`403`/`5xx`/timeout failures
+4. **`FetchNewImages()`** — iterates effective active queries (`EditionPolicy`-aware), pushes down component-wise `(minW, minH)` search hints via `ResolutionAwareProvider.WithResolution`, and tracks per-query `page` counters persisted to `query_pages.json`
+5. **Safe Page Wrapping** — when a provider returns `0` results for `page > 1` with `err == nil`, auto-resets to page `1`
 
 #### The Museum Provider Overlapping Stride Architecture
 
@@ -271,10 +269,12 @@ When a query is deleted, a callback chain fires: `Config.onQueryRemoved` → `st
 
 ### 7.3 Provider Categorization
 
-Providers are categorized by `provider.ProviderType` for UI placement:
-- **TypeMuseum**: Institutional Open-Access collections (The Met, Art Institute of Chicago, Cleveland Museum of Art, Rijksmuseum, SMK, National Palace Museum, J. Paul Getty Museum). "Museums" tab
-- **TypeCommunity**: Community/curated search APIs (Wallhaven, Pexels, Wikimedia Commons). "Community" tab
-- **TypePersonal**: Personal libraries and local storage (Google Photos, Local Folders, Favorites). "Personal" tab
+Providers are categorized by `provider.ProviderType` for UI placement (**12 active providers** in production):
+- **TypeMuseum**: 6 active institutional Open-Access collections (*The Met*, *Art Institute of Chicago*, *Cleveland Museum of Art*, *Rijksmuseum*, *Statens Museum for Kunst*, *J. Paul Getty Museum*; *National Palace Museum* is present in `providers/npm/` as `.disabled`). Placed under the **Museums** tab.
+- **TypeCommunity**: 3 community/search APIs (*Wallhaven*, *Pexels*, *Wikimedia Commons*). Placed under the **Community** tab.
+- **TypePersonal**: 3 personal libraries and local storage (*Google Photos*, *Local Folders*, *Favorites*). Placed under the **Personal** tab.
+
+Providers optionally implement narrow **Capability Interfaces** in `pkg/provider/provider.go` (`CatalogSearchProvider`, `SearchQueryProvider`, `ExclusionQueryProvider`, `ResolutionAwareProvider`, `PacedProvider`, `Syncer`, `RemoteConfigSyncer`, `ThumbnailProvider`, `GalleryProvider`) so Ask Chilli, MCP, and the core fetch engine dispatch polymorphically with zero hardcoded provider switches.
 
 ### 7.4 Smart Fit — Image Processing Pipeline
 
@@ -305,7 +305,7 @@ graph TD
     I --> Out
 ```
 
-**Key design insight 1 (Virtual Framing)**: The `VirtualFramer` sits completely in front of the `SmartImageProcessor`. If an image has extreme aspect ratios but framing is enabled, the pipeline rescues it using a Sentinel Error (`ErrRequiresVirtualFraming`), skipping the crop logic entirely and rendering a blurred museum matting around the untouched artwork.
+**Key design insight 1 (Virtual Framing & 5 Gallery Styles)**: The `VirtualFramer` sits in front of `SmartImageProcessor`. When an image fails aspect-ratio gates (never `"insufficient size"`, as Spice never upscales) and framing is active (*Balanced*, *Aggressive*, per-museum *Display as Framed Gallery*, or manual override), compatibility checks return `ErrRequiresVirtualFraming`, routing the uncropped artwork into one of **5 period/medium-aware procedural gallery frame styles** on an algorithmic or neutral gallery wall. *(Separately, **Focus Mode** temporarily swaps all connected displays to a clean slate canvas without altering user pause or rotation state.)*
 
 **Key design insight 2 (Crop Strategies)**: All cropping strategies converge on `smartPanAndResize()`, which takes a center point and crops the largest possible region matching the target aspect ratio around that point. Face detection and smartcrop are **completely separate paths** — they never interact. This design makes extending the crop logic (e.g., user crop anchors) trivial: any new strategy just provides a center point.
 
@@ -369,9 +369,13 @@ Spice features a robust **Curation Engine** (`pkg/curation/manager.go`) that man
 | **Scheduler** | `pkg/wallpaper/scheduler.go` | Nightly maintenance, refresh cycles |
 | **ActivityGate** | `pkg/wallpaper/activity_gate.go` | Automatic game/fullscreen/battery suppression engine |
 | **Activity** | `pkg/activity/activity.go` | Pure OS fullscreen, process allowlist, battery & GPU 3D load detection |
-| **Hotkey Core** | `pkg/hotkey/core/{controller,gate,hudrender,keymap}` | Pure-Go Quick Bar HUD state machine, `LeftModGate`, 4-zone vector pill renderer, and keymap |
+| **Hotkey Core** | `pkg/hotkey/core/{controller,gate,hudrender,keymap}` | Pure-Go Quick Bar HUD state machine, `LeftModGate`, 4-zone vector pill renderer (with progressive 15-use label graduation), and keymap |
 | **Hotkey Native** | `pkg/hotkey/native/{windows,darwin,linux}` | Dedicated Win32 `THREAD_PRIORITY_ABOVE_NORMAL` Raw Input/Layered HUD & lock-free macOS Carbon/NSPanel adapters |
-| **MCP Server** | `pkg/api/mcp*.go` & `pkg/wallpaper/mcp_*.go` | Opt-in stateless Streamable-HTTP MCP server, capability-based search routing, one-shot museum preview, and `(AI Added)` packs |
+| **Ask Chilli NLU** | `pkg/askchilli/` & `asset/askchilli_model_*.go` | 11-language offline Stage-1 Hassil FST + Concept-to-English FSTs & Stage-2 pure-Go Hugot INT8 `bge-micro-v2` semantic router (`!lite`) |
+| **Ask Chilli UI** | `ui/chillihost/`, `ui/chillirender/`, `pkg/ui/fontstack/` | Native borderless Spotlight glass window, vector pill/Answer Drawer renderer, and shared multi-script font fallback stack |
+| **Edition Policy** | `pkg/wallpaper/edition_policy.go` | Full Edition vs. Spice Lite capability flags and active-query quota enforcement |
+| **Cooldowns** | `pkg/wallpaper/provider_cooldown.go` | Centralized `ProviderCooldownTracker` circuit breaker & queue drainer |
+| **MCP Server** | `pkg/api/mcp*.go` & `pkg/wallpaper/mcp_*.go` | Opt-in stateless Streamable-HTTP MCP server (`49453`), capability-based search routing, one-shot museum preview, and `(AI Added)` packs |
 | **Schema** | `pkg/ui/schema/schema.go` | PORT: Framework-agnostic UI contract |
 | **Settings** | `pkg/ui/setting/setting_manager.go` | PORT: SettingsManager interface |
 | **Engine** | `ui/settings_manager.go` | ADAPTER: Fyne rendering engine |

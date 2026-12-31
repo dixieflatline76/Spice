@@ -4,10 +4,14 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>User Guide - Spice 🌶️</title>
+    <meta name="description" content="Complete user guide for Spice Wallpaper Manager on macOS and Windows: Floating Quick Bar, Ask Chilli offline Spotlight, Virtual Museum Framing, 12 wallpaper sources, Per-Display Pinning, and MCP setup.">
     <link rel="canonical" href="https://spicebox.dev/user_guide.html">
+    <link rel="icon" type="image/png" href="images/favicon.png">
     <link rel="stylesheet" href="index.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@15.0.7/marked.min.js"></script>
     <style>
         .guide-layout { display: flex; gap: 2rem; align-items: flex-start; max-width: 1200px; margin: 0 auto; padding-top: 120px; padding-bottom: 100px; padding-left: 20px; padding-right: 20px;}
         .toc-sidebar { width: 300px; position: sticky; top: 120px; padding: 2rem; border-radius: 24px; max-height: calc(100vh - 140px); overflow-y: auto; }
@@ -33,12 +37,15 @@
         a { color: var(--accent-color); text-decoration: none; }
         a:hover { text-decoration: underline; }
         code { background: rgba(0, 0, 0, 0.3); padding: 0.2rem 0.4rem; border-radius: 6px; font-family: monospace; color: var(--text-primary); font-size: 0.9em; }
-        blockquote { border-left: 4px solid var(--accent-color); margin: 1.5rem 0; padding-left: 1rem; color: var(--text-secondary); font-style: italic; background: rgba(255, 77, 0, 0.05); padding: 1rem;}
+        pre { background: rgba(0, 0, 0, 0.35); padding: 1rem 1.2rem; border-radius: 12px; overflow-x: auto; margin-bottom: 1.5rem; }
+        pre code { background: transparent; padding: 0; }
+        blockquote { border-left: 4px solid var(--accent-color); margin: 1.5rem 0; color: var(--text-secondary); font-style: italic; background: rgba(255, 77, 0, 0.05); padding: 1rem; }
         table { width: 100%; border-collapse: collapse; margin: 1.5rem 0; }
-        th, td { border: 1px solid rgba(255,255,255,0.1); padding: 0.75rem; text-align: left; color: var(--text-secondary); }
+        th, td { border: 1px solid rgba(255,255,255,0.1); padding: 0.75rem; text-align: left; color: var(--text-secondary); vertical-align: top; }
         th { background: rgba(255,255,255,0.05); color: var(--text-primary); }
-        
-        #markdown-content { display: none; } /* Hide until loaded */
+        hr { border: 0; border-top: 1px solid rgba(255,255,255,0.08); margin: 2rem 0; }
+
+        #markdown-content { display: none; }
         .loading { text-align: center; color: var(--text-secondary); padding: 3rem; }
     </style>
 </head>
@@ -62,74 +69,93 @@
         </aside>
 
         <div class="content-card glass">
-            
             <div id="loading" class="loading">Fetching the latest User Guide...</div>
             <div id="markdown-content"></div>
-
         </div>
     </main>
 
     <footer>
-        <p>© 2026 Spice Project. Premium desktop curation.</p>
+        <p>© 2026 Spice Project. <a href="user_guide.html" style="color: #ff4d00; font-weight: 600;">User Guide</a> · <a href="support.html" style="color: #ff4d00; font-weight: 600;">Support</a> · <a href="privacy.html" style="color: #ff4d00; font-weight: 600;">Privacy</a> · <a href="terms.html" style="color: #ff4d00; font-weight: 600;">Terms</a> · <a href="https://youtube.com/@dixieflatline76" style="color: #ff4d00; font-weight: 600;" target="_blank" rel="noopener noreferrer">YouTube</a> · <a href="https://github.com/dixieflatline76/Spice" style="color: #ff4d00; font-weight: 600;" target="_blank" rel="noopener noreferrer">GitHub</a></p>
     </footer>
 
     <script>
+        function createGitHubSlugger() {
+            const slugCounts = Object.create(null);
+            return function githubSlug(rawText) {
+                const base = rawText
+                    .toLowerCase()
+                    .trim()
+                    .replace(/[^\w\s-]/g, '')
+                    .replace(/ /g, '-');
+                const count = slugCounts[base] || 0;
+                slugCounts[base] = count + 1;
+                return count === 0 ? base : `${base}-${count}`;
+            };
+        }
+
         async function loadDocumentation() {
             try {
-                // Fetch the raw markdown directly from the docs folder
                 const response = await fetch('docs/user_guide.md');
                 if (!response.ok) {
                     throw new Error('Failed to load documentation');
                 }
                 const markdown = await response.text();
-                
-                // Configure marked.js to allow GitHub-Flavored Markdown
+
                 marked.setOptions({
                     gfm: true,
-                    breaks: true,
-                    headerIds: true
+                    breaks: true
                 });
-                
-                // Parse and inject
-                document.getElementById('markdown-content').innerHTML = marked.parse(markdown);
+
+                const container = document.getElementById('markdown-content');
+                container.innerHTML = marked.parse(markdown);
                 document.getElementById('loading').style.display = 'none';
-                document.getElementById('markdown-content').style.display = 'block';
-                
+                container.style.display = 'block';
+
+                const slugify = createGitHubSlugger();
+                const allHeadings = container.querySelectorAll('h1, h2, h3, h4');
+                allHeadings.forEach(heading => {
+                    if (!heading.id) {
+                        heading.id = slugify(heading.textContent);
+                    }
+                });
+
                 const tocSidebar = document.getElementById('toc-sidebar');
                 const tocLinks = document.getElementById('toc-links');
-                const headings = document.getElementById('markdown-content').querySelectorAll('h2, h3, h4');
-                
-                if (headings.length > 0) {
+                const tocHeadings = container.querySelectorAll('h2, h3, h4');
+
+                if (tocHeadings.length > 0) {
                     tocSidebar.style.display = 'block';
-                    headings.forEach(heading => {
-                        if (heading.textContent.trim() === 'Table of Contents') return;
-                        
-                        if (!heading.id) {
-                            heading.id = heading.textContent.toLowerCase().trim().replace(/[\s\W-]+/g, '-').replace(/^-|-$/g, '');
-                        }
-                        
+                    tocHeadings.forEach(heading => {
+                        if (heading.id === 'table-of-contents') return;
+
                         const a = document.createElement('a');
                         a.href = '#' + heading.id;
-                        
+
                         let shortText = heading.textContent;
                         if (shortText.includes(' — ')) {
                             shortText = shortText.split(' — ')[0];
                         }
                         shortText = shortText.replace('Preferences: ', '');
                         a.textContent = shortText;
-                        
+
                         a.className = 'toc-' + heading.tagName.toLowerCase();
                         tocLinks.appendChild(a);
                     });
                 }
-                
+
+                // If page loaded with a #hash, scroll smoothly after async markdown render
+                if (window.location.hash) {
+                    const target = document.getElementById(window.location.hash.slice(1));
+                    if (target) {
+                        target.scrollIntoView();
+                    }
+                }
             } catch (err) {
                 document.getElementById('loading').innerHTML = 'Error loading documentation. Please view it directly on <a href="https://github.com/dixieflatline76/Spice/blob/main/docs/user_guide.md">GitHub</a>.';
                 console.error(err);
             }
         }
-        
-        // Execute on load
+
         loadDocumentation();
     </script>
 </body>

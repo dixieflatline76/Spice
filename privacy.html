@@ -4,18 +4,26 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Privacy Policy - Spice 🌶️</title>
+    <meta name="description" content="Privacy Policy for Spice Wallpaper Manager and the Spice Browser Extension (Chrome, Firefox, Safari) — 100% local-first desktop operation, offline Ask Chilli AI, and Google API Services Limited Use compliance.">
     <link rel="canonical" href="https://spicebox.dev/privacy.html">
+    <link rel="icon" type="image/png" href="images/favicon.png">
     <link rel="stylesheet" href="index.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
     <style>
-        .content-page { padding-top: 120px; max-width: 800px; margin: 0 auto 100px; }
+        .content-page { padding-top: 120px; max-width: 860px; margin: 0 auto 100px; padding-left: 20px; padding-right: 20px; }
         .content-card { padding: 3rem; border-radius: 24px; line-height: 1.8; }
-        h1 { margin-bottom: 2rem; font-size: 2.5rem; }
-        h2 { margin: 2rem 0 1rem; color: var(--accent-color); font-size: 1.4rem; }
+        h1 { margin-bottom: 1rem; font-size: 2.5rem; }
+        h2 { margin: 2.2rem 0 1rem; color: var(--accent-color); font-size: 1.45rem; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 0.4rem; }
+        h3 { margin: 1.5rem 0 0.6rem; color: var(--text-primary); font-size: 1.15rem; }
         p { margin-bottom: 1rem; color: var(--text-secondary); }
-        ul { margin-bottom: 1.5rem; padding-left: 1.5rem; color: var(--text-secondary); }
+        ul, ol { margin-bottom: 1.5rem; padding-left: 1.5rem; color: var(--text-secondary); }
         li { margin-bottom: 0.5rem; }
         strong { color: var(--text-primary); }
+        a.inline-link { color: var(--accent-color); font-weight: 600; }
+        a.inline-link:hover { text-decoration: underline; }
+        code { background: rgba(0, 0, 0, 0.35); padding: 0.15rem 0.4rem; border-radius: 6px; font-family: monospace; color: var(--text-primary); font-size: 0.9em; }
     </style>
 </head>
 <body>
@@ -34,31 +42,87 @@
     <main class="content-page">
         <div class="content-card glass">
             <h1>Privacy Policy</h1>
-            <p><strong>Effective Date:</strong> March 15, 2026</p>
+            <p><strong>Effective Date:</strong> December 31, 2026</p>
 
             <h2>Introduction</h2>
-            <p>This Privacy Policy describes how the <strong>Spice Wallpaper Manager</strong> and the <strong>Spice Wallpaper Manager Extension</strong> handle your information. We are committed to protecting your privacy and ensuring your data remains under your control.</p>
+            <p>This Privacy Policy describes how <strong>Spice Wallpaper Manager</strong> (including <strong>Spice Full Edition</strong> and <strong>Spice Lite</strong>, collectively the &ldquo;Application&rdquo;) and the <strong>Spice Wallpaper Manager Extension</strong> for Chrome, Firefox, and Safari (the &ldquo;Extension&rdquo;) handle your information. We are committed to protecting your privacy and ensuring that your data remains strictly under your control.</p>
 
             <h2>Data Collection and Usage</h2>
+
+            <h3>1. No Personal Identifiable Information (PII)</h3>
+            <p>We <strong>do not</strong> collect, store, or transmit any personally identifiable information (PII) such as your name, email address, physical address, or phone number, and the Application includes <strong>zero</strong> analytics SDKs, crash telemetry beacons, or advertising trackers.</p>
+
+            <h3>2. Local-Only Operation (No Central Server)</h3>
+            <p>Spice is a <strong>100% client-side application</strong>. We do not operate a central backend server.</p>
             <ul>
-                <li><strong>No Personal Identifiable Information (PII):</strong> We do not collect names, emails, or addresses.</li>
-                <li><strong>Local-Only Operation:</strong> Spice is a 100% client-side application. No central servers are used to store your data, and the opt-in MCP server (disabled by default) runs strictly locally on your machine or private LAN.</li>
-                <li><strong>Google Photos:</strong> We only access the photos you explicitly select via the Google Photos Picker. References are stored strictly on your local machine.</li>
+                <li><strong>Spice Wallpaper Manager (Desktop App):</strong> Stores your wallpaper configuration, rotation history, favorites, and cached image derivatives locally on your computer's file system. API keys and OAuth tokens are stored locally using your operating system's native credential store (macOS Keychain or Windows Credential Manager).</li>
+                <li><strong>Spice Wallpaper Manager Extension (Chrome, Firefox &amp; Safari):</strong> Communicates <strong>only</strong> with the locally running Desktop App via a local loopback connection (<code>127.0.0.1:49452</code> / <code>localhost</code>).</li>
+                <li><strong>Opt-In MCP Server (Full Edition):</strong> Disabled by default. When explicitly enabled by you in <em>Preferences → App → AI &amp; MCP</em>, it listens locally on <code>127.0.0.1:49453</code> (or on your private LAN / Tailscale interface if you explicitly select Local Network mode) so your own AI clients can control Spice directly with zero cloud relay or telemetry.</li>
+                <li><strong>No Remote Storage:</strong> Because we operate no central server, we have no technical means to collect, view, or store your personal configurations, prompts, or selected images remotely.</li>
             </ul>
 
-            <h2>No Data Sharing</h2>
-            <p>We do not sell, trade, or share your data with third parties. All your configurations stay on your personal device.</p>
+            <h3>3. On-Device AI — Ask Chilli Spotlight (100% Offline)</h3>
+            <p>In <strong>Spice Full Edition</strong>, the built-in <strong>Ask Chilli</strong> natural-language command bar runs <strong>100% offline on your device</strong>:</p>
+            <ul>
+                <li><strong>Local Execution Only:</strong> Every prompt you type into Ask Chilli is parsed locally in memory using a compiled finite-state grammar and an embedded on-device semantic model (<code>bge-micro-v2</code> ONNX).</li>
+                <li><strong>Zero Cloud LLM Calls:</strong> Ask Chilli never sends your text prompts, display names, or desktop metadata to OpenAI, Google, Anthropic, or any external AI server.</li>
+                <li><strong>Search Queries Only When Requested:</strong> Network requests occur only when your command asks Spice to fetch matching wallpapers from one of Spice's supported wallpaper or open-access museum catalogs (see Section 6).</li>
+            </ul>
+
+            <h3>4. Website Content and Web History (Browser Extensions Only)</h3>
+            <p>The Extension (on Chrome/Chromium browsers, Firefox, and Safari on macOS) requests permission to read the URL of your active browser tab (<code>activeTab</code> or supported host permissions) for the sole purpose of:</p>
+            <ol>
+                <li><strong>Detection:</strong> Identifying locally whether you are currently viewing a compatible wallpaper search, category, or collection page on a supported site (Wallhaven, Pexels, or Wikimedia Commons).</li>
+                <li><strong>Functionality:</strong> Enabling the one-click <strong>&ldquo;Add to Spice&rdquo;</strong> action to send that specific collection URL to your locally running Desktop App.</li>
+            </ol>
+            <p><strong>Crucially:</strong></p>
+            <ul>
+                <li>All URL pattern matching occurs locally inside your browser.</li>
+                <li>Browsing history and tab URLs are <strong>never</strong> transmitted to us or to any third-party analytics service.</li>
+                <li>A URL is sent to your local Spice Desktop App (<code>127.0.0.1:49452</code>) <strong>only</strong> when you explicitly click the Extension action to add it.</li>
+            </ul>
+
+            <h3>5. Google Photos API Data (Photos Picker API)</h3>
+            <p>In <strong>Spice Full Edition</strong>, the Application uses the <strong>Google Photos Picker API</strong> to let you display your own selected photos as desktop wallpapers:</p>
+            <ul>
+                <li><strong>Selective Access:</strong> We only access the specific media items that you explicitly pick inside Google's official browser-based Picker dialog. Spice never requests or receives read access to your entire Google Photos library.</li>
+                <li><strong>Storage:</strong> Spice stores local references and downloaded image copies strictly on your personal computer's local file system so they can be fitted and applied to your displays.</li>
+                <li><strong>Usage:</strong> Your Google Photos data is used solely to provide wallpaper rotation and framing on your local machine.</li>
+                <li><strong>Data Retention:</strong> Because Spice operates entirely on your local device, we never retain Google user data on any remote server or database. Local references and cached files remain on your device only for as long as you keep Google Photos active in your wallpaper rotation.</li>
+                <li><strong>Data Deletion:</strong> You have complete control over deletion at any time — unauthorize or remove Google Photos in <em>Preferences → Wallpaper → Personal → Google Photos</em>, clear the wallpaper cache in <em>Preferences → Wallpaper → General → Actions</em>, or uninstall the Application to permanently delete all local copies and credentials.</li>
+                <li><strong>Limited Use Disclosure:</strong> Spice's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy" class="inline-link" target="_blank" rel="noopener noreferrer">Google API Services User Data Policy</a>, including the Limited Use requirements.</li>
+            </ul>
+
+            <h3>6. Other Third-Party Content Providers</h3>
+            <p>The Application connects directly from your device to third-party wallpaper and open-access museum providers (<strong>Wallhaven</strong>, <strong>Pexels</strong>, <strong>Wikimedia Commons</strong>, <strong>The Metropolitan Museum of Art</strong>, <strong>Art Institute of Chicago</strong>, <strong>Cleveland Museum of Art</strong>, <strong>Rijksmuseum</strong>, <strong>Statens Museum for Kunst</strong>, and the <strong>J. Paul Getty Museum</strong>) to search and download images <em>at your request</em> (as well as GitHub when checking for optional Museum Collection OTA curation updates or standalone Lite version updates).</p>
+            <ul>
+                <li>Standard HTTP requests made directly from your computer to those services expose your IP address and request parameters to the respective provider under standard internet protocols.</li>
+                <li>Each third-party service is governed by its own terms and privacy policy.</li>
+            </ul>
+
+            <h2>Data Selling and Sharing</h2>
+            <p>We <strong>do not</strong> sell, rent, trade, or share personal data or Google User Data with third parties, nor is any user data ever used for advertising, profiling, or external AI model training.</p>
+
+            <h2>Data Security</h2>
+            <p>Sensitive API keys and OAuth tokens are stored in your operating system's native encrypted credential vault (macOS Keychain / Windows Credential Manager), and local extension communication is restricted to loopback (<code>127.0.0.1</code>). Because all application state resides on your device, protecting your user account and computer also protects your local Spice data.</p>
 
             <h2>Source-Available Transparency</h2>
-            <p>Spice is source-available on GitHub. You can review our full source code and automated build logs to verify our security and privacy guarantees.</p>
+            <p>Spice is source-available so you can verify these guarantees directly:</p>
+            <ul>
+                <li><strong>Source Code:</strong> Inspect the full codebase on <a href="https://github.com/dixieflatline76/Spice" class="inline-link" target="_blank" rel="noopener noreferrer">GitHub</a>.</li>
+                <li><strong>Automated Builds:</strong> Official releases are built through automated GitHub Actions workflows, with SHA-256 checksums published for standalone artifacts.</li>
+            </ul>
 
-            <h2>Contact</h2>
-            <p>If you have questions, please contact karl.kwong@gmail.com</p>
+            <h2>Changes to This Policy</h2>
+            <p>We may update this Privacy Policy from time to time to reflect new features or compliance requirements. Updates will be posted on this page with a revised Effective Date.</p>
+
+            <h2>Contact Us</h2>
+            <p>If you have any questions about this Privacy Policy, please contact: <a href="mailto:karl.kwong@gmail.com" class="inline-link">karl.kwong@gmail.com</a></p>
         </div>
     </main>
 
     <footer>
-        <p>© 2026 Spice Project. Privacy first.</p>
+        <p>© 2026 Spice Project. <a href="user_guide.html" style="color: #ff4d00; font-weight: 600;">User Guide</a> · <a href="support.html" style="color: #ff4d00; font-weight: 600;">Support</a> · <a href="privacy.html" style="color: #ff4d00; font-weight: 600;">Privacy</a> · <a href="terms.html" style="color: #ff4d00; font-weight: 600;">Terms</a> · <a href="https://youtube.com/@dixieflatline76" style="color: #ff4d00; font-weight: 600;" target="_blank" rel="noopener noreferrer">YouTube</a> · <a href="https://github.com/dixieflatline76/Spice" style="color: #ff4d00; font-weight: 600;" target="_blank" rel="noopener noreferrer">GitHub</a></p>
     </footer>
 </body>
 </html>

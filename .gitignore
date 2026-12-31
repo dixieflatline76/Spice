@@ -38,6 +38,7 @@ coverage*
 !index.html
 !privacy.html
 !support.html
+!terms.html
 !user_guide.html
 !extension/*.html
 !asset/galleries/**/*.html

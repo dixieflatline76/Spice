@@ -1,30 +1,26 @@
-# Contributing to Spice
+# Feedback, Issues & Source-Available Policy
 
-First off, thank you for considering contributing to Spice! It's people like you that make Spice such a great tool.
+Thank you for your interest in **Spice**!
 
-## Code of Conduct
+## Why Spice Is Source-Available
 
-By participating in this project, you agree to abide by the same respectful and professional standards expected in all open-source communities.
+**Spice Wallpaper Manager** is a commercially maintained application (**Spice Full Edition** on the Mac App Store and Microsoft Store, alongside the free **Spice Lite** macOS build). We publish the full repository under the [**PolyForm Noncommercial License 1.0.0**](LICENSE) for **local-first privacy and security transparency** — so anyone can verify how Spice handles local files, OS credentials, offline on-device AI (**Ask Chilli**), and third-party APIs, or study the architecture for personal noncommercial use.
 
-## How Can I Contribute?
+## How You Can Help (GitHub Issues Welcome)
 
-### Reporting Bugs
-Before creating bug reports, please check the [existing issues](https://github.com/dixieflatline76/Spice/issues) to see if the problem has already been reported.
+We actively welcome community feedback through [GitHub Issues](https://github.com/dixieflatline76/Spice/issues/new/choose):
 
-When you are creating a bug report, please include as many details as possible (Windows or macOS version, display setup, hardware, and Spice version).
+- **Bug Reports:** Share your OS version, Spice edition/version, display topology, and reproduction steps (see [support.md](support.md)).
+- **Museum & Feature Suggestions:** Propose new Open-Access museum collections, curated tours, or UX improvements.
+- **Translation & Documentation Feedback:** Spot an awkward phrasing in one of Spice's 11 languages or a typo in the [User Guide](docs/user_guide.md)? Open an issue with the suggested wording and we will update it directly.
+- **Security Reports:** Please report security issues privately per [SECURITY.md](SECURITY.md).
 
-### Suggesting Enhancements
-Feature requests are welcome! Please open an issue using the "Feature Request" template.
+## Pull Request Policy (No External Code PRs)
 
-### Pull Requests
-- Fill in the Pull Request template.
-- Ensure all tests pass (`make test`).
-- Follow the existing code style.
-- Include unit tests for new functionality.
+Because Spice is a solo-maintained commercial product distributed on the Apple Mac App Store and Microsoft Store under a source-available license, **we do not accept external code pull requests**.
 
-## License
-By contributing, you agree that your contributions will be licensed under the project's **PolyForm Noncommercial License 1.0.0**.
+Please open a [GitHub Issue](https://github.com/dixieflatline76/Spice/issues/new/choose) rather than submitting a PR — this keeps copyright and Store licensing clean and ensures you never spend time writing code we cannot merge.
 
 ---
 
-*Spice is a labor of love by Karl Kwong.*
+*Spice is maintained by Karl Kwong.*

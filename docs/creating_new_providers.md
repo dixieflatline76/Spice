@@ -1,208 +1,176 @@
 # How to Create a New Image Provider
 
-A deep-dive technical guide for implementing new image sources in Spice.
+A technical guide for implementing new image sources in Spice `v3.x`.
 
-### Prerequisites — Recommended Reading Order
+### Recommended Reading Order
 
-Before starting, familiarize yourself with these documents in order:
+1. **This guide** — `ImageProvider` contract, capability interfaces, declarative UI schemas, and `Apply Changes` lifecycle.
+2. [**`architecture.md`**](architecture.md) — Ingestion pipeline, `ImageStore`, and `MonitorController` actors.
+3. [**`internal_developer_context.md`**](internal_developer_context.md) — Lock hierarchy, golden engine rules, and i18n constraints.
+4. [**`creating_new_museum_providers.md`**](creating_new_museum_providers.md) — Additional curation and framing conventions for open-access cultural institutions.
 
-1.  **This document** — The primary provider creation guide (interface, settings, Apply lifecycle).
-2.  **`architecture.md` §3–4** — The pipeline, store, and actor model your provider plugs into.
-3.  **`internal_developer_context.md` §1–4** — Concurrency model, existing provider deep-dives, and the extension guide.
-4.  **`creating_new_museum_providers.md`** — Only if building a cultural institution provider.
+---
 
-## 1. Provider Architecture & Purpose
+## 1. Provider Architecture & Policy-Free Boundary
 
-**The "Why"**: Spice is designed so that the core engine (`store.go`, `pipeline.go`, `monitor_controller.go`) never has to know about the specifics of an image API. The general purpose of a *Provider* is to act as a **dumb, stateless bridge** between a remote API (or local filesystem) and Spice's ingestion pipeline. 
-A provider's only job is to translate user settings into a deterministic list of image metadata. It does not shuffle, it does not manage its own disk cache, and it does not draw its own UI. This strict separation of concerns is what allows Spice to run 15 different image sources simultaneously without turning the core logic into spaghetti.
+Spice's core engine (`store.go`, `pipeline.go`, `monitor_controller.go`), natural-language Spotlight (**Ask Chilli**), and **MCP Server** never hardcode `switch providerID` branches. Instead, each provider lives in `pkg/wallpaper/providers/<name>/` as a **100% Fyne-free, policy-free catalog adapter**:
 
-Spice uses a **Registry Pattern** to decouple providers. Providers are standalone packages in `pkg/wallpaper/providers/<name>`.
+- **Zero Fyne Imports:** Providers return pure-Go `*schema.PanelSchema` structs (`pkg/ui/schema`) and raw `[]byte` embedded icons.
+- **Zero Display or Aspect-Ratio Filtering:** Providers must **never** filter results by aspect ratio, orientation, or monitor dimensions — `SmartImageProcessor` and `VirtualFramer` evaluate compatibility per connected display downstream.
+- **Zero Shuffling:** Providers return deterministic pages; `MonitorController` handles display shuffling.
 
 ### Directory Structure
 
 ```text
-pkg/wallpaper/providers/bing/
-├── bing.go         # Implementation & Registration
-├── const.go        # Constants (API URL, Regex)
-└── bing_test.go    # Unit Tests
+pkg/wallpaper/providers/example/
+├── example.go       # ImageProvider + optional capability interfaces + init() registration
+├── const.go         # Base URLs, URL regexes (<Name>URLRegexp for browser extension sync)
+├── icon.png         # 64x64px embedded PNG icon (//go:embed icon.png)
+└── example_test.go  # Hermetic offline unit tests (httptest.NewServer)
 ```
 
-## 2. Interface Contract (`pkg/provider.ImageProvider`)
+---
 
-You must implement the following 6 methods.
+## 2. Core Interface Contract (`provider.ImageProvider`)
 
-### 2.1 Core Logic
+Every provider implements the 13-method `provider.ImageProvider` interface in `pkg/provider/provider.go`:
 
-* **`Name() string`**:
-  * **Purpose**: Internal ID used for config keys and logging.
-  * **Format**: PascalCase, unique (e.g., "Bing").
+```go
+type ImageProvider interface {
+    // --- Identity & Display ---
+    ID() string                   // Stable, non-localized internal ID (e.g., "Pexels"). NEVER change once shipped.
+    Name() string                 // Localized full name, e.g., i18n.T("Pexels")
+    Title() string                // Concise display title for tray menus & accordion headers
+    GetProviderIcon() interface{} // Raw []byte (//go:embed icon.png), theme icon key string, or nil (NEVER a Fyne type!)
 
-* **`Title() string`**:
-  * **Purpose**: User-facing display name.
-  * **Format**: Short, Title Case (e.g., "Bing Daily").
+    // --- Provider Metadata ---
+    Type() ProviderType                   // provider.TypeCommunity, provider.TypePersonal, or provider.TypeMuseum
+    GetAttributionType() AttributionType  // provider.AttributionBy ("By: ...") or provider.AttributionIn ("In: ...")
+    HomeURL() string                      // Canonical website URL
+    SupportsUserQueries() bool            // true if users can add custom searches/URLs; false for curated-only museums
 
-* **`Type() ProviderType`**:
-  * **Purpose**: Categorizes the provider for the Tabbed UI.
-  * **Returns**: One of `provider.TypeOnline` (Pexels, Wallhaven), `provider.TypeLocal` (Filesystem), or `provider.TypeAI` (Generative).
+    // --- Core Capabilities ---
+    ParseURL(webURL string) (string, error)
+    FetchImages(ctx context.Context, apiURL string, page int) ([]Image, error)
+    EnrichImage(ctx context.Context, img Image) (Image, error)
 
-* **`ParseURL(webURL string) (string, error)`**:
-  * **Input**: A URL copied from the browser (e.g., `bing.com/images/search?q=foo`).
-  * **Output**: A clean API-ready string (e.g., `search:foo`) or the input if it's already compliant.
-  * **Validation**: Use your `const.go` regex here to reject invalid domains.
+    // --- Declarative UI ---
+    CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema
+    CreateQueryPanel(sm setting.SettingsManager, pendingUrl string) *schema.PanelSchema
+}
+```
 
-* **`FetchImages(ctx context.Context, apiURL string, page int) ([]Image, error)`**:
-  * **Context**: Must respect `ctx.Done()` for cancellation.
-  * **Pagination**: `page` is 1-indexed. If the API uses offsets, calculate `offset = (page-1) * limit`.
-  * **Returns**: A slice of `provider.Image`.
-  * **Critical**: Map the API response fields to `Image` struct fields (`Path`, `ID`, `Attribution`, `ViewURL`).
+### Key Implementation Notes
 
-* **`EnrichImage(ctx, img) (Image, error)`**:
-  * **Purpose**: Called *after* download if metadata is missing.
-  * **Usage**: Some search APIs don't return high-res URLs or file types. Use this to perform a secondary fetch (e.g., HEAD request or scraping) to fill in `FileType`, `Path`, etc.
-  * **Safe Default**: If your API provides everything in `FetchImages`, just return `img, nil`.
+- **`GetProviderIcon() interface{}`**: Use `//go:embed icon.png` into `var iconBytes []byte` and return `iconBytes` directly. Both `ui/settings_manager.go` and the tray adapter turn `[]byte` into framework resources in the outer ring — keeping your provider package 100% pure Go.
+- **`FetchImages(ctx, apiURL, page)`**: `page` is `1`-indexed. Respect `ctx.Done()`. Return raw provider-local IDs (e.g. `"12345"`) — the ingestion middleware automatically namespaces them to `"<ProviderID>_12345"` before storing and strips the prefix before calling `EnrichImage`.
+- **`EnrichImage(ctx, img)`**: Optional lazy metadata hook invoked right before downloading an image. If `FetchImages` already populated `Path`, `ViewURL`, `Attribution`, `Title`, `Artist`, and `Tags`, simply return `img, nil`.
 
-### 2.2 Advanced Interfaces (Optional but Recommended)
+---
 
-* **`provider.PacedProvider`**:
-  * **Purpose**: Prevents rate limits (429s) when processing many images concurrently.
-  * **Methods**:
-    * `GetAPIPacing() time.Duration`: Enforces a minimum delay between metadata/enrichment API calls.
-    * `GetProcessPacing() time.Duration`: Enforces a minimum delay between actual media file downloads.
-  * **Mechanics**: The overarching `downloader` pipeline runs 16 concurrent generic workers. If this interface is omitted, jobs are immediately piped to workers at maximum concurrency. If implemented, a central **Fair Bouncer Dispatcher** meticulously spaces out jobs *before* handing them to the workers. This eliminates head-of-line (HOL) blocking and guarantees the provider's API limits are respected without stalling the rest of the application.
+## 3. Optional Capability Interfaces (`pkg/provider/provider.go`)
 
-* **`provider.CustomClientProvider`**:
-  * **Purpose**: Inject a heavily customized HTTP client.
-  * **Methods**: `GetClient() *http.Client`
-  * **Mechanics**: Use this to enforce transport-layer restrictions that `PacedProvider` alone cannot handle. For example, building a custom `http.RoundTripper` that implements a **Global Circuit Breaker** to instantly halt all downloads across all workers if an HTTP 429 response is encountered (e.g., used by Wikimedia).
+Implement any subset of these narrow interfaces to opt into engine, Ask Chilli, and MCP capabilities with zero core-engine edits:
 
-### 2.3 UI Integration (Schema-Based)
+| Capability Interface | Purpose |
+| :--- | :--- |
+| **`CatalogSearchProvider`** | Enables **Ask Chilli** (`Enter` one-shot & `(AI Added)` packs) and **MCP** (`show_wallpaper_now` / `add_wallpaper_query`) to route natural-language searches or pasted URLs to your provider via `QueryAliases()`, `IsSearchReady()`, `MatchesQueryURL()`, `MatchesNativeSyntax()`, `SupportsQueryStyle(style)`, and `BuildSearchQuery(req)`. |
+| **`SearchQueryProvider`** | Extends `CatalogSearchProvider` with `SupportsPersistedSearchQueries() bool` for providers that save recurring live search queries in `Config.Queries` (e.g., Wallhaven, Pexels, Wikimedia). |
+| **`ExclusionQueryProvider`** | Extends `SearchQueryProvider` with `BuildSearchQueryWithExclusions(req, exclude)` for search backends supporting native negative tag exclusion (e.g., Wallhaven `-people`). |
+| **`ResolutionAwareProvider`** | `WithResolution(apiURL, minW, minH) string` — pushes component-wise minimum display dimensions into search query URLs in `fetch_logic.go` (never called on Master download URLs). |
+| **`PacedProvider`** | `GetAPIPacing()` and `GetProcessPacing()` — spaces out requests in the fair-queuing `Dispatcher` before jobs reach the worker pool (`min(max(2, NumCPU/4), 4)` workers). |
+| **`HeaderProvider` / `CustomClientProvider`** | Supplies custom download HTTP headers (`GetDownloadHeaders()`) or a specialized `*http.Client` (`GetClient()`). Note: Spice's engine already provides centralized `429`/`5xx`/auth circuit breaking via `ProviderCooldownTracker` (`provider_cooldown.go`), so providers do not need bespoke circuit breakers. |
+| **`Syncer` / `RemoteConfigSyncer`** | Automated account synchronization (e.g., Wallhaven managed collections) or nightly remote catalog refresh. |
+| **`ThumbnailProvider` / `GalleryProvider`** | Batch thumbnail resolution and static HTML Offline Salon Gallery generation for curated museum collections. |
 
-Spice uses a **Hexagonal Architecture** for settings UI. Providers never import Fyne directly. Instead, they return pure Go `*schema.PanelSchema` structs, and the rendering engine (`ui/settings_manager.go`) handles all framework-specific logic.
+---
 
-* **`CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema`**:
-  * **Purpose**: Declares the "General" tab for your provider (API Keys, toggles, buttons).
-  * **Returns**: A `*schema.PanelSchema` containing `SectionSchema` groups with `ItemSchema` elements.
-  * **Critical**: Must NOT import `fyne.io/*`. Return schema structs only.
+## 4. Declarative Settings & Query Panels (`pkg/ui/schema`)
 
-* **`CreateQueryPanel(sm setting.SettingsManager, pendingURL string) *schema.PanelSchema`**:
-  * **Purpose**: Declares the image source management panel.
-  * **Returns**: A `*schema.PanelSchema` typically containing a `QueryListItem` and optionally an `AddQueryConfig`.
+All domain state and persistence mutations (`Add*`, `Remove*`, `Enable*`, `Disable*`, `Get*`, `Set*`) belong on `*wallpaper.Config` (`pkg/wallpaper/config.go`). Your provider UI methods simply map `*Config` getters and handlers onto pure-Go `schema.*` structs.
 
-* **`GetProviderIcon() interface{}`**:
-  * **Purpose**: 64x64px icon for Tray Menu and Settings Headers.
-  * **Implementation**: Use `fyne.NewStaticResource("Name", []byte{...})`. This is the **only** method that returns a Fyne type (via `interface{}`), since icons are inherently platform-specific resources.
+### 4.1 Available Schema Items
 
-## 3. Configuration & Settings Logic (Declarative Schema)
+| Schema Type | Use For | Persistence Model |
+| :--- | :--- | :--- |
+| `schema.SecretItem` | API keys & credentials (`OnVerify` with `10s` timeout + `OnClear`) | Transactional (immediate on Verify / Clear) |
+| `schema.OAuthPickerItem` | Browser OAuth + media picker flow (e.g., Google Photos) | Transactional |
+| `schema.BoolItem` | Checkboxes / toggles (`ApplyFunc`, `NeedsRefresh`) | Staged via **Apply Changes** |
+| `schema.TextItem` | Text or numeric (`IsNumeric: true`) inputs with `Validator` | Staged via **Apply Changes** |
+| `schema.SelectItem` | Dropdowns (`Options` wrapped in `i18n.T(...)`) | Staged via **Apply Changes** |
+| `schema.SliderItem` | Stepped numeric sliders | Staged via **Apply Changes** |
+| `schema.DisplayTargetItem` | Per-collection display pinning (`All Displays` or `#1..#N`) | Staged via **Apply Changes** |
+| `schema.QueryListItem` | Interactive collection list (`Add New Collection`, toggle, delete, per-display pin) | Immediate row actions (quota-aware in Spice Lite) |
+| `schema.FolderPickerItem` | Native OS folder picker | Immediate |
+| `schema.AppPickerItem` | Native executable/app list picker | Staged via **Apply Changes** |
+| `schema.ButtonItem` / `AsyncButtonItem` / `ConfirmButtonItem` | Action buttons, background tasks, and destructive confirmations | Action callback |
+| `schema.HyperlinkItem` / `schema.LabelItem` | External links and descriptive copy | Read-only |
 
-**The "Why" (Hexagonal Architecture)**: Spice's UI is built on Fyne, but Fyne is heavily tied to the host OS graphics layer. If providers imported Fyne directly to draw their settings tabs, the entire provider layer would become untestable without a running X11/Wayland/Windows graphics context. 
-To solve this, Spice uses a **Hexagonal Architecture**. Providers are 100% UI-framework agnostic. They define what their settings should look like using pure Go structs (`schema.PanelSchema`), and a central rendering engine (`ui/settings_manager.go`) translates that schema into actual Fyne widgets. This makes provider code entirely unit-testable and decouples our core logic from our chosen GUI toolkit.
+> **Never Mix Double-Persistence:** Staged items (`BoolItem`, `TextItem`, `SelectItem`, `SliderItem`) must **only** mutate `Config` inside `ApplyFunc` when the user clicks **Apply Changes**. Set `NeedsRefresh: true` whenever changing the setting requires invalidating cached derivatives or fetching new images (`RefreshImagesAndPulse`).
 
-Do **NOT** modify the global `Config` struct. Use the `wallpaper.Preferences` / `config.Preferences` interface for storage and `schema.*` types for UI declaration.
+### 4.2 Example: Settings + Query Panels
 
-### 3.1 Settings Panel (`CreateSettingsPanel`)
-
-Build a `*schema.PanelSchema` composed of `SectionSchema` groups and `ItemSchema` elements:
-
-**Available Schema Types**:
-
-| Schema Type | Use For |
-|:---|:---|
-| `schema.SecretItem` | API Keys, Credentials (Transactional verify/clear pattern) |
-| `schema.TextItem` | Text entries with validation and debounce |
-| `schema.BoolItem` | Checkboxes / toggles |
-| `schema.SelectItem` | Dropdowns |
-| `schema.ButtonItem` | Action buttons |
-| `schema.AsyncButtonItem` | Background task buttons with loading state |
-| `schema.OAuthPickerItem` | OAuth Connect buttons with status |
-| `schema.FolderPickerItem` | Directory selectors |
-
-### 3.2 UI Refresh & Cache Invalidation
-
-When building your schemas, pay attention to the `NeedsRefresh` boolean on `ItemSchema`:
-
-* **What it does:** Setting `NeedsRefresh: true` tells the central UI manager that modifying this setting significantly alters the current wallpaper state.
-* **The `ApplyFunc` Lifecycle:** When a user changes a setting, your `ApplyFunc` is called to save the new value. If `NeedsRefresh` is true, Spice subsequently fires a global `RefreshImagesAndPulse()` event.
-* **Cache Invalidation:** During this refresh event, the `ImageStore` reconciles its derivative cache against a global **Processing Hash** (a map of boolean flags representing the current SmartFit, Cropping, and Framing settings). 
-* **The Result:** Any cached derivative images (e.g., `1920x1080.jpg`) whose original processing hash no longer matches the active application settings will be **instantly invalidated and deleted**. The pipeline will then seamlessly rebuild fresh derivatives from the preserved master files using the new settings, and immediately redraw the monitor wallpapers.
-* **Rule of Thumb:** If your setting changes how an image is *fetched* (e.g., changing search sort order) or how an image is *processed* (e.g., enabling Face Crop), you MUST set `NeedsRefresh: true`.
-| `schema.ConfirmButtonItem` | Buttons requiring user confirmation |
-| `schema.HyperlinkItem` | Clickable URLs |
-| `schema.LabelItem` | Static text or descriptions |
-
-> [!TIP]
-> **Dynamic UI Dependencies**
-> All schema items support `VisibleIf func() bool` and `EnabledIf func() bool` closures. Use these to dynamically hide or disable dependent settings based on the state of other config values (e.g., hiding a "Sub-setting" if the "Master Toggle" is disabled).
-
-**Example** (Pexels API Key):
 ```go
 func (p *Provider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
     return &schema.PanelSchema{
         Sections: []schema.SectionSchema{
             {
-                Title: i18n.T("Pexels Settings"),
+                Title: i18n.T("Authentication"),
                 Items: []schema.ItemSchema{
                     schema.SecretItem{
-                        Name:         "pexelsAPIKey",
-                        Label:        i18n.T("pexels API Key:"),
-                        Help:         i18n.T("Enter your Pexels API key."),
-                        InitialValue: p.cfg.GetPexelsAPIKey(),
-                        OnVerify: func(key string) error {
-                            return p.verifyAPIKey(key)
-                        },
-                        OnClear: func() {
-                            p.cfg.ClearPexelsAPIKey()
-                        },
+                        Name:         "exampleAPIKey",
+                        Label:        i18n.T("API Key:"),
+                        Help:         i18n.T("Enter your API key."),
+                        InitialValue: p.cfg.GetExampleAPIKey(),
+                        OnVerify:     p.verifyAPIKey, // Uses context.WithTimeout(ctx, 10*time.Second)
+                        OnClear:      p.cfg.ClearExampleAPIKey,
                     },
                 },
             },
         },
     }
 }
-```
 
-### 3.2 Query Panel (`CreateQueryPanel`)
-
-Constructs the image source list. Use `schema.QueryListItem` for the interactive list, and `schema.AddQueryConfig` for the add-query modal.
-
-**Pattern**:
-
-1. Filter `p.cfg.Queries` by `q.Provider == p.ID()`.
-2. Return a `schema.QueryListItem` with pure functions for enable/disable/remove.
-3. For user-queryable providers, include a `schema.ButtonItem` that calls `sm.ShowAddQueryDialog()`.
-
-```go
 func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingURL string) *schema.PanelSchema {
     return &schema.PanelSchema{
         Sections: []schema.SectionSchema{
             {
-                Title: i18n.T("Queries"),
+                Title: i18n.T("Collections"),
                 Items: []schema.ItemSchema{
                     schema.QueryListItem{
-                        ID: "myProviderQueries",
+                        ID: "exampleQueries",
                         GetQueries: func() []schema.Query {
-                            var queries []schema.Query
-                            for _, q := range p.cfg.GetMyProviderQueries() {
-                                queries = append(queries, schema.Query{
-                                    ID: q.ID, URL: q.URL,
-                                    Description: q.Description,
-                                    Active: q.Active, Managed: q.Managed,
+                            raw := p.cfg.GetQueriesByProvider(p.ID())
+                            out := make([]schema.Query, 0, len(raw))
+                            for _, q := range raw {
+                                out = append(out, schema.Query{
+                                    ID:             q.ID,
+                                    URL:            q.URL,
+                                    Description:    q.Description,
+                                    Active:         q.Active,
+                                    Managed:        q.Managed,
+                                    TargetMonitors: q.TargetMonitors,
                                 })
                             }
-                            return queries
+                            return out
                         },
-                        EnableQuery:  func(id string) error { return p.cfg.EnableQuery(id) },
-                        DisableQuery: func(id string) error { return p.cfg.DisableQuery(id) },
-                        RemoveQuery:  func(id string) error { return p.cfg.RemoveQuery(id) },
+                        EnableQuery:  p.cfg.EnableQuery,
+                        DisableQuery: p.cfg.DisableQuery,
+                        RemoveQuery:  p.cfg.RemoveQuery,
                     },
                     schema.ButtonItem{
-                        Name:       "addQuery",
-                        ButtonText: i18n.T("Add Query"),
+                        Name:       "addExampleCollection",
+                        ButtonText: i18n.T("Add New Collection"),
                         OnPressed: func() {
                             sm.ShowAddQueryDialog(schema.AddQueryConfig{
-                                Title:          i18n.T("Add Query"),
-                                URLPlaceholder: "Search term or URL",
-                                AddHandler: func(desc, url string, active bool) (string, error) {
-                                    return p.cfg.AddMyProviderQuery(desc, url, active)
+                                Title:          i18n.T("Add New Collection"),
+                                URLPlaceholder: i18n.T("Paste search or collection URL"),
+                                AddHandler: func(desc, rawURL string, active bool) (string, error) {
+                                    apiURL, err := p.ParseURL(rawURL)
+                                    if err != nil {
+                                        return "", err
+                                    }
+                                    return p.cfg.AddProviderQuery(p.ID(), desc, apiURL, active)
                                 },
                             }, pendingURL, "", func() { sm.RefreshUI() })
                         },
@@ -214,201 +182,28 @@ func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, pendingURL strin
 }
 ```
 
-## 4. The "Apply" Lifecycle (Schema-Driven)
+> **Automatic Display Pinning & Edition Policy:** `PrefsPanelBuilder.buildProviderContent` (`pkg/wallpaper/ui_builder.go`) automatically attaches per-display pinning (`GetDisplays`, `GetTargetMonitors`, `SetTargetMonitors`) in Full Edition and active-query quota caps (`ApplyEditionQuotaToPanel`) in Spice Lite onto every `schema.QueryListItem`.
 
-Spice uses a **Strict Deferred-Save Model**. Changes made in the UI must NOT be saved immediately to disk. They are queued and only committed when the user clicks "Apply".
+---
 
-### 4.1 How It Works (Automatic)
+## 5. Deterministic Pagination Rule (Never Shuffle in Providers)
 
-When using schema types, the rendering engine (`RenderSchema`) handles the entire lifecycle for you:
+1. **Deterministic Ordering:** Always pass the `1`-indexed `page` parameter straight to the upstream API's native pagination (`page` or `offset = (page-1)*limit`) and return items in deterministic order.
+2. **Safe Page Wrapping:** When the upstream API reaches the end of results (`len(images) == 0` with `err == nil` on `page > 1`), return `nil, nil` — `fetch_logic.go` automatically wraps the query's page counter back to Page 1. Never return `nil, nil` on transient HTTP errors (return the `error` so page counters are preserved and `ProviderCooldownTracker` can back off cleanly).
+3. **No Unbounded In-Memory Caches:** Do not slurp entire remote catalogs into unbounded Go maps.
 
-1.  **Seed**: Automatically seeds the baseline value from `InitialValue`.
-2.  **Monitor**: Automatically compares the live widget state against the baseline.
-3.  **Queue**: When a value differs from baseline, your `ApplyFunc` is queued.
-4.  **Apply**: Executes all queued `ApplyFunc` callbacks and promotes "Live" to "Baseline".
+---
 
-**You just declare the schema — the engine does the rest.** No manual `SeedBaseline`, `SetSettingChangedCallback`, or `GetCheckAndEnableApplyFunc` calls needed for standard settings.
+## 6. Automated Registration, Disabling & Browser Extension Sync
 
-### 4.2 Manual Registry (Advanced — Museum Collections)
+1. **Register in `init()`:** Call `wallpaper.RegisterProvider(NewProvider)` inside your package's `init()` and run `go generate ./...` (or `make generate`), which updates `cmd/spice/zz_generated_providers.go`.
+2. **Edition Policy Check:** Review `pkg/wallpaper/edition_policy.go` to decide whether the new provider is unlocked in Spice Lite or restricted/quota-capped to Full Edition.
+3. **Temporarily Disabling a Provider:** Place an empty `.disabled` file in `pkg/wallpaper/providers/<name>/.disabled` and re-run `go generate ./...` (for example, `pkg/wallpaper/providers/npm/.disabled`).
+4. **Browser Extension LiveSync:** To let the Chrome, Firefox, and Safari extensions auto-detect your provider's URLs, export `<Name>URLRegexp` in `pkg/wallpaper/providers/<name>/const.go` and run `make sync-extension`.
 
-For curated fixed lists (like museum collections rendered as `schema.BoolItem`), you declare them as normal `BoolItem` elements with `ApplyFunc`. The engine handles dirty tracking automatically:
+---
 
-```go
-schema.BoolItem{
-    Name:         "collection_asian_art",
-    Label:        i18n.T("Arts of Asia"),
-    InitialValue: isActive,
-    ApplyFunc: func(on bool) {
-        if on { p.cfg.EnableQuery(id) } else { p.cfg.DisableQuery(id) }
-    },
-    NeedsRefresh: true,
-}
-```
+## 7. Localization (`11` Languages) & Hermetic Testing
 
-### 4.3 The Transactional Exception (Credentials)
-
-**Sensitive Credentials** (API Keys, Usernames) use `schema.SecretItem`, which bypasses the deferred model:
-
-1.  **Declare**: Set `OnVerify` (network check) and `OnClear` (reset) functions.
-2.  **Engine Handles**: The rendering engine manages the full state machine — verify button, loading state, field locking, error display, and baseline seeding.
-3.  **Timeouts**: `OnVerify` should use `context.WithTimeout` (10s) internally.
-4.  **No Manual Wiring**: Unlike the old pattern, you don't need to call `sm.SeedBaseline()`, `sm.CommitSetting()`, or `sm.RefreshUI()` — the engine does it.
-
-## 5. Pagination & The FIFO Cache Rule (ZERO SHUFFLING)
-
-<AI_AGENT_INSTRUCTION>
-**CRITICAL**: You MUST NEVER shuffle the array of IDs returned by an API inside the provider. The provider's ONLY job is to return a stable, deterministic, paginated list. Shuffling is strictly handled downstream by the `MonitorController` display actor.
-</AI_AGENT_INSTRUCTION>
-
-### 5.1 The `store.go` FIFO Queue
-Spice manages its downloaded images using a global, user-configured cache limit (e.g., 50 images) implemented in `pkg/wallpaper/store.go`. 
-The `Sync()` method acts as a strict **FIFO (First-In, First-Out)** queue:
-1. As the provider returns pages, new images are downloaded and appended to the store's list.
-2. During the nightly or periodic sync, if the total number of images exceeds the cache limit (e.g., `len(images) > 50`), `store.go` slices off the *oldest* excess images from the front of the array and permanently deletes them from disk.
-
-### 5.2 Why Providers Must Never Shuffle
-Because `store.go` relies on a deterministic FIFO queue, **if a provider shuffles its return array**, it breaks the queue. `store.go` will see a different list of active IDs every time it syncs, causing it to thrash—randomly pruning and deleting images from the user's hard drive because it thinks the "active" items have changed.
-
-### 5.3 Memory Leak Warning (No Memory-Based Pagination)
-Do not fetch the entire collection upfront, cram it into an unbounded `map[string][]int` cache in the provider, and then drip-feed it locally. This causes permanent memory leaks. You must use the remote API's native pagination parameters (e.g., `limit` and `offset` or `page`) directly inside `FetchImages()`.
-
-## 6. ID Namespacing (Automatic)
-
-To prevent ID collisions across providers (e.g., Pexels and Wallhaven both using numeric IDs), Spice applies a **transparent namespacing middleware**.
-
-*   **How it works**: When `FetchImages` returns images with IDs like `123`, the pipeline automatically prefixes them as `YourProvider_123` before storing.
-*   **Transparency**: Your provider code never sees the prefix. `EnrichImage` receives the raw ID (`123`), and the pipeline re-applies the namespace after enrichment.
-*   **You do nothing**: This is handled entirely by the pipeline. Just return clean, provider-native IDs from your methods.
-
-For full details, see `architecture.md` §3.12.
-
-## 7. Registration (Automated)
- 
- Spice uses a code generation tool (`cmd/util/gen_providers`) to automatically register all providers found in `pkg/wallpaper/providers/`.
- 
- ### 7.1 The Logic
- 
- 1.  **Auto-Discovery**: The tool scans the `providers/` directory for subdirectories.
- 2.  **Generation**: It creates `cmd/spice/zz_generated_providers.go`, which contains the necessary `_` imports to trigger the `init()` functions of your providers.
- 3.  **Build Integration**: The generation runs automatically via `go generate` (called by `make build` or `make run`).
- 
- ### 7.2 Disabling a Provider
- 
- To temporarily disable a provider without deleting the code:
- 
- 1.  Create an empty file named `.disabled` inside the provider's directory (e.g., `pkg/wallpaper/providers/myprovider/.disabled`).
- 2.  Run `go generate ./...` (or `make gen`).
- 3.  The tool will skip this directory when generating `zz_generated_providers.go`, effectively compiling it out of the final binary.
- 
- ### 7.3 Manual imports (Legacy/Debug)
- 
- You do **not** need to manually edit `cmd/spice/main.go` anymore. The `//go:generate` directive at the top of `main.go` handles this.
-
-
-## 8. Internationalization (i18n) Best Practices
-
-All user-facing strings in your provider **must** use the `i18n` package. This includes settings labels, validation errors, descriptions, button text, and tray menu items.
-
-### 8.1 Usage
-
-```go
-import "github.com/dixieflatline76/Spice/v3/pkg/i18n"
-
-// Simple string
-label := i18n.T("My Provider Settings")
-
-// Templated string
-status := i18n.Tf("Downloading {{.Count}} images", map[string]any{"Count": len(images)})
-```
-
-### 8.2 After Adding New Strings
-
-Whenever you add new `i18n.T("...")` calls to your provider, you must run the extraction tool:
-
-```bash
-make gen-i18n
-```
-
-This command parses the Go AST, automatically extracts the new english strings, inserts them into `en.json`, and propagates them as placeholder keys across all other language files (`pkg/i18n/translations/*.json`). You (or the localization team) then must translate the new values in each respective JSON file.
-
-### 8.3 Legitimately Identical Strings (Proper Nouns)
-
-Release builds gate on `make check-i18n`, which will **block the CI/PR** if any strings in foreign language files are exactly identical to their English counterparts (as this usually implies an untranslated placeholder). 
-
-However, many strings—especially Proper Nouns, museum names, and geographic locations—are legitimately identical across languages (e.g., "The Getty", "Los Angeles, CA, USA").
-
-If you encounter CI failures for these strings:
-1. Open `cmd/util/gen_i18n/main.go`.
-2. Add your string to the `allowIdenticalToEnglish` map.
-3. This bypasses the strict translation check for that specific key.
-
-### 8.4 Dynamic Keys
-
-If your provider selects translation keys at runtime via a variable (e.g. iterating over a JSON object), the AST parser will not see them. Add these keys to the `dynamicI18nKeys` list in `cmd/util/gen_i18n/main.go` to prevent the CI checker from flagging them as "stale" keys.
-
-For full details, see `internal_developer_context.md` §9.
-
-## 9. Testing
-
-* **Unit**: Test `ParseURL` with table-driven tests.
-* **Integration**: Mock the `http.Client` or usage `httptest.Server` to test `FetchImages` without real network calls.
-* **UI**: UI testing is optional but recommended if complex.
-
-## 10. Browser Extension Integration
-
-If your provider supports "copy-pasting" URLs from the browser (like Wallhaven or Pexels), you can integrate with the Spice Safari/Chrome extension.
-
-1.  **Define Regex**: In your `pkg/wallpaper/providers/<name>/const.go`, define a constant for your URL pattern.
-    *   Naming Convention: ` <Name>URLRegexp` (e.g., `BingURLRegexp`).
-    *   Value: A regex string matching the URLs you want to intercept (e.g., `^https://bing.com/images/.*`).
-
-2.  **Enable Discovery**:
-    *   Ensure your provider is imported in `cmd/spice/main.go` (e.g., `_ "github.com/.../providers/bing"`).
-    *   The build tool ` cmd/util/sync_regex` will automatically parse `main.go`, find your enabled provider, and extract the regex from your `const.go` to inject it into the extension's `background.js`.
-
-3.  **Manual Sync**: If you need to force a sync during development, run:
-    ```bash
-    make sync-extension
-    ```
-
-
-## 11. Rate Limiting — Decision Tree
-
-Spice has three distinct rate limiting mechanisms. Choose based on your API's behavior:
-
-| Scenario | Mechanism | What to Implement |
-| :--- | :--- | :--- |
-| **Standard API limits** (e.g., 45 RPM) | **`PacedProvider`** | Return appropriate `time.Duration` from `GetAPIPacing()` and `GetProcessPacing()`. The Fair Bouncer Dispatcher spaces out jobs automatically. |
-| **Aggressive 429 responses** (e.g., Wikimedia) | **`CustomClientProvider`** + Circuit Breaker | Return a custom `*http.Client` with a `RoundTripper` that implements a global circuit breaker. Halts all workers instantly on 429. |
-| **Fragile / slow APIs** (e.g., Museum endpoints) | **`errgroup` + manual delays** | Use `errgroup.SetLimit(N)` for concurrency caps and/or `time.Sleep` between batches. Consider a `sync.Mutex`-based `RoundTripper` for strict serialization. |
-
-**Rules of Thumb:**
-*   If your API publishes a rate limit (e.g., "45 requests per minute"), use `PacedProvider`. It's the simplest.
-*   If your API aggressively returns HTTP 429 and bans repeat offenders, use `CustomClientProvider` with a circuit breaker transport.
-*   If your API is undocumented or fragile (common with museum/institutional APIs), be conservative — use `errgroup` with a low limit (3–5) and manual sleep between requests.
-*   **Never** rely on the 16 generic pipeline workers for pacing — they execute immediately. All pacing must happen upstream.
-
-## 12. The Museum Template (v1.6+)
-
-For cultural institutions (Museums, Archives), Spice provides a standardized "Evangelist" UI template designed to drive engagement rather than just utility.
-
-### 12.1 Core Components (`pkg/ui/schema/museum.go`)
-
-*   **Header**: Use `schema.CreateMuseumSettingsPanel(cfg, openURL)`.
-    *   **Config**: `schema.MuseumSettingsConfig{ ID, Title, Location, LicenseURL, Description, MapQuery, WebsiteURL, DonateURL }`
-    *   **Features**:
-        *   **"Plan a Visit" Button**: Automatically renders with a map pin icon, linking to Google Maps.
-        *   **"Visit Website" / "Donate" Buttons**: Standard action buttons for engagement.
-        *   **Clickable License**: Supports explicit licensing links (e.g., CC0) in the header metadata.
-        *   **Romance Copy**: Supports long-form, evocative descriptions via `LabelItem` with `ImportanceLow`.
-
-### 12.2 Collections as Tours
-Instead of raw database categories, frame collections as curated experiences:
-*   **Bad**: "Department 1", "Asian Art".
-*   **Good**: "Director's Cut", "Arts of Asia", "The Impressionist Era".
-
-### 12.3 Interaction Model
-*   **Fixed List**: Use `schema.BoolItem` elements for collections. The engine renders them as checkboxes with automatic dirty tracking.
-*   **No Delete**: Unlike generic queries, these are permanent fixtures of the provider.
-*   **Toggle Logic**: Map `ApplyFunc` directly to `cfg.EnableQuery` / `cfg.DisableQuery`.
-
+- **i18n (`11` Production Languages):** Wrap every user-visible string in static `i18n.T("...")` or `i18n.Tf("...", map[string]any{...})`, run `make gen-i18n`, populate translations across all files in `pkg/i18n/translations/*.json` (allowlisting legitimate proper nouns in `allowIdenticalToEnglish` in `cmd/util/gen_i18n/main.go`), and verify `make check-i18n`.
+- **Hermetic Offline Tests (`>= 90%` Coverage):** Test `ParseURL`, `FetchImages`, `EnrichImage`, capability interface methods, and UI panel schemas using `httptest.NewServer` (never hit live external servers in default unit tests; gate any optional live smoke test with `if os.Getenv("SPICE_LIVE_TESTS") == "" { t.Skip(...) }`).
