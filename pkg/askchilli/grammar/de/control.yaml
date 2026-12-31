@@ -194,8 +194,11 @@ intents:
           - "von wem ist (<this_obj> [<wp_noun>] | dieses bild | dieses gemälde) [<on_target>]"
           - "wie heißt (<this_obj> [<wp_noun>] | dieses bild | dieses gemälde) [<on_target>]"
           - "was (läuft | ist | wird angezeigt) [<on_target>]"
+          - "(welches | welcher | was für ein) <wp_noun> (ist | läuft | wird angezeigt) [gerade] [<on_target>]"
           - "was sehe ich [gerade] [<on_target>]"
-          - "(bildinfo | bildinformationen | details | metadaten) [<on_target>]"
+          - "(erzähl | erzähle | sag) [mir] [mehr | etwas | ein bisschen [mehr] | alles] über ([das | dieses | mein | den] <wp_noun> | <this_obj>) [<on_target>]"
+          - "was (kannst du [mir] | weißt du) über ([das | dieses | mein | den] <wp_noun> | <this_obj>) [sagen | erzählen] [<on_target>]"
+          - "[gib mir | zeig mir] [mehr] (infos | informationen | bildinfo | bildinformationen | details | hintergrundinfos | metadaten) [(zu | über) ([das | dieses | mein] <wp_noun> | <this_obj>)] [<on_target>]"
 
   RotationStatus:
     data:

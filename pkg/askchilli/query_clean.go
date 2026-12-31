@@ -229,10 +229,12 @@ func stripConversationalWrappers(s string, localeCode string) string {
 		return ""
 	}
 	lex := lexiconForLocale(localeCode)
+	work = strings.TrimSpace(reLeadingPunct.ReplaceAllString(work, ""))
 	work = strings.TrimSpace(reTrailingPunct.ReplaceAllString(work, ""))
 
 	for i := 0; i < 6; i++ {
 		prev := work
+		work = strings.TrimSpace(reLeadingPunct.ReplaceAllString(work, ""))
 		work = strings.TrimSpace(reLeadingPolite.ReplaceAllString(work, ""))
 		work = stripLocalePrefixes(work, lex.politePrefixes)
 		work = strings.TrimSpace(reTrailingPolite.ReplaceAllString(work, ""))
@@ -246,6 +248,15 @@ func stripConversationalWrappers(s string, localeCode string) string {
 	work = reImContraction.ReplaceAllString(work, "im")
 	work = reNegContraction.ReplaceAllString(work, "${1}t")
 	return collapseSpaces(work)
+}
+
+func normalizeControlCandidate(s string, localeCode string) string {
+	norm := collapseSpaces(stripConversationalWrappers(s, localeCode))
+	if localeCode == "en" && strings.Contains(norm, "'") {
+		norm = reCtrlDigitPossess.ReplaceAllString(norm, "${1}")
+		norm = reCtrlWordPossess.ReplaceAllString(norm, "${1}s")
+	}
+	return collapseSpaces(norm)
 }
 
 func stripLocalePrefixes(s string, prefixes []string) string {

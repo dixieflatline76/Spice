@@ -130,33 +130,49 @@ func (h *hassilEngine) parseClause(raw string, forcePersist bool, ctx ParseConte
 		clause.QuotedSubject = true
 	}
 
-	// 3. Extract negative exclusions (without X / ohne X / 人なしで / 不含X / -X) into canonical English tags before Hassil matching.
-	var exclusions []string
-	work, exclusions = extractExclusions(work, localeCode)
-	clause.Exclude = exclusions
-
-	// 3b. Strip conversational politeness/immediacy wrappers, "to my rotation" spans,
-	//     and trailing sentence punctuation so natural requests match Hassil templates cleanly.
-	var impliesPersist bool
-	work, impliesPersist = stripRotationPhrase(work, localeCode)
-	work = stripConversationalWrappers(work, localeCode)
-
-	// 4. Fetch cached dynamic slot lists from live ParseContext (localized + English displays + CatalogSearchProvider aliases).
+	// 3. Fetch cached dynamic slot lists from live ParseContext (localized + English displays + CatalogSearchProvider aliases).
 	slotLists := h.slotListsForContext(ctx)
 
-	// 5. Run zero-wildcard control grammar FIRST (active locale -> English fallback) so control commands
-	//    never lose to greedy {query}, then fall through to search grammar (active locale -> English fallback).
-	normWork := collapseSpaces(work)
+	// 4. Run zero-wildcard control grammar FIRST (active locale -> English fallback) BEFORE
+	//    stripping search-only exclusions ("without a frame", "no frame", "ohne Rahmen") or
+	//    rotation spans ("what's in my rotation?", "how do I save to my rotation?") so control
+	//    and Q&A questions are never mutilated or hijacked by greedy {query} / impliesPersist.
 	var res *recognize.RecognizeResult
 	if !clause.QuotedSubject {
-		res = recognizeTwoPass(normWork, slotLists, bundle, h.enBundle, func(b *localeBundle) *intents.Intents {
+		normCtrl := normalizeControlCandidate(work, localeCode)
+		res = recognizeTwoPass(normCtrl, slotLists, bundle, h.enBundle, func(b *localeBundle) *intents.Intents {
 			return b.controlIntents
 		})
 	}
+
+	// 5. Extract negative exclusions (without X / ohne X / 人なしで / 不含X / -X) and "to my rotation"
+	//    persistence spans for search / fallback evaluation when no direct control intent matched.
+	var impliesPersist bool
+	var normWork string
 	if res == nil || res.Intent == nil {
-		res = recognizeTwoPass(normWork, slotLists, bundle, h.enBundle, func(b *localeBundle) *intents.Intents {
-			return b.searchIntents
-		})
+		var exclusions []string
+		work, exclusions = extractExclusions(work, localeCode)
+		clause.Exclude = exclusions
+		work, impliesPersist = stripRotationPhrase(work, localeCode)
+		work = stripConversationalWrappers(work, localeCode)
+		normWork = collapseSpaces(work)
+		if !clause.QuotedSubject && (impliesPersist || len(exclusions) > 0) {
+			// Re-check Anaphora* after excising "without X" or "to my rotation"
+			// (e.g. "more by this artist in my rotation", "more art by whoever painted display 1 without people").
+			ctrlAfterClean := recognizeTwoPass(normalizeControlCandidate(normWork, localeCode), slotLists, bundle, h.enBundle, func(b *localeBundle) *intents.Intents {
+				return b.controlIntents
+			})
+			if ctrlAfterClean != nil && ctrlAfterClean.Intent != nil && strings.HasPrefix(ctrlAfterClean.Intent.Name, "Anaphora") {
+				res = ctrlAfterClean
+			}
+		}
+		if res == nil || res.Intent == nil {
+			res = recognizeTwoPass(normWork, slotLists, bundle, h.enBundle, func(b *localeBundle) *intents.Intents {
+				return b.searchIntents
+			})
+		}
+	} else {
+		normWork = collapseSpaces(stripConversationalWrappers(work, localeCode))
 	}
 
 	var rawDisplayVal string

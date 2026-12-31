@@ -8,7 +8,7 @@ skip_words:
 
 expansion_rules:
   on_target: "[在]{display}[上]"
-  wp_noun: "(桌布 | 壁紙 | 背景 | 圖片 | 照片 | 畫作 | 油畫 | 作品)"
+  wp_noun: "(桌布 | 壁紙 | 背景 | 圖片 | 圖像 | 圖 | 照片 | 畫作 | 油畫 | 畫 | 作品)"
 
 lists:
   anchor:
@@ -155,7 +155,9 @@ intents:
   InspectWallpaper:
     data:
       - sentences:
-          - "[<on_target>](這幅畫是誰畫的 | 這是誰畫的 | 作者是誰 | 這張<wp_noun>叫什麼 | 目前顯示的是什麼 | 桌布資訊)"
+          - "[<on_target>](這幅畫是誰畫的 | 這是誰畫的 | 作者是誰 | [這張 | 這幅 | 目前]<wp_noun>叫什麼 | [目前][顯示的]是什麼[<wp_noun>] | [<wp_noun>][的](資訊 | 詳情 | 背景 | 介紹))"
+          - "(告訴我[更多]關於 | 跟我說說 | [詳細]介紹一下 | 詳細說說)[<on_target>][這張 | 這幅 | 這個 | 目前]<wp_noun>[的(資訊 | 詳情 | 介紹 | 背景 | 故事)]"
+          - "[<on_target>](告訴我[更多]關於 | 跟我說說 | [詳細]介紹一下 | 詳細說說)[這張 | 這幅 | 這個 | 目前]<wp_noun>[的(資訊 | 詳情 | 介紹 | 背景 | 故事)]"
 
   RotationStatus:
     data:

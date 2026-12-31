@@ -84,6 +84,7 @@ var (
 			exemplars: []string{
 				"bring my wallpapers back",
 				"exit focus mode and restore desktop",
+				"turn focus mode off",
 				"turn off distraction free mode",
 			},
 		},
@@ -144,6 +145,8 @@ var (
 				"what capabilities and commands do you support",
 				"show help guide and example prompts",
 				"explain how to use ask chilli assistant",
+				"which museums and wallpaper sources can you search",
+				"how do I save searches or exclude tags",
 			},
 		},
 		{
@@ -154,6 +157,9 @@ var (
 				"tell me credits for the picture on my monitor",
 				"when was this painting made and what year is it from",
 				"which museum or gallery did this artwork come from",
+				"tell me more about this wallpaper or image",
+				"what is the story and background behind this painting",
+				"give me details and info on the current wallpaper",
 			},
 		},
 		{
@@ -162,6 +168,8 @@ var (
 				"is wallpaper rotation currently paused or active",
 				"how often do backgrounds rotate and change",
 				"which wallpaper catalogs and collections are enabled",
+				"what sources and collections am I currently using",
+				"when does the wallpaper change next",
 			},
 		},
 		{

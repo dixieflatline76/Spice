@@ -182,7 +182,10 @@ intents:
           - "de (quién | quien) es (<this_obj> | este [<wp_noun>]) [<on_target>]"
           - "(cómo | como) se llama (<this_obj> | este [<wp_noun>]) [<on_target>]"
           - "(qué | que) (hay | se muestra | estoy viendo) [<on_target>]"
-          - "(información | info | detalles | créditos) [del fondo] [<on_target>]"
+          - "(qué | que | cuál | cual) <wp_noun> (hay | está | esta | se muestra) [ahora] [<on_target>]"
+          - "(cuéntame | cuentame | dime | háblame | hablame | explícame | explicame) [un poco] [más | mas | algo | todo] (sobre | de | acerca de) ([el | la | mi | este | esta] <wp_noun> | <this_obj>) [<on_target>]"
+          - "(qué | que) (me puedes decir | sabes) (sobre | de | acerca de) ([el | la | mi | este | esta] <wp_noun> | <this_obj>) [<on_target>]"
+          - "[dame | muéstrame | muestrame] [más | mas] (información | informacion | info | detalles | créditos) [(sobre | de | del) ([el | la | este | esta] <wp_noun> | <this_obj> | fondo)] [<on_target>]"
 
   RotationStatus:
     data:
