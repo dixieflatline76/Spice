@@ -92,8 +92,7 @@ func (h *LocalListingHandler) parsePagination() {
 }
 
 func (h *LocalListingHandler) readMetadata() {
-	metaFile := filepath.Join(h.collectionPath, "metadata.json")
-	if f, err := os.Open(metaFile); err == nil {
+	if f, err := os.OpenInRoot(h.collectionPath, "metadata.json"); err == nil {
 		defer f.Close()
 		var meta map[string]interface{}
 		if err := json.NewDecoder(f).Decode(&meta); err == nil {

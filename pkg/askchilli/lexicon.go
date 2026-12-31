@@ -26,7 +26,7 @@ var (
 
 	// URL, exclusion, and query cleaning patterns (Unicode-aware for accented Latin, Cyrillic, and CJK)
 	reURLToken           = regexp.MustCompile(`(?i)https?://\S+`)
-	reExclusionClause    = regexp.MustCompile(`(?i)\b(?:without|excluding|no|minus)\s+([\p{L}\p{N}][\p{L}\p{N}_-]*(?:\s*(?:,|or)\s*[\p{L}\p{N}][\p{L}\p{N}_-]*)*)`)
+	reExclusionClause    = regexp.MustCompile(`(?i)\b(?:without|excluding|no|minus)\s+(?:(?:any|a|an)\s+)?([\p{L}\p{N}][\p{L}\p{N}_-]*(?:\s*(?:,|or)\s*[\p{L}\p{N}][\p{L}\p{N}_-]*)*)`)
 	reExclusionSplit     = regexp.MustCompile(`\s*(?:,|、|\bor\b)\s*`)
 	reDashExclusion      = regexp.MustCompile(`(?i)(?:^|\s)-([\p{L}\p{N}][\p{L}\p{N}_-]*)`)
 	reWrapperArtOf       = regexp.MustCompile(`(?i)^(?:(?:a|an|some|more|another|some\s+more)\s+)?(?:(?:oil|classic|museum|fine\s+art)\s+)?(?:paintings?|artworks?|art|works?|prints?)\s+(?:of|by|from)\s+(.+)$`)
@@ -40,19 +40,22 @@ var (
 	reLeadingSomething   = regexp.MustCompile(`(?i)^(?:something|anything)\s+(?:like\s+)?(.+)$`)
 
 	// Conversational politeness, contractions, and question guardrail
-	reLeadingPolite    = regexp.MustCompile(`(?i)^(?:(?:hey|hi|yo|sup|ok|okay)\s+chilli|chilli)\s*[,:，：]?\s+|^please\s+|^(?:can|could|would|will)\s+you\s+|^(?:can|could|may)\s+i\s+(?:get|have|see)\s+|^go\s+ahead\s+and\s+|^just\s+|^i\s+(?:want|would\s+like|'d\s+like|would\s+love|'d\s+love)\s+(?:to\s+(?:see|have|put|set|get|add|switch\s+to|change\s+to)|to)\s+|^let\s+me\s+see\s+`)
+	reLeadingPolite    = regexp.MustCompile(`(?i)^(?:(?:hey|hi|yo|sup|ok|okay)\s+chilli|chilli)\s*[,:，：]?\s+|^please\s+|^(?:can|could|would|will)\s+you\s+|^(?:can|could|may)\s+i\s+(?:get|have|see)\s+|^go\s+ahead\s+and\s+|^just\s+|^(?:i\s+(?:want|would\s+like|would\s+love)|i'(?:d|ll)\s+(?:like|love))\s+(?:to\s+(?:see|have|put|set|get|add|switch\s+to|change\s+to)|to)\s+|^let\s+me\s+see\s+`)
 	reTrailingPolite   = regexp.MustCompile(`(?i)(?:,\s*|\s+)(?:right\s+now|now|please|for\s+me|immediately|asap|thanks|thank\s+you|if\s+you\s+(?:can|could))$`)
+	reLeadingPunct     = regexp.MustCompile(`^[¿¡]+`)
 	reTrailingPunct    = regexp.MustCompile(`[?!.,;？！。，；]+$`)
 	reToRotationSpan   = regexp.MustCompile(`(?i)(?:^|\s)(?:to|into|in)\s+(?:my\s+|the\s+)?(?:(?:wallpaper|background|active)\s+)?(?:rotation|playlist|queue)(?:\b|$)`)
 	reContractionLead  = regexp.MustCompile(`(?i)\b(what|who|where|how|when|which|that|it|there|let|dealer)'s\b`)
 	reImContraction    = regexp.MustCompile(`(?i)\bi'm\b`)
-	reNegContraction   = regexp.MustCompile(`(?i)\b(don|can|won)'t\b`)
-	reQuestionChatLead = regexp.MustCompile(`(?i)^(?:what|whats|who|whos|where|wheres|when|whens|why|how|hows|which|whose|whom|is|are|am|was|were|do|does|did|can|could|would|will|should|may|tell\s+me|explain|thanks|thank\s+you)\b`)
+	reNegContraction   = regexp.MustCompile(`(?i)\b(don|doesn|can|won|isn|aren|wasn|weren|shouldn|wouldn|couldn|haven|hasn|hadn)'t\b`)
+	reCtrlWordPossess  = regexp.MustCompile(`(?i)\b([a-z]+)'s\b`)
+	reCtrlDigitPossess = regexp.MustCompile(`(?i)\b(\d+)'s\b`)
+	reQuestionChatLead = regexp.MustCompile(`(?i)^(?:what|whats|who|whos|where|wheres|when|whens|why|how|hows|which|whose|whom|is|isn|are|aren|am|was|were|do|does|doesn|did|can|could|would|will|should|may|tell\s+me|explain|thanks|thank\s+you)\b`)
 
 	// Screen anaphora and museum attribution cleaners
-	reAnaphoraArtist  = regexp.MustCompile(`(?i)^(?:(?:more|other|another|some|different)\s+)?(?:(?:paintings?|art|artworks?|works?|pictures?|images?|photos?|wallpapers?)\s+)?(?:(?:by|from)\s+(?:this|the|that|same|current)\s+(?:artist|painter|creator|author|photographer|master)|by\s+(?:him|her|them)|(?:this|same)\s+(?:artist|painter|photographer))$`)
-	reAnaphoraSimilar = regexp.MustCompile(`(?i)^(?:(?:more|something|anything|another(?:\s+one)?|wallpapers?|art|paintings?|photos?|pictures?|images?)\s+)?(?:like\s+(?:this|that)(?:\s+one)?|similar(?:\s+to\s+(?:this|that)(?:\s+one)?)?)$`)
-	reAnaphoraSource  = regexp.MustCompile(`(?i)^(?:(?:more|other|another|some|something|anything)\s+)?(?:(?:paintings?|art|artworks?|works?|pictures?|images?|photos?|wallpapers?)\s+)?from\s+(?:(?:this|the|that|same|current)\s+(?:museum|gallery|collection|source|catalog|provider)|here)$`)
+	reAnaphoraArtist  = regexp.MustCompile(`(?i)^(?:(?:more|other|another|some|some\s+more|different)\s+)?(?:(?:paintings?|art|artworks?|works?|pictures?|images?|photos?|wallpapers?)\s+)?(?:(?:by|from)\s+(?:this|the|that|same|the\s+same|current|the\s+current)\s+(?:artist|painter|creator|author|photographer|master)|by\s+(?:him|her|them|whoever\s+(?:painted|made|created|shot|took)\s+(?:this|that|it))|(?:this|same|the\s+same)\s+(?:artist|painter|photographer))$`)
+	reAnaphoraSimilar = regexp.MustCompile(`(?i)^(?:(?:more|some\s+more|something|anything|another(?:\s+one)?)\s+)?(?:(?:wallpapers?|art|paintings?|photos?|pictures?|images?|works?)\s+)?(?:like\s+(?:this|that|the\s+one)(?:\s+one)?|similar(?:\s+to\s+(?:this|that|the\s+one)(?:\s+one)?)?)$`)
+	reAnaphoraSource  = regexp.MustCompile(`(?i)^(?:(?:more|other|another|some|some\s+more|something|anything)\s+)?(?:(?:paintings?|art|artworks?|works?|pictures?|images?|photos?|wallpapers?)\s+)?from\s+(?:(?:this|the|that|same|the\s+same|current|the\s+current)\s+(?:museum|gallery|collection|source|catalog|provider)|here)$`)
 	reArtistParenBio  = regexp.MustCompile(`\s*\([^)]*\d{3,4}[^)]*\)\s*|\s*\((?:[A-Z][a-z]+(?:\s+and\s+[A-Z][a-z]+)?,\s*)?(?:born|b\.|d\.|active|c\.|ca\.|\d{3,4})[^)]*\)\s*`)
 	reArtistLeadAttr  = regexp.MustCompile(`(?i)^(?:attributed\s+to|workshop\s+of|studio\s+of|circle\s+of|follower\s+of|school\s+of|manner\s+of|after)\s+`)
 	reYearExtract     = regexp.MustCompile(`^(\d{4})-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?`)

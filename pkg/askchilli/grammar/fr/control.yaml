@@ -182,7 +182,11 @@ intents:
           - "de qui est (<this_obj> [<wp_noun>] | ce tableau | cette œuvre) [<on_target>]"
           - "comment s'appelle (<this_obj> [<wp_noun>] | ce tableau | cette œuvre) [<on_target>]"
           - "qu'est-ce qui (est affiché | s'affiche | passe) [<on_target>]"
-          - "(infos | informations | détails | crédits) [sur le fond] [<on_target>]"
+          - "(quel | quelle) <wp_noun> (est | s'affiche | est affiché | est affichée | passe) [actuellement] [<on_target>]"
+          - "(dis-m'en | dis m'en | dis-moi | dis moi) [un peu] [plus | davantage | tout] sur ([le | la | l' | mon | ce | cet | cette] <wp_noun> | <this_obj>) [<on_target>]"
+          - "(parle-moi | parle moi | raconte-moi | raconte moi) [un peu | plus] (de | du) ([le | la | l' | mon | ce | cet | cette] <wp_noun> | <this_obj>) [<on_target>]"
+          - "(que peux-tu me dire | que sais-tu) sur ([le | la | l' | mon | ce | cet | cette] <wp_noun> | <this_obj>) [<on_target>]"
+          - "[donne-moi | montre-moi] [plus d' | des] (infos | informations | détails | crédits) [sur ([le | la | l' | ce | cet | cette] <wp_noun> | <this_obj> | le fond)] [<on_target>]"
 
   RotationStatus:
     data:

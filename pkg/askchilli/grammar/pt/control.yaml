@@ -180,7 +180,10 @@ intents:
           - "de quem é (<this_obj> [<wp_noun>] | este quadro) [<on_target>]"
           - "qual [é] o nome (disto | deste quadro | deste fundo) [<on_target>]"
           - "o que (está passando | está na tela | estou vendo) [<on_target>]"
-          - "(informações | info | detalhes | créditos) [do fundo] [<on_target>]"
+          - "(qual | que) <wp_noun> (está | esta | tem | aparece | passa) [agora] [<on_target>]"
+          - "(conte-me | conta-me | me conte | me conta | fale-me | fala-me | me fale | me fala | diga-me | me diga) [um pouco] [mais | tudo | algo] sobre ([o | a | meu | minha | este | esta] <wp_noun> | <this_obj>) [<on_target>]"
+          - "o que (você sabe | voce sabe | sabes | pode me dizer | podes dizer-me) sobre ([o | a | este | esta] <wp_noun> | <this_obj>) [<on_target>]"
+          - "[me dê | dá-me | mostre-me] [mais] (informações | info | detalhes | créditos) [(do | da | sobre o | sobre a) (<wp_noun> | fundo)] [<on_target>]"
 
   RotationStatus:
     data:

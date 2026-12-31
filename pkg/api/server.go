@@ -45,6 +45,7 @@ type Server struct {
 	mcpMu         sync.Mutex
 	mcpHTTPServer *http.Server
 	mcpListener   net.Listener
+	mcpListenFunc func(network, address string) (net.Listener, error)
 	mcpBoundAddr  string
 	mcpActiveSpec string
 	mcpStopping   bool

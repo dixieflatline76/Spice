@@ -16,6 +16,7 @@ Never declare a code task complete based on targeted `go test` or `go build` inv
 
 - **Format Only Modified `.go` Files First**: Run `gofmt -w <exact_modified_go_files>` **before** running the verification suite — **never** pass whole directories (`gofmt -w pkg/wallpaper/ ui/`), which normalizes CRLF to LF on untouched files, and **never** run `gofmt -w` or edit any `.go` file after the suite passes. If **any** code file changes after verification, re-run the suite from step 1.
 - **Never Place Scratch Code in the Repo**: Never place temporary `.go` scripts inside the repository tree (e.g., `<repo>/scratch/`), because `make lint`, `make security`, and `make test` scan `./...`. Store all scratch code and coverage profiles in `<artifactDir>/scratch/`.
+- **Zero Wildcard `0.0.0.0` / `:port` Socket Binds in Unit Tests**: Unit tests must bind exclusively to `127.0.0.1` (`httptest.NewServer` or `net.Listen("tcp4", "127.0.0.1:0")`, using an injected listener hook when testing `0.0.0.0` address formatting). Binding `0.0.0.0` inside transient `%TEMP%\go-build*\*.test.exe` binaries triggers modal Windows Defender Firewall + UAC Secure-Desktop prompts (and macOS Application Firewall prompts) on every test run.
 - **Strict OS Keychain / Credential Manager Hermeticity**: Unit tests must **never** read or overwrite the developer's real Windows Credential Manager or macOS Keychain (`pkg/wallpaper/config.go` enforces `initKeyringForEnvironment(testing.Testing())` -> `keyring.MockInit()` automatically under `go test`). Whenever writing a test that mutates API keys/OAuth tokens (`Set*APIKey`, `Set*Token`) or calls `keyring.MockInitWithError(...)`, explicitly call `keyring.MockInit()` + `t.Cleanup(keyring.MockInit)` so targeted `go test -run ...` runs and sibling tests never leak mock state.
 - **3-Pass Adversarial + Falsification Review Protocol (`>= 2 of 3` Confirmation Gate)**: Apply this protocol both during pre-verification self-review **and** whenever asked to review another agent's or PR's `git diff`. Never report raw Pass-1 hunches as confirmed bugs, and never engage in "critique theater" — if every candidate fails falsification, explicitly report **`0 bugs found`** rather than proposing speculative edits to battle-tested engine code:
   - **Pass 1 — Hostile Discovery Scan**: Audit `git diff` line-by-line for candidate hypotheses across:
@@ -48,9 +49,9 @@ Execute these checks sequentially (do **not** run multiple `golangci-lint` invoc
 2. **Full-Repository Lint Across Build Tags (`golangci-lint`)**:
    ```powershell
    gofmt -l <modified_go_files>
-   go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m ./...
-   go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m --build-tags=lite ./...
-   go run github.com/golangci/golangci-lint/cmd/golangci-lint@latest run --timeout=10m --build-tags=msstore ./...
+   go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run --timeout=10m ./...
+   go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run --timeout=10m --build-tags=lite ./...
+   go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run --timeout=10m --build-tags=msstore ./...
    ```
    *(On macOS, substitute `--build-tags=appstore` for `--build-tags=msstore`. When cross-OS packages like `pkg/hotkey/` are touched on Windows, also run `$env:CGO_ENABLED="0"; $env:GOOS="linux"; go vet ./pkg/hotkey/...` and clear `CGO_ENABLED`/`GOOS` afterward.)*
 3. **Security Static Analysis (`gosec`)**:

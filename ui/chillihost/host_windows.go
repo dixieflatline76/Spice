@@ -498,7 +498,7 @@ func (h *winOverlayHost) drainTasksOnThread() {
 
 func isVKDownOnThread(vk int) bool {
 	st, _, _ := procGetKeyState.Call(uintptr(vk))
-	return uint16(st)&0x8000 != 0
+	return st&0x8000 != 0
 }
 
 func chilliWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
