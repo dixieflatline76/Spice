@@ -464,10 +464,24 @@ func TestDedicatedMCPListener_LiveEphemeralLifecycleAndRace(t *testing.T) {
 		assert.Equal(t, localAddr, s.MCPBoundAddr())
 	}
 
-	// Rebind to 0.0.0.0:<ephemeral>
+	// Rebind in MCPAccessLAN mode: intercept the raw listen spec to assert "0.0.0.0:0" is requested
+	// while binding the actual test OS socket to 127.0.0.1:0 so Windows Defender Firewall and macOS
+	// Application Firewall never prompt on transient unsigned api.test binaries.
+	var requestedNetwork, requestedSpec string
+	s.mcpListenFunc = func(network, address string) (net.Listener, error) {
+		requestedNetwork = network
+		requestedSpec = address
+		_, port, splitErr := net.SplitHostPort(address)
+		if splitErr != nil {
+			return nil, splitErr
+		}
+		return net.Listen(network, net.JoinHostPort("127.0.0.1", port))
+	}
 	require.NoError(t, s.configureMCP(MCPAccessLAN, 0, true))
+	s.mcpListenFunc = nil
+	assert.Equal(t, "tcp4", requestedNetwork)
+	assert.Equal(t, "0.0.0.0:0", requestedSpec)
 	lanAddr := s.MCPBoundAddr()
-	require.True(t, strings.HasPrefix(lanAddr, "0.0.0.0:"), "got %q", lanAddr)
 	_, lanPortStr, err := net.SplitHostPort(lanAddr)
 	require.NoError(t, err)
 

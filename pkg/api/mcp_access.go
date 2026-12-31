@@ -451,13 +451,17 @@ func (s *Server) configureMCP(mode MCPAccessMode, port int, allowEphemeral bool)
 
 	s.shutdownMCPLocked()
 
+	listenFn := s.mcpListenFunc
+	if listenFn == nil {
+		listenFn = net.Listen
+	}
+
 	var (
 		ln  net.Listener
 		err error
 	)
 	for attempt := 0; attempt < 5; attempt++ {
-		//nolint:gosec // G102: 0.0.0.0 is bound on the isolated MCP-only listener solely when the user explicitly opts into Local Network MCP mode, guarded by private-IP, Host, and Origin filters.
-		ln, err = net.Listen("tcp4", wantSpec)
+		ln, err = listenFn("tcp4", wantSpec)
 		if err == nil {
 			break
 		}

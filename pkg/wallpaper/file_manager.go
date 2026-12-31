@@ -5,6 +5,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -318,34 +319,40 @@ func (fm *FileManager) CleanupOrphansLive(cutoff time.Time, isKnown func(id stri
 		}
 	}
 
-	// 2. Clean Derivatives (Recursive in FittedRoot)
+	// 2. Clean Derivatives (Recursive in FittedRoot, confined to fittedRoot via os.Root)
 	fittedRoot := filepath.Join(fm.rootDir, FittedRootDir)
-	err = filepath.Walk(fittedRoot, func(path string, info os.FileInfo, err error) error {
-		if fm.closing.Load() {
-			return filepath.SkipAll
-		}
-		if err != nil || info.IsDir() {
-			return nil
-		}
-		trimmed := stripSpiceTmpSuffix(info.Name())
-		ext := filepath.Ext(trimmed)
-		if !isManagedWallpaperAssetExt(strings.ToLower(ext)) {
-			return nil
-		}
-
-		id := strings.TrimSuffix(trimmed, ext)
-		if shouldSkipOrphanDelete(info, id, cutoff, isKnown) {
-			return nil
-		}
-
-		if err := os.Remove(path); err == nil {
-			deletedCount++
-			if deletedCount%32 == 0 {
-				runtime.Gosched()
+	if root, rootErr := os.OpenRoot(fittedRoot); rootErr == nil {
+		defer func() { _ = root.Close() }()
+		err = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
+			if fm.closing.Load() {
+				return fs.SkipAll
 			}
-		}
-		return nil
-	})
+			if walkErr != nil || d.IsDir() {
+				return nil
+			}
+			trimmed := stripSpiceTmpSuffix(d.Name())
+			ext := filepath.Ext(trimmed)
+			if !isManagedWallpaperAssetExt(strings.ToLower(ext)) {
+				return nil
+			}
+
+			id := strings.TrimSuffix(trimmed, ext)
+			info, infoErr := d.Info()
+			if infoErr != nil || shouldSkipOrphanDelete(info, id, cutoff, isKnown) {
+				return nil
+			}
+
+			if rmErr := root.Remove(filepath.FromSlash(relPath)); rmErr == nil {
+				deletedCount++
+				if deletedCount%32 == 0 {
+					runtime.Gosched()
+				}
+			}
+			return nil
+		})
+	} else {
+		err = rootErr
+	}
 
 	if err != nil && !os.IsNotExist(err) {
 		log.Printf("FileManager: Error walking fitted dir during cleanup: %v", err)
@@ -530,26 +537,30 @@ func (fm *FileManager) RenameAllAssets(oldID, newID string) error {
 		}
 	}
 
-	// 2. Rename Derivatives (Recursive in FittedRoot)
+	// 2. Rename Derivatives (Recursive in FittedRoot, confined to fittedRoot via os.Root)
 	fittedRoot := filepath.Join(fm.rootDir, FittedRootDir)
-	err = filepath.Walk(fittedRoot, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !info.IsDir() {
-			name := info.Name()
+	if root, rootErr := os.OpenRoot(fittedRoot); rootErr == nil {
+		defer func() { _ = root.Close() }()
+		err = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || d.IsDir() {
+				return nil
+			}
+			name := d.Name()
 			ext := filepath.Ext(name)
 			fileID := strings.TrimSuffix(name, ext)
 			if fileID == oldID {
-				newPath := filepath.Join(filepath.Dir(path), newID+ext)
-				log.Debugf("FileManager: Renaming Derivative %s -> %s", path, newPath)
-				if err := os.Rename(path, newPath); err != nil {
-					log.Printf("FileManager: Failed to rename Derivative %s: %v", path, err)
+				oldRel := filepath.FromSlash(relPath)
+				newRel := filepath.Join(filepath.Dir(oldRel), newID+ext)
+				log.Debugf("FileManager: Renaming Derivative %s -> %s", oldRel, newRel)
+				if rnErr := root.Rename(oldRel, newRel); rnErr != nil {
+					log.Printf("FileManager: Failed to rename Derivative %s: %v", oldRel, rnErr)
 				}
 			}
-		}
-		return nil
-	})
+			return nil
+		})
+	} else {
+		err = rootErr
+	}
 	if err != nil && !os.IsNotExist(err) {
 		log.Printf("FileManager: Error walking fitted dir during rename: %v", err)
 	}

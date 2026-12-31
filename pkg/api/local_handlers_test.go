@@ -279,3 +279,52 @@ func TestLocalHandler_RichSidecarMetadataAndLegacyCompat(t *testing.T) {
 	assert.Equal(t, "https://example.org/partial", partial.ProductURL)
 	assert.Empty(t, partial.Artist)
 }
+
+func TestLocalHandler_AttributionBranches(t *testing.T) {
+	tempDir := t.TempDir()
+
+	gpPath := filepath.Join(tempDir, "google_photos")
+	otherPath := filepath.Join(tempDir, "other_provider")
+	localPath := filepath.Join(tempDir, "local_folders")
+	favPath := filepath.Join(tempDir, "favorites")
+
+	// 1. Description-only metadata
+	setupCollection(t, otherPath, "desc_only", "Only Description", "")
+	// 2. Author-only metadata: suppressed on google_photos (falling back to collectionID), "by Author" elsewhere
+	setupCollection(t, gpPath, "gp_author_only", "", "Alice")
+	setupCollection(t, otherPath, "op_author_only", "", "Bob")
+
+	// 3. Missing metadata.json on local_folders vs favorites
+	noMetaLocal := filepath.Join(localPath, "MyFolder")
+	assert.NoError(t, os.MkdirAll(noMetaLocal, 0755))
+	assert.NoError(t, os.WriteFile(filepath.Join(noMetaLocal, "img1.jpg"), []byte("img"), 0600))
+
+	noMetaFav := filepath.Join(favPath, "fav_col")
+	assert.NoError(t, os.MkdirAll(noMetaFav, 0755))
+	assert.NoError(t, os.WriteFile(filepath.Join(noMetaFav, "img1.jpg"), []byte("img"), 0600))
+
+	s := NewServer()
+	s.RegisterNamespace("google_photos", gpPath)
+	s.RegisterNamespace("other_provider", otherPath)
+	s.RegisterNamespace("local_folders", localPath)
+	s.RegisterNamespace("favorites", favPath)
+	h := s.Handler()
+
+	fetchAttr := func(url string) string {
+		t.Helper()
+		req := httptest.NewRequest("GET", url, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusOK, w.Code)
+		var imgs []LocalImage
+		assert.NoError(t, json.Unmarshal(w.Body.Bytes(), &imgs))
+		assert.NotEmpty(t, imgs)
+		return imgs[0].Attribution
+	}
+
+	assert.Equal(t, "Only Description", fetchAttr("/local/other_provider/desc_only/images?page=1"))
+	assert.Equal(t, "gp_author_only", fetchAttr("/local/google_photos/gp_author_only/images?page=1"))
+	assert.Equal(t, "by Bob", fetchAttr("/local/other_provider/op_author_only/images?page=1"))
+	assert.Equal(t, "MyFolder", fetchAttr("/local/local_folders/MyFolder/images?page=1"))
+	assert.Equal(t, "", fetchAttr("/local/favorites/fav_col/images?page=1"))
+}

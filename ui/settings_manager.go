@@ -1842,15 +1842,16 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 	var safeFullRefresh func()
 
 	authCancelBtn.OnTapped = func() {
-		if authCancelFunc != nil {
-			authCancelFunc()
-			authCancelFunc = nil
-		}
+		cancel := authCancelFunc
+		authCancelFunc = nil
 		authCancelBtn.Hide()
 		connectBtn.Show()
 		connectBtn.Enable()
 		if safeFullRefresh != nil {
 			safeFullRefresh()
+		}
+		if cancel != nil {
+			cancel()
 		}
 	}
 
@@ -1882,11 +1883,15 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 				authCancelFunc = cancel
 
 				go func() {
+					defer cancel()
 					var err error
 					if v.OnAuthorizeContext != nil {
 						err = v.OnAuthorizeContext(ctx)
 					} else if v.OnAuthorize != nil {
 						err = v.OnAuthorize()
+					}
+					if ctx.Err() == context.Canceled {
+						return
 					}
 
 					fyne.Do(func() {
@@ -1896,9 +1901,7 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 						connectBtn.Enable()
 
 						if err != nil {
-							if ctx.Err() != context.Canceled {
-								dialog.ShowError(err, sm.GetSettingsWindow())
-							}
+							dialog.ShowError(err, sm.GetSettingsWindow())
 						} else {
 							dialog.ShowInformation(i18n.T("Success"), i18n.T("Authorized!"), sm.GetSettingsWindow())
 						}
@@ -1951,14 +1954,18 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 	safeFullRefresh()
 
 	cancelBtn.OnTapped = func() {
-		if cancelFunc != nil {
-			cancelFunc()
+		cancel := cancelFunc
+		cancelFunc = nil
+		if cancel != nil {
 			pickerStatus.SetText(i18n.T("Operation cancelled."))
 		}
 		cancelBtn.Hide()
 		progressBar.Hide()
 		addBtn.Show()
 		addBtn.Enable()
+		if cancel != nil {
+			cancel()
+		}
 	}
 
 	addBtn.OnTapped = func() {
@@ -1984,7 +1991,11 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 		cancelFunc = cancel
 
 		go func() {
+			defer cancel()
 			count, guid, err := v.OnLaunchPicker(ctx, updateStatus)
+			if ctx.Err() == context.Canceled {
+				return
+			}
 
 			fyne.Do(func() {
 				cancelBtn.Hide()
@@ -1995,10 +2006,8 @@ func (sm *SettingsManager) renderOAuthPickerInline(v schema.OAuthPickerItem) fyn
 				cancelFunc = nil
 
 				if err != nil {
-					if ctx.Err() != context.Canceled {
-						dialog.ShowError(err, sm.GetSettingsWindow())
-						pickerStatus.SetText(i18n.T("Error: ") + err.Error())
-					}
+					dialog.ShowError(err, sm.GetSettingsWindow())
+					pickerStatus.SetText(i18n.T("Error: ") + err.Error())
 					return
 				}
 
