@@ -70,7 +70,7 @@ Publishing the release triggers `.github/workflows/ci.yml`:
   - Bundles `Spice Lite.app` + standalone `Spice Wallpaper Manager Extension.app` into `Spice-Lite-vX.Y.Z-arm64.dmg`, signs with `Developer ID Application`, submits to Apple `notarytool`, and staples the notarization ticket.
 - **Mac App Store Package (`make build-darwin-appstore-arm64` + `xcrun altool`)**:
   - Compiles `Spice.app` with `-tags "release appstore"`, injects App Sandbox entitlements (`Spice-AppStore.entitlements`) and `MAC_PROVISIONING_PROFILE_BASE64`.
-  - **Embeds the Safari `.appex`** directly into `Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex` with bundle ID `com.dixieflatline76.spice.safari-extension`, sandbox entitlements (`Spice-AppStore-Extension.entitlements`), and `MAC_EXTENSION_PROVISIONING_PROFILE_BASE64`.
+  - **Embeds the Safari `.appex`** directly into `Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex` (preserving Xcode's `CFBundleExecutable`-matching bundle directory name for App Store `ITMS-90362` validation) with bundle ID `com.dixieflatline76.spice.safari-extension`, sandbox entitlements (`Spice-AppStore-Extension.entitlements`), and `MAC_EXTENSION_PROVISIONING_PROFILE_BASE64`.
   - Signs with `3rd Party Mac Developer Application`, packages `dist/Spice-vX.Y.Z-macos-arm64-AppStore.pkg` with `3rd Party Mac Developer Installer`, and uploads directly to App Store Connect via `xcrun altool` when `APP_STORE_API_KEY*` secrets are configured.
 
 ### 4.3 Public Release Assets & Automated Homebrew Tap (`publish-release`)

@@ -211,10 +211,10 @@ jobs:
           SKIP_EXTENSION_BUILD=1 make build-darwin-appstore-arm64 BUILD_NUMBER=${{ github.run_number }} APPLE_TEAM_ID=${{ secrets.APPLE_TEAM_ID }}
           echo "Verifying entitlements injection:"
           plutil -p Spice-AppStore.entitlements
-          if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex" ]; then
+          if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" ]; then
             echo "Verifying embedded Safari Extension Info.plist & entitlements:"
-            plutil -p "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Info.plist"
-            codesign -dv --entitlements - --xml "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"
+            plutil -p "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex/Contents/Info.plist"
+            codesign -dv --entitlements - --xml "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex"
           fi
           rm -f embedded.provisionprofile embedded_extension.provisionprofile
           

@@ -264,8 +264,8 @@ build-darwin-appstore-arm64: build-extension
 	@if [ -d "Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" ]; then \
 		echo "Embedding Safari Web Extension (.appex) into Spice.app/Contents/PlugIns/..."; \
 		mkdir -p "Spice.app/Contents/PlugIns"; \
-		cp -R "Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"; \
-		APPEX_PLIST="Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Info.plist"; \
+		cp -R "Spice Wallpaper Manager Extension.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex"; \
+		APPEX_PLIST="Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex/Contents/Info.plist"; \
 		SHORT_VER="$$(echo $(VERSION) | sed 's/^v//')"; \
 		/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.dixieflatline76.spice.safari-extension" "$$APPEX_PLIST"; \
 		/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $$SHORT_VER" "$$APPEX_PLIST"; \
@@ -276,20 +276,20 @@ build-darwin-appstore-arm64: build-extension
 		/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Spice Wallpaper Manager" "$$APPEX_PLIST"; \
 		if [ -f "embedded_extension.provisionprofile" ]; then \
 			echo "Embedding Safari Extension provisioning profile..."; \
-			cp embedded_extension.provisionprofile "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/embedded.provisionprofile"; \
+			cp embedded_extension.provisionprofile "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex/Contents/embedded.provisionprofile"; \
 		fi; \
 	else \
 		echo "Warning: Safari Extension .appex not found; building Spice.app without embedded Safari extension."; \
 	fi
 
 	@if [ -n "$(SIGNING_IDENTITY)" ]; then \
-		if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex" ]; then \
-			if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Frameworks" ]; then \
+		if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex" ]; then \
+			if [ -d "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex/Contents/Frameworks" ]; then \
 				echo "Signing embedded Safari Extension frameworks..."; \
-				codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex/Contents/Frameworks/"*.dylib; \
+				codesign --force --options=runtime --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex/Contents/Frameworks/"*.dylib; \
 			fi; \
 			echo "Signing embedded Safari Extension (.appex) with sandbox..."; \
-			codesign --force --options=runtime --entitlements build/Spice-AppStore-Extension.resolved.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension.appex"; \
+			codesign --force --options=runtime --entitlements build/Spice-AppStore-Extension.resolved.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp "Spice.app/Contents/PlugIns/Spice Wallpaper Manager Extension Extension.appex"; \
 		fi; \
 		echo "Signing the inner binary with sandbox..."; \
 		codesign --force --options=runtime --entitlements Spice-AppStore.entitlements --sign "$(SIGNING_IDENTITY)" --timestamp Spice.app/Contents/MacOS/Spice-darwin-appstore-arm64; \
