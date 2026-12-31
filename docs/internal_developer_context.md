@@ -12,8 +12,8 @@ Spice uses a **hybrid concurrency model**. The hot path (image ingestion from do
 
 | Actor | Goroutines | Lock(s) Held | Lifetime |
 | :--- | :--- | :--- | :--- |
-| MonitorController | 1 per monitor | `mc.mu` (RWMutex) | `Activate()` → `Deactivate()` |
-| Pipeline workers | `runtime.NumCPU()` (configurable via `MaxConcurrentProcessors`) | None (channel-only) | `Activate()` → `Deactivate()` |
+| MonitorController | 1 per monitor | `mc.mu` (RWMutex), leaf `wp.shownMu` | `Activate()` → `Deactivate()` |
+| Pipeline workers | `min(max(2, runtime.NumCPU()/4), 4)` (configurable via `MaxConcurrentProcessors`) | None (channel-only) | `Activate()` → `Deactivate()` |
 | Pipeline Dispatcher pumps | 1 per active provider (created lazily on first `Submit`) | None (channel-only) | First job → context cancel |
 | Pipeline stateManager | 1 | `store.mu` via Store API | `Activate()` → `Deactivate()` |
 | FileManager workers | Tracked via `fm.wg` (`AsyncDeepDeleteBatch`, `AsyncCleanupOrphans`) | None / `fm.closing` atomic | Background tasks with graceful drain on `Close()` |
@@ -25,27 +25,32 @@ Spice uses a **hybrid concurrency model**. The hot path (image ingestion from do
 | Enrichment worker | 1 | None (channel-driven) | `Activate()` → `Deactivate()` |
 | ActivityGate worker | 1 (15s ticker + `wakeCh`) | `gate.mu`; sets atomic `wp.gateSuppressed` (`*util.SafeFlag`) | `Activate()` → `Deactivate()` |
 
-> **Note**: The Pipeline stateManager is the serialized writer for the hot path (`Add`, `MarkSeen`, `Remove`, `Clear`). The Plugin itself also writes to the store directly for admin operations (`Update`, `RemoveByQueryID`, `ResetFavorites`, `Wipe`, `Sync`) under the store's `RWMutex`.
+> **Note**: The Pipeline `stateManagerLoop` is the serialized hot-path writer (`store.Add`, `MarkSeen`, `Remove`, `Clear`). Administrative and runtime overrides (`SetFavorited`, `SetTuningOptions`, `SetVirtualFramingFlags`, `SetDerivativePath`, `ClearDerivatives`, `RemoveByQueryID`, `ResetFavorites`, `Wipe`, `Sync`) mutate narrow fields directly under `store.mu` (the legacy full-struct `store.Update` was removed so callers cannot accidentally clobber `DerivativePaths`).
 
 ### 1.2 Lock Hierarchy
 
 Locks must always be acquired in this order to prevent deadlocks:
 
+```text
+wp.monMu → mc.mu → store.mu → saveMu → diskSaveMu
 ```
-wp.monMu → mc.mu → store.mu → saveMu
-wp.downloadMutex (independent — never held with monMu/mc.mu)
-wp.globalFetchMu (independent — protects global fetch cancellation context)
-wp.queryCancelMu (independent — protects per-query context map)
-favProvider.mu (independent — accessed via Favoriter interface)
-```
+
+- **`wp.shownMu` (Leaf Lock)**: Guards `wp.shownImages` (cross-monitor on-screen deduplication via `claimImage`). May be acquired while holding `wp.monMu` or `mc.mu`, but **no other lock** may ever be acquired while holding `wp.shownMu`.
+- **Independent Locks (Never Nested with `wp.monMu` or `mc.mu`)**:
+  - `wp.downloadMutex` (guards `queryPages`, `stopNightlyRefresh`, and fetch orchestration)
+  - `wp.globalFetchMu` (guards global fetch cancellation context)
+  - `wp.queryCancelMu` (guards per-query cancellation context map)
+  - `wp.providerCooldowns.mu` (guards `ProviderCooldownTracker` circuit-breaker states)
+  - `wp.askChilliMu` (guards lazy `askchilli.Engine` initialization and execution)
+  - `favProvider.mu` (accessed via `Favoriter` interface)
+  - `gate.mu` (guards `ActivityGate` state; sets atomic `wp.gateSuppressed`)
 
 **Key invariants:**
 - `mc.mu.RLock()` is safe from any goroutine **except** the MC's own actor goroutine (which holds `mc.mu.Lock()` in `handleCommand`).
 - **Dual-Lock Invariant on `mc.Monitor`**: All writers of `mc.Monitor` (`SyncActionUpdate`, `SyncActionRefresh` in `SyncMonitors`) acquire **both** `wp.monMu.Lock()` and `mc.mu.Lock()` (in that order). Readers of `mc.Monitor` may safely hold either `wp.monMu.RLock()` or `mc.mu.RLock()`.
-- `store.mu` is always the innermost lock — no code holds `store.mu` while acquiring another lock.
-- `downloadMutex` protects `queryPages`, `stopNightlyRefresh`, and fetch state. Never nested with `monMu`.
-- **`monMu` must never be held when calling into Fyne's main thread** (via `fyne.Do`, menu updates, or widget operations). The Fyne main thread may itself need `monMu` to read monitor state, creating a deadlock. `CreateTrayMenuItems` snapshots all monitor state under `monMu` at the top, releases it, then builds menu items lock-free. `updateTrayMenuUI`'s `fyne.Do` callback must not acquire `monMu`.
-- **`OpenPreferences` must use `fyne.Do`** to marshal window creation onto Fyne's main thread. This is called from the local API HTTP server (browser extension), which runs on a background goroutine. macOS forbids window creation from background threads.
+- `store.mu` is always the innermost domain lock — no code holds `store.mu` while acquiring `wp.monMu` or `mc.mu`.
+- **`monMu` must never be held when calling into Fyne's main thread** (via `fyne.Do`, menu updates, or widget operations). `CreateTrayMenu` snapshots all monitor state under `monMu` at the top, releases it, and builds `schema.MenuSchema` lock-free.
+- **Background UI Marshaling (`fyne.Do`)**: Any window creation or Fyne widget mutation triggered from a background goroutine (HTTP/MCP handlers, OS file pickers, hotkeys) **must** use `fyne.Do(...)`.
 
 ### 1.7 Multi-Monitor Coordinate Spaces, Sync Actions & Per-Screen Tray (`resolution.go`, `sync_policy.go`, `ui.go`)
 
@@ -80,14 +85,15 @@ The source of truth. Thread-safe container with **no iteration logic** (no `curr
 
 - **Data Structures**:
     - `[]provider.Image` — sequential access (history, serialization)
-    - `idSet map[string]bool` — O(1) existence checks (45ns vs 470ns+ linear scan)
-    - `pathSet map[string]int` — O(1) `MarkSeen` by filepath (index into images slice)
+    - `idSet map[string]bool` — `O(1)` existence checks
+    - `idIndex map[string]int` — `O(1)` `GetByID` and `FilterIDsExcludingQueries` lookups
+    - `pathSet map[string]int` — `O(1)` `MarkSeen` by filepath (index into images slice)
     - `resolutionBuckets map[string][]string` — `"WxH"` → list of image IDs. Enables per-monitor image selection without scanning the entire store
-    - `avoidSet map[string]bool` — block list (deleted/blocked image IDs)
+    - `avoidSet map[string]bool` — block list (checked against both `img.ID` and `img.EffectiveSourceID()`)
 - **Locking**:
-    - `RLock()`: Used by MonitorControllers for instant "Next/Prev" actions
-    - `Lock()`: Used by the Pipeline's StateManager (hot path) and the Plugin (admin ops)
-- **Persistence**: Debounced via `scheduleSaveLocked()` with configurable duration (default 2s). Uses snapshot-under-RLock for non-blocking writes
+    - `RLock()`: Used by MonitorControllers for instant `O(1)` `Next`/`Prev` actions
+    - `Lock()`: Used by the Pipeline's StateManager (`Add`) and narrow field mutators (`SetFavorited`, `SetTuningOptions`, `SetVirtualFramingFlags`, `SetDerivativePath`, `ClearDerivatives`, `Sync`)
+- **Persistence**: Debounced via `scheduleSaveLocked()` (default `2s`). Deep-clones `s.images` under `RLock` and writes atomically under `saveMu` + `diskSaveMu`
 - **`QueryActiveFunc`**: Callback injected by the Plugin. Allows the Store to reject images from queries that were disabled mid-download
 - **`WaitForImages`**: Event-driven notification channel. MonitorControllers and the initial pulse use this to block until new content arrives, replacing polling
 
@@ -96,7 +102,7 @@ The source of truth. Thread-safe container with **no iteration logic** (no `curr
 The workhorse for image processing.
 
 - **Dispatcher (`dispatcher.go`)**: Creates a **per-provider pump goroutine** on first job submission. Each pump applies API rate limits (`rate.Limiter`) and process rate limits *before* releasing jobs to the shared worker channel. This prevents Head-of-Line blocking — a slow provider (Wikimedia with 429 limits) never delays a fast provider (Pexels)
-- **Worker Pool**: `runtime.NumCPU()` goroutines (overridable via `MaxConcurrentProcessors` preference). Workers consume from unbuffered `jobChan` and produce to buffered `resultChan`
+- **Worker Pool**: `min(max(2, runtime.NumCPU()/4), 4)` goroutines by default (overridable via `MaxConcurrentProcessors` preference), preventing `disintegration/imaging` internal goroutine fan-out from oversubscribing OS CPU threads or starving interactive hotkey wakeups. Workers consume from unbuffered `jobChan` and produce to buffered `resultChan`
 - **State Manager Loop**: Single goroutine. `select`s on:
     1. `resultChan`: New images from workers → calls `store.Add()`
     2. `cmdChan`: Commands from UI (`CmdMarkSeen`, `CmdRemove`, `CmdClear`)
@@ -140,8 +146,8 @@ This is **per-monitor, per-resolution**. A 4K monitor can be starving while a 10
 `RequestFetch()` is the centralized gatekeeper. It does NOT decide *when* to fetch — it prevents storms:
 
 - **Debounce**: Skip if `isDownloading` or `fetchingInProgress` (except Favorites — local scan is cheap)
-- **Dry Source Detection**: If `totalCount` hasn't grown since last trigger AND `seenCount` has → 60s cooldown
-- **Rapid Retry**: If `seenCount` hasn't changed → 15s cooldown
+- **Progressive Starvation Backoff**: When upstream fetch cycles yield zero new usable images, `RequestFetch` backs off progressively (`1m → 5m → 15m → 60m`), resetting immediately (`resetStarvationBackoff`) whenever user config or active queries change
+- **Centralized Provider Cooldowns (`ProviderCooldownTracker`)**: Engine-level circuit breaker (`provider_cooldown.go`, tunable via `tuning.json`) cools down individual providers and drains queued dispatcher jobs on `429` or consecutive `401`/`403`/`5xx`/timeout failures
 - **Targeted fetch**: Optional `providerID` parameter restricts to one source
 
 ### Layer 3: Fetch Logic → Per-Query Pagination (`FetchNewImages`)
@@ -175,6 +181,18 @@ Each query tracks its own page counter, persisted to `query_pages.json`:
 3.  **Deadlock-Free Deduplication (`fetch_logic.go`)**:
     *   **Rule**: The fetcher MUST NOT skip an image just because it exists in the store. It must also check if the image is missing a derivative for the *current* monitors.
     *   **Rationale**: Essential for "Backlog Healing." If a user adds a new monitor, the system must be able to pull existing cached originals back into the processing pipeline.
+
+4.  **Never Upscale & Policy-Free Providers (`smart_image_processor.go`, `virtual_framer.go`, `downloader.go`, `providers/*`)**:
+    *   **Rule**: `imgWidth < targetWidth || imgHeight < targetHeight` must always fail `CheckCompatibility` with `"insufficient size"` (never rescued by `VirtualFramer`). Providers are **policy-free catalog adapters** (zero aspect-ratio or display-size filtering inside providers); `probeDimensions(masterPath)` must always overwrite `img.Width`/`img.Height` with on-disk ground truth before compatibility tagging.
+
+5.  **Strict `O(1)` `Next` / `Prev` Hot Path (`monitor_controller.go`, `store.go`, `config.go`)**:
+    *   **Rule**: Skip `reconcileShuffle` on steady-state `Next`/`Prev` via atomic `Config.QueryFilterEpoch()` + `lastRawBucketCount`, use `ImageStore.idIndex` for `O(1)` lookups, never acquire `Config.mu` inside per-image loops, and coalesce rapid `CmdNext` bursts.
+
+6.  **Never Downgrade Lossless PNG Masters (`downloader.go`, `file_manager.go`, `msix_windows.go`)**:
+    *   **Rule**: Raw Masters keep untouched upstream bytes and original extension (`.jpg`, `.jpeg`, `.png`, `.webp`), resolved via `FileManager.ResolveMasterPath(id)`. `.png` Masters, Focus Mode canvases, and extensionless fallbacks must encode derivatives and staged desktop wallpapers as lossless `.png` (`png.BestSpeed`), never `.jpg`.
+
+7.  **Container Identity vs. Structured Origin Provenance (`provider.go`, `store.go`, `downloader.go`, `config.go`, `ui.go`)**:
+    *   **Rule**: Images re-served through `LocalFolder` `(AI Added)` packs or `Favorites` keep container routing (`Provider`, `ID`, `SourceQueryID`) for `Source Mix` balancing while preserving `SourceProvider` & `SourceID` (`EffectiveProvider()` / `EffectiveSourceID()`) across compatibility checks, Virtual Framing, processing flags, bidirectional `AvoidSet`, and `By:` vs. `In:` tray attribution.
 
 ## 4. Known Concurrency Decisions
 
@@ -215,7 +233,7 @@ sequenceDiagram
     Note right of FavProv: "1. favMap[img.ID] = true"
     Note right of FavProv: "2. Async: copy file to favorites folder"
     Note right of FavProv: "3. Async: update metadata.json"
-    Plugin->>Store: Update(img) "[IsFavorited=true]"
+    Plugin->>Store: SetFavorited(img.ID, true)
     Plugin->>Plugin: RequestFetch("Favorites")
     Note right of Plugin: "Next fetch: Favorites provider returns image"
     Note right of Plugin: "Store.Add() override: Provider → Favorites"
@@ -241,7 +259,7 @@ sequenceDiagram
         Plugin->>Store: Remove(img.ID) [deep delete]
         Note right of Plugin: "Auto-advance monitors showing this image"
     else Original provider
-        Plugin->>Store: Update(img) "[IsFavorited=false]"
+        Plugin->>Store: SetFavorited(img.ID, false)
     end
 ```
 
@@ -263,7 +281,7 @@ Phase 3: reconcileFavorites() [in Activate()]
   │   ├── If Provider=Favorites && favMap says false:
   │   │   └── store.Remove() — dead entry, source file gone
   │   └── If IsFavorited != favMap[ID]:
-  │       └── store.Update() — correct stale flag
+  │       └── store.SetFavorited() — correct stale flag
   └── Log summary of corrections
 ```
 
@@ -311,13 +329,15 @@ Providers never import or create Fyne widgets directly. They declare their UI ne
 | `BoolItem` | Checkbox/toggle with `ApplyFunc`, `EnabledIf`, `VisibleIf` |
 | `TextItem` | Text entry with validation, debounce, `PostValidateCheck`, password masking |
 | `SelectItem` | Dropdown with index-based value tracking |
+| `SliderItem` | Continuous or stepped numeric slider (e.g., Frame Size `%`, Quick Bar delay) |
 | `SecretItem` | API key/credential with `OnVerify` and `OnClear` (Transactional pattern) |
 | `ButtonItem` | Simple action button |
 | `AsyncButtonItem` | Button with loading state and background task |
 | `ConfirmButtonItem` | Button with confirmation dialog |
 | `HyperlinkItem` | Clickable URL |
 | `LabelItem` | Static text or description |
-| `QueryListItem` | Full query management list (toggle, delete, display) |
+| `QueryListItem` | Full query management list (toggle, delete, display, optional `MaxActive` quota & per-display pinning) |
+| `DisplayTargetItem` | Per-collection display pinning button + modal (`All Displays` or specific monitors), staged via Apply Changes |
 | `OAuthPickerItem` | OAuth + Picker workflow (Google Photos) |
 | `FolderPickerItem` | Native directory selector (Local Folders) |
 | `AppPickerItem` | Native executable/application selector with per-entry list and individual `Delete` buttons |
@@ -361,10 +381,10 @@ Key logic patterns for the major providers in `pkg/wallpaper/providers/`. **All 
 - **Regex Router**: Rigorous URL parsing (`UserFavoritesRegex`, `SearchRegex`)
 - **API Key Hygiene**: `ParseURL` strips `apikey` params. Keys stored in OS keychain, masked via `schema.SecretItem`
 
-### 7.2 The Met Museum (`metmuseum.go`)
-- **Schema Template**: `schema.CreateMuseumSettingsPanel()` for standardized museum layout
-- **Parallel Fetching**: `errgroup` with concurrency limit (5)
-- **Aspect Ratio Filter**: Rejects > 3.0 or < 0.33
+### 7.2 The Met Museum (`met.go`)
+- **Schema Template**: `schema.CreateMuseumSettingsPanel()` for standardized museum header + `Display as Framed Gallery` toggle
+- **Parallel Fetching**: `errgroup` with concurrency limit (`5`)
+- **Policy-Free Catalog Adapter**: Returns untouched artwork dimensions/URLs without pre-filtering aspect ratios — downstream `SmartImageProcessor` and `VirtualFramer` decide compatibility per connected monitor
 
 ### 7.3 Favorites (`favorites.go`)
 - **Worker Pattern**: File IO via `jobChan` + `runWorker` loop
@@ -475,14 +495,12 @@ This is why the crop anchor feature can integrate cleanly — it just needs to p
 - Use `schema.AddQueryConfig` for add-query modals
 - For museums: `schema.CreateMuseumSettingsPanel()`
 
-## 10. The "Live Update" Architecture (Museums)
+## 10. Centralized Museum Curation (`pkg/curation`)
 
-### 10.1 The Fallback Chain
-`InitRemoteCollection()` logic:
-1. **Remote Fetch**: HTTP GET `raw.githubusercontent.com/.../met.json` (Timeout: 3s)
-2. **Local Cache**: If remote fails, load `~/.config/spice/cache/met/met_cache.json`
-3. **Embed**: If cache missing, load `//go:embed met.json`
-4. **Hardcoded**: If all fails, load `SpiceMelangeIDs` (Go `const` slice)
+Museum curated tours live in `docs/collections/<name>.json` (the single source of truth) and are served through `pkg/curation.Manager` (`curation.GetManager().GetCollection(p.ID())`) with a 3-tier offline-resilient hierarchy:
+1. **Remote GitHub OTA (`SyncAll`)**: Fetches updated `docs/collections/<name>.json` from `raw.githubusercontent.com` during nightly refresh (when `Museum Collection OTA` is enabled).
+2. **Local Disk Cache**: Falls back to `<AppData>/Spice/cache/curation/` when offline or timed out.
+3. **Embedded Binary Snapshot**: Falls back to `pkg/curation/zz_generated_provider_map.go` (generated by `cmd/util/sync_collections/main.go`) on fresh offline installs or when the binary is newer than the cached file.
 
 ## 11. Development Environment & Secrets
 
@@ -531,12 +549,13 @@ make check-i18n              # 3. CI verifies sync
 - **Sanitization**: Dynamic strings must pass through `SanitizeMenuString`
 - **Rune-Aware Truncation**: Always `[]rune` before slicing
 
-## 13. UI Configuration & State Management
+## 13. UI Configuration & Staged Persistence Rules
 
-### 13.1 Automatic Config Saves
-Spice implements an automatic state management pattern via `SettingsManager` (`pkg/ui/setting/manager.go`) to remove boilerplate dirty tracking and manual "Save" buttons.
-- Any change to a schema-driven UI component (e.g., `schema.TextItem`, `schema.BoolItem`) automatically triggers its configured `ApplyFunc` and marks the config state as dirty.
-- The `SettingsManager` automatically intercepts these changes and invokes the `OnSettingsSaved` callback to persist the configuration to disk (e.g., `cfg.save()`).
+### 13.1 Staged "Apply Changes" vs. Immediate List Actions (Zero Double-Persistence)
+`SettingsManager` (`ui/settings_manager.go`) enforces a strict boundary between **Staged Controls** and **Immediate List/Transactional Controls** (see §6.3–6.5):
+- **Staged Controls (`BoolItem`, `TextItem`, `SelectItem`, `SliderItem`, `AppPickerItem`, `DisplayTargetItem`)**: Mutate UI memory **only** while the user edits widgets, comparing live state against `sm.registry[name]` to enable or disable **"Apply Changes"**. Their `ApplyFunc` closures (followed by `OnSettingsSaved` → `cfg.Save()` and optional `RefreshImagesAndPulse` when `NeedsRefresh: true`) run **only when the user clicks "Apply Changes"**. Never mutate `Config` inside intermediate button/list handlers while also lighting up "Apply Changes".
+- **Transactional / Immediate Controls (`SecretItem` Verify/Clear, `OAuthPickerItem`, `FolderPickerItem`, `QueryListItem` add/remove/toggle in Full Edition)**: Persist directly via thread-safe `*Config` methods (`c.save()`) as explicit user transactions without marking the staged "Apply Changes" bar dirty.
+- **Programmatic Widget Sync**: `sm.SetValue(name, val)` updates a widget visually without marking it dirty for "Apply Changes".
 
 ### 13.2 Schema Modifiers
 When building settings panels, use schema decorators rather than raw Fyne widgets:
@@ -580,3 +599,16 @@ The `ActivityGate` automatically suppresses automatic wallpaper rotation (`CmdNe
    - **macOS**: Evaluates `CGWindowListCopyWindowInfo` with >=50% display/window overlap attribution and `pmset -g batt`.
 3. **3D GPU Load (Windows S5)**: Samples PDH `\GPU Engine(*engtype_3D*)\Utilization Percentage` (`PdhGetFormattedCounterArrayW`) and engages when the foreground PID sustains >=30% 3D utilization across 2 consecutive ticks.
 4. **Battery Saver**: Engages when discharging at or below threshold (10/15/20/25%) and latches until AC power is connected or charge recovers by +10%.
+
+## 16. v3 Subsystems: Edition Policy, Capability Interfaces, Quick Bar, MCP & Ask Chilli
+
+1. **Edition Policy (`pkg/wallpaper/edition_policy.go`)**:
+   - Centralizes Full Edition vs. Spice Lite (`-tags lite`) rules: Lite caps active queries to `1` museum, `1` local folder, and `1` public Wallhaven search (`GetEffectiveQueries`), while locking Pexels, Google Photos, Wallhaven Sync, Per-Display Pinning, Focus Mode, MCP, and Ask Chilli without destroying saved user config.
+2. **Open/Closed Provider Capability Interfaces (`pkg/provider/provider.go`)**:
+   - Zero `switch providerID` branches in `pkg/wallpaper/`, `pkg/askchilli/`, `pkg/api/`, or `ui/`. Features dispatch polymorphically via `CatalogSearchProvider`, `SearchQueryProvider`, `ExclusionQueryProvider`, `ResolutionAwareProvider`, `PacedProvider`, `Syncer`, `RemoteConfigSyncer`, `ThumbnailProvider`, and `GalleryProvider`.
+3. **Floating Quick Bar (`pkg/hotkey/core/` & `pkg/hotkey/native/`)**:
+   - Pure-Go `Controller`, `LeftModGate`, and 4-zone vector `hudrender` (`pkg/hotkey/core`, zero Fyne/OS imports) paired with native non-activating overlays (Win32 `WS_EX_LAYERED | WS_EX_NOACTIVATE` Raw Input thread; macOS lock-free `atomic.Pointer` Carbon/NSEvent + borderless `NSPanel`, zero Accessibility permissions). Supports progressive 15-use zone-label onboarding (`QuickBarStyleMode`).
+4. **Opt-In Stateless Streamable-HTTP MCP Server (`pkg/api/mcp*.go` & `pkg/wallpaper/mcp_*.go`)**:
+   - Disabled by default; dedicated port `49453` (`127.0.0.1` or private LAN/Tailscale `0.0.0.0` with RFC 1918 + Host/Origin guards), keeping `/local/` strictly on `127.0.0.1:49452`. Exposes 11 tools including one-shot `show_wallpaper_now` and multi-museum `(AI Added)` packs under `ai_collections/`.
+5. **Ask Chilli 11-Language Offline Spotlight (`pkg/askchilli/`, `ui/chillihost/`, `ui/chillirender/`, `pkg/ui/fontstack/`)**:
+   - Pure-Go two-stage offline NLU across all 11 production languages (`en`, `de`, `es`, `fr`, `it`, `ja`, `pt`, `ru`, `uk`, `zh`, `zh-Hant`): Stage-1 `bytectlgo/hassil` Vellum FST (`< 5 ms`, `0 MB` idle RAM) + Concept-to-English FSTs, backed by Stage-2 pure-Go Hugot (`gomlx`) INT8 `TaylorAI/bge-micro-v2` (`~18 MB` embedded via `!lite`, lazy-loaded on first ambiguous query) and routed onto the same internal controller methods used by MCP.

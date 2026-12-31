@@ -1,5 +1,5 @@
 <!-- markdownlint-disable MD033 MD041 -->
-<p align="center"><img src="images/readme-banner.png" height="400" alt="Spice logo" /></p>
+<p align="center"><img src="images/readme-banner.webp" height="400" alt="Spice logo" /></p>
 
 <h1 align="center">Spice 🌶️ | A highly-concurrent, plugin-driven desktop environment engine for macOS and Windows, written in Go.</h1>
 
@@ -23,7 +23,7 @@ Spice is a premium wallpaper manager that automatically cycles high-quality wall
 > **How Spice Is Distributed Starting in `v3.0` (`v2.8.1` Was the Last Free Full GitHub Download)**
 > Keeping Spice fast, signed, notarized, and reliable across Windows and macOS takes ongoing development time and annual developer/certificate costs. Starting with **`v3.0.0`**, **Spice Full Edition** is a **one-time purchase (no subscriptions)** on the official app stores:
 > * **Windows:** Standalone `.exe` / WinGet downloads ended at `v2.8.1`. Get **Spice Full Edition** on the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) *(your existing `v2.8.1` settings and Favorites carry over automatically — just uninstall your old standalone copy afterward so both don't launch at login)*.
-> * **macOS:** Direct `.dmg` downloads on GitHub Releases and `brew install --cask spice` now install **Spice Lite** (`Spice Lite.app`) — free forever with core sources and Virtual Framing, while preserving your saved settings intact. For all 6 museum collections simultaneously, Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, and local MCP automation, get **Spice Full Edition** on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12).
+> * **macOS:** Direct `.dmg` downloads on GitHub Releases and `brew install --cask spice` now install **Spice Lite** (`Spice Lite.app`) — free forever with core sources and Virtual Framing, while preserving your saved settings intact. For all 6 museum collections simultaneously, **Ask Chilli** (11-language offline Spotlight), Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, and Local & LAN MCP automation, get **Spice Full Edition** on the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12).
 > * **Staying on `v2.8.1`?** `v2.8.1` remains available in [past GitHub releases](https://github.com/dixieflatline76/Spice/releases/tag/v2.8.1) — simply uncheck **Enable New Version Check** in `App` Preferences to turn off update reminders.
 
 <p align="center">
@@ -42,7 +42,7 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
 ## ✨ Key Features
 
 ### 🌎 Infinite Sources
-*   **🔗 Browser Companion:** Use our [**Chrome Extension**](https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb) or [**Firefox Add-on**](https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/) to seamlessly send any image from the web to your desktop.
+*   **🔗 Browser Companion:** Use our [**Chrome Extension**](https://chromewebstore.google.com/detail/ekodikedjmhnganfcfleabcfohdjkoeb), [**Firefox Add-on**](https://addons.mozilla.org/en-US/firefox/addon/spice-wallpaper-manager/), or **Safari Web Extension** (bundled inside `Spice.app` on macOS and included in the Lite DMG) to add Wallhaven, Pexels, and Wikimedia Commons searches or collections in one click.
 *   **🏛️ The Museum Experience:** Turn your desk into a gallery with 4K+ Open Access masterpieces from **The Met**, **Art Institute of Chicago**, **Cleveland Museum of Art**, the **Rijksmuseum** (Amsterdam), **Statens Museum for Kunst** (Denmark), and the **J. Paul Getty Museum**.
     *   **Offline Salon Galleries:** Browse curated collections directly in your browser with our stunning, locally-generated masonry preview galleries—available offline with a single click from the preferences panel.
 *   **📸 Curated Sources:** Native support for **Wallhaven**, **Pexels**, and **Wikimedia Commons**.
@@ -69,7 +69,7 @@ Spice isn't just a basic script; it's a high-performance, multi-threaded desktop
 
 ### 🎮 Control & Experience
 *   **⌨️ Floating Quick Bar Shortcuts:** Control all displays or individual monitors instantly from anywhere without cluttering global OS hotkeys.
-*   **🌐 Multilingual Support:** Fully localized in 12 languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, and Chinese Traditional).
+*   **🌐 Multilingual Support:** Fully localized in 11 languages (English, German, Spanish, French, Italian, Portuguese, Japanese, Russian, Ukrainian, Chinese Simplified, and Chinese Traditional) across both the desktop UI and Ask Chilli offline natural-language understanding.
 
 #### Floating Quick Bar & 9-Way Crop Grid
 Summon a non-activating floating quick bar at the bottom-center of the monitor under your cursor (**`Option + Tab` (`⌥⇥`)** on macOS · **Tap `Left Ctrl + Left Alt`** on Windows) without stealing window focus. On `2+` displays, it opens on **`ALL`** (with per-wallpaper controls dimmed until you press **`Tab`** or **`1`–`9`**); on `1` display, it opens directly on **`#1`**:
@@ -101,14 +101,31 @@ Summon a non-activating floating quick bar at the bottom-center of the monitor u
 ## 📦 Installation
 
 ### For macOS
-* **Spice Full Edition (Recommended):** Install the official signed & sandboxed build (`Spice.app`) from the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) — one-time purchase (no subscriptions) with automatic updates, all 6 simultaneous museum collections, Google Photos, Pexels, Wallhaven account sync, Per-Display Sources, Focus Mode, and local MCP support.
+* **Spice Full Edition (Recommended):** Install the official signed & sandboxed build (`Spice.app`) from the [**Mac App Store**](https://apps.apple.com/us/app/spice-wallpaper-manager/id6760980759?mt=12) — one-time purchase (no subscriptions) with automatic updates, all 6 simultaneous museum collections, **Ask Chilli** (11-language offline Spotlight), Google Photos, Pexels, Wallhaven account sync, Per-Display Source Pinning, Focus Mode, bundled Safari Web Extension, and Local & LAN MCP support.
 * **Spice Lite (Free):** Download `Spice-Lite-<version>-macos-arm64.dmg` (`Spice Lite.app`) from [GitHub Releases](https://github.com/dixieflatline76/Spice/releases/latest) or install via Homebrew:
   ```bash
   brew install --cask spice
   ```
 
 ### For Windows
-* **Spice Full Edition:** Install the official signed build directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) — one-time purchase (no subscriptions) with automatic updates and pre-configured cloud OAuth credentials. *(Standalone Windows `.exe` and WinGet releases ended at `v2.8.1`.)*
+* **Spice Full Edition:** Install the official signed build directly from the [**Microsoft Store**](https://apps.microsoft.com/detail/9NPBQ3C91WPF) — one-time purchase (no subscriptions) with automatic updates, Ask Chilli offline Spotlight, Local & LAN MCP support, and pre-configured cloud OAuth credentials. *(Standalone Windows `.exe` and WinGet releases ended at `v2.8.1`.)*
+
+### Edition Comparison (Full Edition vs. Spice Lite)
+
+| Capability | Spice Full Edition *(Mac App Store & Microsoft Store)* | Spice Lite *(Free macOS DMG / Homebrew)* |
+| :--- | :--- | :--- |
+| **Pricing** | One-time purchase (no subscriptions) | Free forever |
+| **Open-Access Museums (6 Museums, 38 Collections)** | Unlimited active collections simultaneously | Up to **1** active museum collection at a time |
+| **Local Folders** | Unlimited active folders + `(AI Added)` museum packs | Up to **1** active local folder |
+| **Wallhaven** | Unlimited searches + API key & **Favorites Sync** | Up to **1** active public search |
+| **Wikimedia Commons & Local Favorites** | Included (Unlimited) | Included (Unlimited) |
+| **Smart Fit 2.0 & Virtual Museum Framing (5 Styles)** | Included | Included |
+| **Floating Quick Bar & 9-Way Crop Grid** | Included (`Space` launches **Ask Chilli**) | Included (`Space` closes Quick Bar) |
+| **Ask Chilli (11-Language Offline Spotlight)** | Included (100% offline, 0 MB idle RAM) | — |
+| **Pexels & Google Photos** | Included | — |
+| **Per-Display Source Pinning & Focus Mode** | Included | — |
+| **Local & LAN MCP Server (11 AI Tools)** | Included (Opt-in, port `49453`) | — |
+| **Safari Web Extension (macOS)** | Embedded directly inside `Spice.app` | Bundled `.app` in Lite DMG |
 
 ### 🌐 Browser Companion Extension
 
@@ -129,15 +146,14 @@ Note: The compiled App Store releases include production OAuth credentials. If y
 ### Tips
 
 * **Wallhaven Favorites:** To use your private collection, use the URL format with your User ID: `https://wallhaven.cc/user/<username>/favorites/<id>`, rather than the generic favorites link.
-* **Disable Local Favorites:** To turn off the "Favorite Images" provider, simply uncheck the "Active" box next to its query in the **Spice Preferences** > **Wallpaper** tab.
+* **Disable Local Favorites:** To turn off the **Favorites** provider, uncheck the **Active** box next to **Personal Collection** in **Spice Preferences → Wallpaper → Personal**, then click **Apply Changes**.
 
 ## 🔮 Roadmap
 
 We have big plans for Spice!
 
-* **Linux & Intel Mac Support:** While we currently focus on Apple Silicon (arm64), we plan to expand our official builds to Intel Macs and Linux.
-* **More Providers:** Adding support for other wallpaper sources like **Pixabay**.
-* **In-App Natural-Language Command Bar:** An instant, zero-bloat Spotlight-style tray command bar for searching and controlling displays in plain English without an external AI client.
+* **Linux & Intel Mac Support:** While we currently focus on Apple Silicon (arm64) and Windows (x64), we plan to expand our official builds to Intel Macs and Linux.
+* **More Providers:** Adding support for additional open-access museums and wallpaper sources like **Pixabay**.
 
 ## ⚠️ Known Limitations
 
@@ -148,4 +164,4 @@ We have big plans for Spice!
 Found a bug or have an idea? Please open an issue on [GitHub](https://github.com/dixieflatline76/Spice/issues).
 
 ---
-<p align="center"><a href="privacy.html">Privacy Policy</a> | PolyForm Noncommercial 1.0.0 - Copyright (c) 2026 Karl Kwong</p>
+<p align="center"><a href="https://spicebox.dev/user_guide.html">User Guide</a> | <a href="https://spicebox.dev/support.html">Support</a> | <a href="https://spicebox.dev/privacy.html">Privacy Policy</a> | <a href="https://spicebox.dev/terms.html">Terms of Service</a> | PolyForm Noncommercial 1.0.0 - Copyright (c) 2026 Karl Kwong</p>

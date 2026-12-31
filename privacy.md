@@ -1,66 +1,66 @@
----
-layout: default
-title: Privacy Policy
----
-
 # Privacy Policy
 
-**Effective Date:** March 15, 2026
+**Effective Date:** December 31, 2026
 
 ## Introduction
 
-This Privacy Policy describes how the **Spice Wallpaper Manager** (the "Application") and the **Spice Wallpaper Manager Extension** (the "Extension") collect, use, and handle your information. We are committed to protecting your privacy and ensuring that your data remains under your control.
+This Privacy Policy describes how **Spice Wallpaper Manager** (including **Spice Full Edition** and **Spice Lite**, collectively the "Application") and the **Spice Wallpaper Manager Extension** for Chrome, Firefox, and Safari (the "Extension") handle your information. We are committed to protecting your privacy and ensuring that your data remains strictly under your control.
 
 ## Data Collection and Usage
 
 ### 1. No Personal Identifiable Information (PII)
-We **do not** collect, store, or transmit any personally identifiable information (PII) such as your name, email address, physical address, or phone number.
+We **do not** collect, store, or transmit any personally identifiable information (PII) such as your name, email address, physical address, or phone number, and the Application includes **zero** analytics SDKs, crash telemetry beacons, or advertising trackers.
 
 ### 2. Local-Only Operation (No Central Server)
 Spice is a **100% client-side application**. We do not operate a central backend server.
-- **Spice Wallpaper Manager (Desktop App):** Stores your wallpaper configuration, history, and image references locally on your computer's file system.
-- **Spice Wallpaper Manager Extension:** Communicates **only** with the locally installed Desktop App via a local loopback connection (`127.0.0.1` / `localhost`).
-- **Opt-In Local MCP Server (Full Edition):** Disabled by default. When explicitly enabled by you in Preferences, it listens locally on `127.0.0.1` (or your private LAN if you select Local Network mode) so your own AI tools can control Spice directly with zero cloud relay or telemetry.
-- **No Remote Storage:** Since there is no central server, we have no technical means to collect, view, or store your data remotely. All your personal configurations and selected images stay on your machine.
+- **Spice Wallpaper Manager (Desktop App):** Stores your wallpaper configuration, rotation history, favorites, and cached image derivatives locally on your computer's file system. API keys and OAuth tokens are stored locally using your operating system's native credential store (macOS Keychain or Windows Credential Manager).
+- **Spice Wallpaper Manager Extension (Chrome, Firefox & Safari):** Communicates **only** with the locally running Desktop App via a local loopback connection (`127.0.0.1:49452` / `localhost`).
+- **Opt-In MCP Server (Full Edition):** Disabled by default. When explicitly enabled by you in **Preferences → App → AI & MCP**, it listens locally on `127.0.0.1:49453` (or on your private LAN / Tailscale interface if you explicitly select Local Network mode) so your own AI clients can control Spice directly with zero cloud relay or telemetry.
+- **No Remote Storage:** Because we operate no central server, we have no technical means to collect, view, or store your personal configurations, prompts, or selected images remotely.
 
-### 3. Website Content and Web History (Extension Only)
-The Extension requires permission to read the URL of your active browser tab ("activeTab" or host permissions) for the sole purpose of:
-1.  **Detection:** Identifying if you are currently viewing a supported wallpaper collection page (e.g., on Wallhaven, Pexels, or Wikimedia Commons).
-2.  **Functionality:** Enabling the "Add to Spice" button to transfer that specific collection URL to your local Desktop App.
+### 3. On-Device AI — Ask Chilli Spotlight (100% Offline)
+In **Spice Full Edition**, the built-in **Ask Chilli** natural-language command bar runs **100% offline on your device**:
+- **Local Execution Only:** Every prompt you type into Ask Chilli is parsed locally in memory using a compiled finite-state grammar and an embedded on-device semantic model (`bge-micro-v2` ONNX).
+- **Zero Cloud LLM Calls:** Ask Chilli never sends your text prompts, display names, or desktop metadata to OpenAI, Google, Anthropic, or any external AI server.
+- **Search Queries Only When Requested:** Network requests occur only when your command asks Spice to fetch matching wallpapers from one of Spice's supported wallpaper or open-access museum catalogs (see Section 6).
+
+### 4. Website Content and Web History (Browser Extensions Only)
+The Extension (on Chrome/Chromium browsers, Firefox, and Safari on macOS) requests permission to read the URL of your active browser tab (`activeTab` or supported host permissions) for the sole purpose of:
+1. **Detection:** Identifying locally whether you are currently viewing a compatible wallpaper search, category, or collection page on a supported site (Wallhaven, Pexels, or Wikimedia Commons).
+2. **Functionality:** Enabling the one-click **"Add to Spice"** action to send that specific collection URL to your locally running Desktop App.
 
 **Crucially:**
-- This URL checking occurs locally within your browser.
-- URL data is **never** sent to us or any third-party analytics servers.
-- URL data is transmitted to the Spice Desktop App on your machine only when you explicitly click the "Add to Spice" button.
+- All URL pattern matching occurs locally inside your browser.
+- Browsing history and tab URLs are **never** transmitted to us or to any third-party analytics service.
+- A URL is sent to your local Spice Desktop App (`127.0.0.1:49452`) **only** when you explicitly click the Extension action to add it.
 
-### 4. Google Photos API Data (Photos Picker API)
-Our Application uses the **Google Photos Picker API** to allow you to select your own photos for use as wallpapers.
-- **Access:** We only access the specific media items that you explicitly select using the Google-provided picker dialog. We do not have access to your entire library.
-- **Storage:** We store a local reference (product URL) for the selected images to allow the Application to fetch and apply them as wallpapers. This metadata is stored only on your local machine.
-- **Usage:** Your Google Photos data is used solely to provide the wallpaper management functionality of Spice. 
-- **Data Retention:** Because Spice operates entirely as a local desktop application, we do not retain your Google user data on any remote servers or databases. The local references (product URLs) to your selected Google Photos are retained strictly on your personal device's local file system for only as long as you keep those images in your active wallpaper rotation.
-- **Data Deletion:** You maintain complete control over the deletion of your data. You can delete your Google user data at any time by removing the selected photos from your wallpaper rotation within the application, clearing the local application data directory, or by uninstalling the application. Once removed locally, the data is permanently deleted.
-- **Limited Use Disclosure:** Spice's use and transfer to any other app of information received from Google APIs will adhere to [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
+### 5. Google Photos API Data (Photos Picker API)
+In **Spice Full Edition**, the Application uses the **Google Photos Picker API** to let you display your own selected photos as desktop wallpapers:
+- **Selective Access:** We only access the specific media items that you explicitly pick inside Google's official browser-based Picker dialog. Spice never requests or receives read access to your entire Google Photos library.
+- **Storage:** Spice stores local references and downloaded image copies strictly on your personal computer's local file system so they can be fitted and applied to your displays.
+- **Usage:** Your Google Photos data is used solely to provide wallpaper rotation and framing on your local machine.
+- **Data Retention:** Because Spice operates entirely on your local device, we never retain Google user data on any remote server or database. Local references and cached files remain on your device only for as long as you keep Google Photos active in your wallpaper rotation.
+- **Data Deletion:** You have complete control over deletion at any time — unauthorize or remove Google Photos in **Preferences → Wallpaper → Personal → Google Photos**, clear the wallpaper cache in **Preferences → Wallpaper → General → Actions**, or uninstall the Application to permanently delete all local copies and credentials.
+- **Limited Use Disclosure:** Spice's use and transfer to any other app of information received from Google APIs will adhere to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements.
 
-### 5. Other Third-Party Services
-The Application connects to third-party wallpaper and open-access museum providers (Wallhaven, Pexels, Wikimedia Commons, The Metropolitan Museum of Art, Art Institute of Chicago, Cleveland Museum of Art, Rijksmuseum, Statens Museum for Kunst, and the J. Paul Getty Museum) to download images *at your request*.
-- When you add a collection or fetch wallpapers, your IP address and request details are visible to these third-party providers as part of standard HTTP web traffic.
-- We do not control these third parties and their data practices are governed by their respective privacy policies.
+### 6. Other Third-Party Content Providers
+The Application connects directly from your device to third-party wallpaper and open-access museum providers (**Wallhaven**, **Pexels**, **Wikimedia Commons**, **The Metropolitan Museum of Art**, **Art Institute of Chicago**, **Cleveland Museum of Art**, **Rijksmuseum**, **Statens Museum for Kunst**, and the **J. Paul Getty Museum**) to search and download images *at your request* (as well as GitHub when checking for optional Museum Collection OTA curation updates or standalone Lite version updates).
+- Standard HTTP requests made directly from your computer to those services expose your IP address and request parameters to the respective provider under standard internet protocols.
+- Each third-party service is governed by its own terms and privacy policy.
 
 ## Data Selling and Sharing
-We **do not** sell, trade, or share your personal data or Google User Data with third parties. No data is used for advertising or marketing purposes.
+We **do not** sell, rent, trade, or share personal data or Google User Data with third parties, nor is any user data ever used for advertising, profiling, or external AI model training.
 
 ## Data Security
-We implement local security measures to protect your configuration and metadata. Since all data is stored locally, the security of your information also depends on the security of your personal computer.
+Sensitive API keys and OAuth tokens are stored in your operating system's native encrypted credential vault (macOS Keychain / Windows Credential Manager), and local extension communication is restricted to loopback (`127.0.0.1`). Because all application state resides on your device, protecting your user account and computer also protects your local Spice data.
 
 ## Source-Available Transparency
-Spice is a source-available project. We believe in transparency and security by design.
-- **Source Code:** You are welcome and encouraged to review our full source code on [GitHub](https://github.com/dixieflatline76/Spice).
-- **Verifiable Builds:** All releases are built automatically using GitHub Actions transparency logs.
-- **Integrity:** We provide SHA-256 hashcodes for all binary releases, ensuring that the software you run matches the source code and has not been tampered with.
+Spice is source-available so you can verify these guarantees directly:
+- **Source Code:** Inspect the full codebase on [GitHub](https://github.com/dixieflatline76/Spice).
+- **Automated Builds:** Official releases are built through automated GitHub Actions workflows, with SHA-256 checksums published for standalone artifacts.
 
 ## Changes to This Policy
-We may update our Privacy Policy from time to time. We will notify you of any changes by posting the new Privacy Policy on this page.
+We may update this Privacy Policy from time to time to reflect new features or compliance requirements. Updates will be posted at [https://spicebox.dev/privacy.html](https://spicebox.dev/privacy.html) with a revised Effective Date.
 
 ## Contact Us
-If you have any questions about this Privacy Policy, please contact us at: karl.kwong@gmail.com
+If you have any questions about this Privacy Policy, please contact: [karl.kwong@gmail.com](mailto:karl.kwong@gmail.com)

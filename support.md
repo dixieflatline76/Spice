@@ -1,27 +1,25 @@
----
-layout: default
-title: Support
----
-
 # Spice Support
 
-<p class="intro">We are dedicated to making Spice the best wallpaper manager for macOS and Windows. If you encounter any bugs, have feature requests, or need technical assistance, please use our GitHub Issue Tracker.</p>
-<p class="intro" style="font-size: 1.05rem; margin-bottom: 2rem;">Before opening a ticket, check the <a href="user_guide.html" style="color: var(--accent-color); font-weight: 600;">User Guide</a> — it covers common questions about setup, providers, keyboard shortcuts, and troubleshooting.</p>
+We are dedicated to making Spice the best wallpaper manager for macOS and Windows.
+
+Before opening a ticket, check the [**User Guide**](https://spicebox.dev/user_guide.html) — it covers setup, Ask Chilli Spotlight, the Floating Quick Bar, Virtual Museum Framing, all 12 wallpaper sources, browser extensions, and MCP configuration.
 
 ## How to Get Help
 
-The fastest way to get support is to open a new issue on our GitHub repository:
+* **Bug Reports & Feature Requests:** [Open a Support Ticket on GitHub](https://github.com/dixieflatline76/Spice/issues/new/choose)
+* **Direct Email (Store Purchases, Licensing, or Partnerships):** [karl.kwong@gmail.com](mailto:karl.kwong@gmail.com)
 
-<a href="https://github.com/dixieflatline76/Spice/issues/new/choose" target="_blank" class="support-btn">Open a Support Ticket</a>
+### Troubleshooting Checklist
 
-When opening an issue, please include:
-- Your OS version (e.g., Windows 11 24H2 or macOS Sequoia).
-- Your hardware & display setup (e.g., dual-monitor 4K + ultrawide, Apple Silicon MacBook Pro, or Windows PC).
-- A clear description of the problem or request.
+When reporting an issue, please include:
+1. **Operating System:** e.g., Windows 11 `24H2` or macOS Sequoia / Tahoe (`arm64`).
+2. **Spice Edition & Version:** Mac App Store Full Edition, Microsoft Store Full Edition, or Spice Lite (`.dmg` / Homebrew), plus the version shown in **Tray → About Spice**.
+3. **Display Setup:** e.g., dual-monitor 4K + 21:9 ultrawide, portrait display, or laptop + external dock.
+4. **Steps & Debug Logs (if reproducible):** For intermittent rotation, download, or shortcut issues, enable **Enable Debug Logging** in **Preferences → App → General**, reproduce the issue once, and attach the relevant log excerpt (making sure not to include personal paths you wish to keep private).
 
 ## Other Resources
 
-- **Privacy Policy**: [spicebox.dev/privacy](https://spicebox.dev/privacy)
-- **Source Code**: [github.com/dixieflatline76/Spice](https://github.com/dixieflatline76/Spice)
-
-*Spice is maintained by Karl Kwong. For direct inquiries, you can reach out via GitHub.*
+* **User Guide:** [spicebox.dev/user_guide.html](https://spicebox.dev/user_guide.html)
+* **Privacy Policy:** [spicebox.dev/privacy.html](https://spicebox.dev/privacy.html)
+* **Terms of Service:** [spicebox.dev/terms.html](https://spicebox.dev/terms.html)
+* **Source Code:** [github.com/dixieflatline76/Spice](https://github.com/dixieflatline76/Spice)

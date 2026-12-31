@@ -4,28 +4,49 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Support - Spice 🌶️</title>
+    <meta name="description" content="Get support for Spice Wallpaper Manager on macOS and Windows — user guide, troubleshooting checklist, GitHub issue tracker, and direct contact.">
     <link rel="canonical" href="https://spicebox.dev/support.html">
+    <link rel="icon" type="image/png" href="images/favicon.png">
     <link rel="stylesheet" href="index.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
     <style>
-        .content-page { padding-top: 120px; max-width: 800px; margin: 0 auto 100px; }
-        .content-card { padding: 4rem; border-radius: 24px; text-align: center; }
-        h1 { margin-bottom: 1.5rem; font-size: 3rem; }
-        .intro { font-size: 1.2rem; color: var(--text-secondary); margin-bottom: 3rem; }
-        .support-btn { 
-            display: inline-block; 
-            background: var(--accent-color); 
-            color: white; 
-            padding: 1.2rem 2.5rem; 
-            border-radius: 50px; 
-            font-weight: 600; 
-            font-size: 1.1rem;
+        .content-page { padding-top: 120px; max-width: 860px; margin: 0 auto 100px; padding-left: 20px; padding-right: 20px; }
+        .content-card { padding: 3.5rem; border-radius: 24px; text-align: center; }
+        h1 { margin-bottom: 1.2rem; font-size: 2.8rem; }
+        .intro { font-size: 1.15rem; color: var(--text-secondary); margin-bottom: 1.8rem; }
+        .support-btn {
+            display: inline-block;
+            background: var(--accent-color);
+            color: white;
+            padding: 1.1rem 2.4rem;
+            border-radius: 50px;
+            font-weight: 600;
+            font-size: 1.05rem;
             box-shadow: 0 10px 20px rgba(255, 77, 0, 0.3);
+            margin: 0.5rem 0 2.5rem;
         }
         .support-btn:hover { transform: translateY(-3px); box-shadow: 0 15px 30px rgba(255, 77, 0, 0.4); }
-        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; margin-top: 4rem; text-align: left; }
+        .checklist-card {
+            text-align: left;
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 16px;
+            padding: 1.75rem 2rem;
+            margin-top: 1rem;
+        }
+        .checklist-card h2 { font-size: 1.25rem; color: var(--accent-color); margin-bottom: 0.85rem; }
+        .checklist-card ul { padding-left: 1.4rem; color: var(--text-secondary); line-height: 1.7; }
+        .checklist-card li { margin-bottom: 0.45rem; }
+        .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; margin-top: 2.5rem; text-align: left; }
         .info-box h3 { margin-bottom: 0.5rem; color: var(--text-primary); }
-        .info-box p { color: var(--text-secondary); font-size: 0.9rem; }
+        .info-box p { color: var(--text-secondary); font-size: 0.92rem; line-height: 1.6; }
+        .info-box a { color: var(--accent-color); font-weight: 600; }
+        @media (max-width: 768px) {
+            .content-card { padding: 2rem; }
+            .info-grid { grid-template-columns: 1fr; }
+        }
     </style>
 </head>
 <body>
@@ -45,25 +66,35 @@
         <div class="content-card glass">
             <h1>Get Support</h1>
             <p class="intro">Dedicated to making Spice the best wallpaper manager for macOS and Windows.</p>
-            <p class="intro" style="font-size: 1.05rem; margin-bottom: 2rem;">Before opening a ticket, check the <a href="user_guide.html" style="color: var(--accent-color); font-weight: 600;">User Guide</a> — it covers common questions about setup, providers, keyboard shortcuts, and troubleshooting.</p>
-            
-            <a href="https://github.com/dixieflatline76/Spice/issues/new/choose" target="_blank" class="support-btn">Open a Support Ticket</a>
+            <p class="intro" style="font-size: 1.02rem;">Before opening a ticket, check the <a href="user_guide.html" style="color: var(--accent-color); font-weight: 600;">User Guide</a> — it covers setup, Ask Chilli Spotlight, the Floating Quick Bar, Virtual Museum Framing, all 12 providers, and browser extensions.</p>
+
+            <a href="https://github.com/dixieflatline76/Spice/issues/new/choose" target="_blank" rel="noopener noreferrer" class="support-btn">Open a Support Ticket</a>
+
+            <div class="checklist-card">
+                <h2>Troubleshooting Checklist</h2>
+                <ul>
+                    <li><strong>Operating System:</strong> e.g., Windows 11 24H2 or macOS Sequoia / Tahoe (Apple Silicon).</li>
+                    <li><strong>Edition &amp; Version:</strong> Mac App Store Full Edition, Microsoft Store Full Edition, or Spice Lite (DMG / Homebrew), plus the version in <em>Tray → About Spice</em>.</li>
+                    <li><strong>Display Setup:</strong> e.g., dual-monitor 4K + 21:9 ultrawide, portrait display, or laptop + external dock.</li>
+                    <li><strong>Debug Logs:</strong> For intermittent issues, turn on <strong>Enable Debug Logging</strong> in <em>Preferences → App → General</em>, reproduce once, and include the relevant excerpt.</li>
+                </ul>
+            </div>
 
             <div class="info-grid">
                 <div class="info-box">
-                    <h3>Bugs & Features</h3>
-                    <p>Report issues or suggest new features directly on our GitHub tracker.</p>
+                    <h3>Bugs &amp; Feature Requests</h3>
+                    <p>Report bugs or propose new museum collections and features directly on our <a href="https://github.com/dixieflatline76/Spice/issues" target="_blank" rel="noopener noreferrer">GitHub Issue Tracker</a>.</p>
                 </div>
                 <div class="info-box">
                     <h3>Direct Contact</h3>
-                    <p>For inquiries regarding licensing or partnerships, email karl.kwong@gmail.com</p>
+                    <p>For App Store / Microsoft Store purchase questions, licensing, or partnerships, email <a href="mailto:karl.kwong@gmail.com">karl.kwong@gmail.com</a>.</p>
                 </div>
             </div>
         </div>
     </main>
 
     <footer>
-        <p>© 2026 Spice Project. Here to help.</p>
+        <p>© 2026 Spice Project. <a href="user_guide.html" style="color: #ff4d00; font-weight: 600;">User Guide</a> · <a href="support.html" style="color: #ff4d00; font-weight: 600;">Support</a> · <a href="privacy.html" style="color: #ff4d00; font-weight: 600;">Privacy</a> · <a href="terms.html" style="color: #ff4d00; font-weight: 600;">Terms</a> · <a href="https://youtube.com/@dixieflatline76" style="color: #ff4d00; font-weight: 600;" target="_blank" rel="noopener noreferrer">YouTube</a> · <a href="https://github.com/dixieflatline76/Spice" style="color: #ff4d00; font-weight: 600;" target="_blank" rel="noopener noreferrer">GitHub</a></p>
     </footer>
 </body>
 </html>

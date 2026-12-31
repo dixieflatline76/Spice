@@ -1,246 +1,121 @@
 # How to Create a New Museum Provider
 
-This guide details how to implement a new "Museum Template" provider in Spice, meant specifically for cultural institutions and open access repositories (like the Metropolitan Museum of Art or the Art Institute of Chicago). Museum providers follow a distinct pattern compared to standard search-based providers (like Pexels or Wallhaven).
+This guide explains how to add an Open-Access cultural institution (such as The Met, Art Institute of Chicago, Rijksmuseum, Cleveland Museum of Art, J. Paul Getty Museum, or Statens Museum for Kunst) to Spice `v3.x`.
 
-## 1. The Core Philosophy
+Museum providers build on [**`creating_new_providers.md`**](creating_new_providers.md) (`provider.ImageProvider`) with curated tours, Offline Salon Galleries, Virtual Museum Framing, and optional natural-language catalog search.
 
-**The "Why"**: The general purpose of a Museum Provider is to surface high-quality, public domain fine art. However, museums are not generic image aggregators. If we simply presented a search bar for the Metropolitan Museum of Art, users might search for "dogs" and get pictures of ancient, broken clay dog figurines instead of beautiful wallpapers. 
-To guarantee a premium aesthetic experience, Museum Providers are strictly **curated experiences**. We act as the museum curators for the user, doing the heavy lifting of finding the 50 best landscapes or portraits and bundling them into one-click toggles.
+---
 
-*   **No User Search Bars:** Users do not type search terms because raw museum API results are wildly unpredictable in quality.
-*   **Curated Tours:** Collections are presented as fixed "Tours" or "Highlights" (e.g., "Director's Cut", "Impressionist Vistas", "American Wing").
-*   **Evangelist UI:** The UI is designed to promote the institution, with a large header, romance copy, and links to "Plan a Visit" and donate. We use their open APIs for free, so we give them premium placement in our settings UI.
-*   **Remote Curation (CDN):** The list of IDs that define a "Tour" is driven by a remote JSON file on GitHub. This allows developers/curators to update the curated collections (e.g., adding newly digitized masterpieces) without shipping a new binary of Spice.
-*   **Virtual Framing Safety Net:** Because historical artworks have extreme aspect ratios (tall portraits, wide scrolls) that would normally be destroyed by aggressive cropping on ultrawide monitors, Museum Providers opt-in to the **Virtual Framer**. This uses a Sentinel Error (`ErrRequiresVirtualFraming`) to safely rescue the artwork from pipeline rejection, generating a beautiful blurred background matting to perfectly frame the uncropped art.
+## 1. Core Philosophy
 
-## 2. Directory Structure
+1. **Curated Tours by Default (`SupportsUserQueries() == false`):** Raw museum databases contain hundreds of thousands of coins, shards, and archival fragments. Under **Preferences → Wallpaper → Museums**, Spice presents hand-curated collections (*Director's Cut*, *The Impressionists*, *Dutch Golden Age*, *Arts of Asia*) backed by `docs/collections/<id>.json`.
+2. **Evangelist Museum Header:** Every museum card highlights the institution's mission, location, Open Access (CC0 / Public Domain) license link, **Plan a Visit** map button, **Visit Website**, **Donate**, and **`Display as Framed Gallery`**.
+3. **Policy-Free Catalog Adapter (Zero Aspect-Ratio Filtering):** Museum providers must **never** reject artworks in Go code based on aspect ratio, orientation, or monitor dimensions (never add `ratio > 3.0 || ratio < 0.33` helpers). Scrolls, portraits, tondos, and panels are evaluated downstream per connected monitor and rescued uncropped on a lit gallery wall by `VirtualFramer` (`ErrRequiresVirtualFraming`).
+4. **Optional Natural-Language Search (`CatalogSearchProvider`):** Museums that expose a high-quality public search API (such as CMA, SMK, and Art Institute of Chicago) can additionally implement `provider.CatalogSearchProvider` (`SupportsQueryStyle(provider.QueryStyleClassicArt) > 0`) while keeping `SupportsUserQueries() == false`. That allows **Ask Chilli** and **MCP** (`show_wallpaper_now` & `<Topic> (AI Added)` multi-museum Local Folders) to search their open-access paintings directly without cluttering the curated Museum Preferences UI.
 
-A museum provider requires at least two core files inside `pkg/wallpaper/providers/<name>/`:
+---
+
+## 2. Directory & Registration Checklist
 
 ```text
-pkg/wallpaper/providers/<name>/
-├── <name>.go         # Main provider logic and UI implementation
-├── const.go          # Regex, endpoints, and collection keys
-├── <name>.png        # 64x64px provider icon
+pkg/wallpaper/providers/<shortid>/
+├── <shortid>.go       # ImageProvider + ThumbnailProvider (+ optional CatalogSearchProvider)
+├── const.go           # Endpoints, provider ID constant
+├── icon.png           # 64x64px embedded PNG icon (//go:embed icon.png)
+└── <shortid>_test.go  # Hermetic httptest unit tests
 ```
 
-> Ensure you generate `.png` assets for the museum logo to display in the UI.
+When adding a new museum provider, wire these four touchpoints:
+1. Create `docs/collections/<curation_key>.json` (the single source of truth for curated tours).
+2. Add the provider ID to `canonicalMuseumProviders` in `pkg/wallpaper/config.go` (so `Display as Framed Gallery` defaults and provenance flags recognize it).
+3. Register the provider via `wallpaper.RegisterProvider(...)` in `init()` and run `make generate` (`cmd/util/gen_providers`, `cmd/util/sync_collections`, `cmd/gallerygen`).
+4. Verify `EditionPolicy` (`pkg/wallpaper/edition_policy.go`) automatically classifies `provider.TypeMuseum` under the `"museum"` quota group (`unlimited` in Full Edition, `1` active museum tour in Spice Lite).
 
-## 3. Provider Interface Definitions
+---
 
-When implementing `provider.ImageProvider`, you must be extremely precise with how you define the naming methods. Mixing them up causes UI layout bugs and translation failures.
+## 3. Identity & Attribution Methods
 
-*   `ID() string`: Returns a stable, **non-localized** string (e.g., `"ArtInstituteChicago"`). This is strictly for internal state tracking, database persistence, and configuration keys. It must NEVER change, as changing it will break users' saved settings.
-*   `Name() string`: Returns the localized, **long-form** proper name of the provider wrapped in translation (e.g., `i18n.T("Art Institute of Chicago")`). This is displayed in areas with ample space, such as the full Museum settings page or "About" sections.
-*   `Title() string`: Returns the **short-form** display title (e.g., `"AIC"`). It is NOT localized. This is used in extremely space-constrained UI elements, specifically the Windows System Tray menu and the compact headers of the settings schema.
-*   `GetProviderIcon() interface{}`: Returns the embedded `[]byte` data of the `.png` or `.ico` file associated with the provider.
+- **`ID() string`**: Stable, non-localized identifier (e.g., `"ClevelandMuseum"`). Never change once shipped.
+- **`Name() string`**: Localized full institution name via `i18n.T("Cleveland Museum of Art")`.
+- **`Title() string`**: Concise display title for tray menus and compact badges (e.g., `"CMA"` or `i18n.T("The Met")`).
+- **`GetProviderIcon() interface{}`**: Return raw `[]byte` from `//go:embed icon.png` (zero Fyne imports).
+- **`Type() provider.ProviderType`**: Return `provider.TypeMuseum`.
+- **`GetAttributionType() provider.AttributionType`**: Return `provider.AttributionBy`.
+- **Attribution String Format**: Populate `img.Title`, `img.Artist`, `img.Year`, `img.Description`, and `img.Attribution` with the artist and title **without** prepending the museum's own name (e.g., `"Claude Monet — Water Lilies"`), because the tray menu already displays `Source: <Museum>` right above `By: <Attribution>`.
 
-## 4. Implementing the Museum UI (Schema-Based)
+---
 
-Museums use `schema.CreateMuseumSettingsPanel` for the rich header, and `schema.BoolItem` for the curated collection toggles. **No Fyne imports are needed** — everything is declared as pure Go schema structs.
+## 4. Implementing the Declarative Museum UI
 
-### 3.1 Settings Panel (Header)
+### 4.1 Museum Header & `Display as Framed Gallery` (`CreateSettingsPanel`)
+
+Use `schema.CreateMuseumSettingsPanel` (`pkg/ui/schema/museum.go`) and wire `MuseumFramingGetFunc` / `MuseumFramingSetFunc` to `*wallpaper.Config`:
 
 ```go
 func (p *Provider) CreateSettingsPanel(sm setting.SettingsManager) *schema.PanelSchema {
     return schema.CreateMuseumSettingsPanel(schema.MuseumSettingsConfig{
-        ID:          "CMA",
+        ID:          p.ID(),
         Title:       i18n.T("Cleveland Museum of Art"),
         Location:    i18n.T("Cleveland, OH, USA"),
         LicenseURL:  "https://www.clevelandart.org/open-access",
-        Description: i18n.T("Discover thousands of masterpieces..."),
+        Description: i18n.T("Explore Open Access masterpieces spanning 6,000 years of human creativity."),
         MapQuery:    "Cleveland Museum of Art",
         WebsiteURL:  "https://www.clevelandart.org",
         DonateURL:   "https://give.clevelandart.org",
-        SupportsFraming: true, // Enables the Virtual Museum Frame auto-salvage toggle
+        MuseumFramingGetFunc: func() bool {
+            return p.cfg.GetMuseumFraming(p.ID())
+        },
+        MuseumFramingSetFunc: func(enabled bool) {
+            p.cfg.SetMuseumFraming(p.ID(), enabled)
+        },
     }, sm.OpenURL)
 }
 ```
 
-### 3.2 Query Panel (Curated Tours)
+When `MuseumFramingGetFunc` and `MuseumFramingSetFunc` are provided, `CreateMuseumSettingsPanel` automatically renders the staged **`Display as Framed Gallery`** checkbox (`NeedsRefresh: true`), which presents **all** artworks from that museum in one of Spice's 5 period/medium-aware gallery frames regardless of aspect ratio.
 
-```go
-func (p *Provider) CreateQueryPanel(sm setting.SettingsManager, _ string) *schema.PanelSchema {
-    var tourItems []schema.ItemSchema
-    for _, entry := range p.collection.Entries {
-        entry := entry // shadow for closure
-        isActive, queryID := p.getQueryState(entry.Key)
+### 4.2 Curated Tours, Per-Display Pinning & Salon `Preview` (`CreateQueryPanel`)
 
-        tourItems = append(tourItems, schema.BoolItem{
-            Name:         "cma_tour_" + entry.Key,
-            Label:        entry.Name,
-            InitialValue: isActive,
-            ApplyFunc: func(on bool) {
-                if on {
-                    p.cfg.EnableQuery(queryID)
-                } else {
-                    p.cfg.DisableQuery(queryID)
-                }
-            },
-            NeedsRefresh: true,
-        })
-    }
+Use Spice's shared museum curation panel builder (`pkg/wallpaper/curation_ui.go`) so every curated tour row automatically gets:
+- Staged `BoolItem` activation (`NeedsRefresh: true`, respecting Lite's 1-museum quota cleanly).
+- Per-collection **`Displays`** target button (`schema.DisplayTargetItem`) in Full Edition.
+- One-click **`Preview`** button opening the offline HTML Salon Gallery for that tour.
 
-    return &schema.PanelSchema{
-        Sections: []schema.SectionSchema{
-            {
-                Title:   i18n.T("Curated Tours"),
-                Compact: true,
-                Items:   tourItems,
-            },
-        },
-    }
-}
-```
-The rendering engine handles all dirty tracking, Apply button state, and widget creation automatically.
+---
 
-> [!NOTE]
-> **Cache Invalidation**
-> Notice `NeedsRefresh: true` in the snippet above. If a user toggles a museum tour, this triggers the `RefreshImagesAndPulse()` event. The central Image Store will reconcile its derivative cache against the new configuration, automatically invalidating stale files and refreshing the monitor wallpapers. Always set this flag if your setting alters image processing or fetching logic.
+## 5. Centralized Curation JSON (`docs/collections/<name>.json`)
 
-## 4. Remote Curation (`curation.Manager`)
-
-Museum APIs often have hundreds of thousands of items, many of which are boring (coins, broken pottery) or portraits. Spice solves this by maintaining a hardcoded list of "Good Wallpapers", managed via a centralized Curation Engine.
-
-### 4.0 The Source of Truth & CI/CD
-> [!WARNING]
-> The singular Source of Truth for all museum curation JSON files is the `docs/collections/` directory.
-
-When modifying a museum collection (e.g. replacing copyrighted IDs), **you must only edit the JSON file in `docs/collections/<name>.json`.** Do **not** manually edit anything generated in the `pkg/` directory.
-
-During our GitHub Actions CI/CD release pipeline, the `cmd/util/sync_collections/main.go` script runs automatically. This script reads the JSON from `docs/collections/`, updates the `"version"` string with the GitHub release tag, and injects the JSON directly into the centralized `pkg/curation/zz_generated_provider_map.go` file before building the release binaries.
-
-### 4.1 The Fetch Hierarchy
-Providers no longer manage their own caching or JSON fetching. The `curation.Manager` handles this automatically with the following hierarchy:
-1.  **Remote GitHub JSON:** The Manager attempts to fetch the latest `docs/collections/<name>.json` from the `main` branch via the `SyncAll` OTA update.
-2.  **Local Cache:** If offline or timed out, it falls back to the local `cache/curation/` directory.
-3.  **Embedded Go Asset:** If cache is missing or older than the current binary version, it uses the embedded JSON generated in `zz_generated_provider_map.go`.
-
-To get your collection data in your provider, simply call:
-```go
-col := curation.GetManager().GetCollection(p.ID())
-```
-
-### 4.2 Curation File format
-The curated lists map a logical string key to a slice of integer/string object IDs from the provider's API.
+> [!IMPORTANT]
+> Only edit JSON files inside `docs/collections/`. Never hand-edit `pkg/curation/zz_generated_provider_map.go`.
 
 ```json
 {
-  "version": "v2.6.1",
-  "description": "CMA Highlights",
+  "version": "v3.1.0",
+  "description": "Cleveland Museum of Art Curated Collections",
   "collections": [
     {
       "key": "highlights",
       "type": "curated",
       "name": "Director's Cut",
-      "ids": [ "1234", "5678", "91011" ]
-    },
-    {
-      "key": "european_paintings",
-      "type": "search",
-      "name": "European Paintings",
-      "query": "departmentId=11&q=painting"
+      "ids": ["135384", "94979", "123859"]
     }
   ]
 }
 ```
-> [!IMPORTANT]
-> **No Maps Allowed!** You must strictly define your JSON schema as a `"collections": [...]` array. Using an object map (`"tours": {...}`) causes Go to use random map iteration order, breaking the UI sorting predictability.
 
-### 4.4 Curated vs Dynamic Queries
-Museum Providers typically support two types of collections, differentiated by the `"type"` field in the JSON:
-1. **Curated (`"type": "curated"`)**: The most common type. A hardcoded array of `ids` that point directly to hand-picked masterpieces.
-2. **Dynamic Search (`"type": "search"`)**: Used when a museum has an excellent API and you want to pull live results (e.g., all items in a specific department). Instead of `ids`, it provides a `query` string (like URL parameters). The provider code reads this `query` string and dynamically fetches a list of IDs from the museum's REST API search endpoint before paginating through them.
+- Always use an ordered `"collections": [...]` JSON array (never a JSON object map, which randomizes Go iteration order).
+- Access your collection at runtime via `curation.GetManager().GetCollection(p.ID())`, which transparently resolves **Remote GitHub OTA** → **Local `cache/curation/`** → **Embedded `zz_generated_provider_map.go`**.
+- For Linked Open Data institutions without public search APIs (such as the J. Paul Getty Museum), use `"type": "curated"` UUID arrays exclusively and return `nil, nil` for non-curated query types.
 
-### 4.4 Providers Without Search/Listing APIs
-Some modern museum APIs (especially strictly academic Linked Open Data APIs like the J. Paul Getty Museum) do not expose public, easily paginated REST `search` endpoints. Instead, they may only support complex academic query languages (like SPARQL) or require you to already know the exact Object UUID.
+---
 
-If you encounter a museum without a functional search/listing API:
-* **Strictly Curated Only**: Do not attempt to reverse-engineer their frontend GraphQL or write brittle web scrapers to dynamically "search" the museum. The provider must be implemented as strictly `curated` only.
-* **Hand-Curate the JSON**: You must manually gather the Object IDs (or write an offline script to scrape the Object IDs once) and embed them directly into the `"ids": []` array of your remote curation JSON.
-* **Filter in Code**: In your provider's `FetchImages` method, if the requested collection type is not `"curated"`, simply return `nil, nil` to gracefully ignore unsupported dynamic queries.
+## 6. Pagination, Pacing & Rate Limiting
 
-## 5. Overriding `resolveQueryToIDs` (DEPRECATED)
+- **Deterministic Slicing (Zero Shuffling):** Slice curated `entry.IDs` deterministically by `(page - 1) * pageSize` (returning `nil, nil` when `start >= len(entry.IDs)` so `fetch_logic.go` wraps back to Page 1). Never shuffle returned slices or cache unbounded ID maps in memory.
+- **Pacing & Cooldowns:** Implement `provider.PacedProvider` (and bounded `errgroup.SetLimit(3..5)` inside batch metadata lookups) to stay polite to institutional servers. When upstream endpoints return `429` or consecutive `5xx`/timeouts, wrap multi-item batch failures in `*provider.UpstreamBatchError` so the engine's centralized `ProviderCooldownTracker` enters cooldown automatically.
 
-<AI_AGENT_INSTRUCTION>
-**CRITICAL**: You MUST NEVER shuffle IDs returned by an API inside the provider, and you MUST NEVER cache IDs in unbounded memory maps (`idCache` or `poolCache`). The provider's ONLY job is to return a stable, deterministic, paginated list using native API pagination parameters (like `offset` or `limit`).
-</AI_AGENT_INSTRUCTION>
+---
 
-In the past, `resolveQueryToIDs` was used to fetch the entire collection upfront, cram it into an unbounded memory map, and shuffle it locally. **This is strictly banned.** It causes infinite memory leaks and breaks `store.go`'s FIFO cache queue limit.
+## 7. Localization (`allowIdenticalToEnglish`)
 
-If you are implementing a new museum provider, you must stream the results directly from the museum's REST API natively in `FetchImages` using their pagination parameters. For curated lists (like `npm.json`), simply read the `IDs` array and slice it dynamically using `pageSize`.
-
-## 6. Resolution & Shape Filtering
-
-Museum APIs usually don't categorize images by orientation. Since Spice now fully supports multi-monitor setups (including vertical/portrait monitors), we **no longer enforce strict landscape filtering**. The `SmartImageProcessor` gracefully handles aspect ratio scaling, cropping, and panning based on the destination monitor's true orientation.
-
-However, you should still filter out extreme panoramas or extremely thin slivers (e.g., a ratio > 3.0 or < 0.33) as these do not make good wallpapers regardless of orientation.
-
-Inside your `fetchObjectDetails` (or equivalent) loop, ensure the image is of a reasonable shape and high enough resolution:
-```go
-func isUsableShape(width, height float64) bool {
-	if width <= 0 || height <= 0 {
-		return false
-	}
-	ratio := width / height
-	
-	// Allow both landscape and portrait, but reject extreme slivers or scrolls
-	if ratio > 3.0 || ratio < 0.33 {
-	    return false 
-	}
-	
-	// Suggest returning true if the minimum resolution is high enough (e.g. 1080px)
-	// minSide := math.Min(width, height)
-	// return minSide >= 1080
-	return true
-}
-```
-
-## 7. Rate Limiting
-
-Museum APIs are often fragile or strictly rate-limited.
-*   **MET approach:** Uses `errgroup` with a concurrent limit of `5`, plus a manual `time.Sleep` between batches.
-*   **AIC approach:** Uses a highly strict `http.RoundTripper` middleware containing a `sync.Mutex` and a mandatory 1.5s delay between every single HTTP request.
-
-Determine your provider's limits and implement responsible scraping. If using IIIF for high-res images, construct standard IIIF URLs to offload processing to standard museum image servers.
-
-
-## 7. Localization (i18n) for Museums
-
-When implementing your UI panels, all user-facing strings must be wrapped in `i18n.T("...")`. 
-
-### 7.1 Translating GetProviderTitle()
-**CRITICAL**: The `GetProviderTitle()` method must no longer return a hardcoded English string. It must return a translation key that corresponds to the keys defined in your `en.json` file.
-For example, instead of returning `"Statens Museum for Kunst"`, it must return `"SMK_TITLE"`. The frontend router and UI components will automatically pass this key through the translation engine before rendering.
-
-### 7.2 Proper Nouns and the CI Pipeline
-Museum Providers frequently include **Proper Nouns** (like the museum's name, e.g., "The J. Paul Getty Museum") and geographic locations (e.g., "Los Angeles, CA, USA") that do not translate and are perfectly valid to remain as their English equivalents in other languages.
-
-Because our CI pipelines enforce strict translation checks (`make check-i18n`) and fail if a translated string is identical to the English original, you must whitelist these specific proper nouns.
-
-**To whitelist proper nouns:**
-1. Open `cmd/util/gen_i18n/main.go`.
-2. Locate the `allowIdenticalToEnglish` map.
-3. Add your museum's proper nouns to this list:
-   ```go
-   "The J. Paul Getty Museum": true,
-   "Los Angeles, CA, USA":     true,
-   ```
-
-For a full guide on extracting strings and handling dynamic keys, see `docs/creating_new_providers.md` **Section 8: Internationalization (i18n) Best Practices**.
-
-## 8. Attribution Strings
-
-When setting the `Attribution` field on the `provider.Image` struct, **DO NOT prepend the museum's name** (e.g., `"The Getty - [Title]"` or `"NPM - [Title]"`). 
-
-Because museum providers typically return `provider.AttributionBy` from their `GetAttributionType()` method, the frontend UI automatically handles prepending the provider's Title to the image metadata (e.g., rendering as "Photo by The J. Paul Getty Museum").
-
-**Correct Pattern:**
-Use only the artwork title and the author (or artist).
-```go
-img := &provider.Image{
-    Attribution: fmt.Sprintf("%s - %s", author, title),
-}
-```
-
-If you hardcode the museum name into the attribution string, it will result in redundant UI text for the user (e.g., "By The Getty - The Getty - [Title]").
+Wrap all institution titles, locations, descriptions, and tour names in `i18n.T("...")`, run `make gen-i18n`, and translate across all 11 production locales (`pkg/i18n/translations/*.json`). When an institution name or city is legitimately identical in Latin-script locales (e.g., `"J. Paul Getty Museum"`, `" Rijksmuseum"`), add it to `allowIdenticalToEnglish` in `cmd/util/gen_i18n/main.go` so `make check-i18n` passes cleanly.
